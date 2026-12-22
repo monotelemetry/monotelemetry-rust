@@ -1,0 +1,22 @@
+[package]
+name = "monotelemetry-w3c"
+version = "0.1.0"
+
+description = "W3C Baggage and Trace Context propagation for MonoTelemetry."
+keywords = ["observability", "baggage", "traceparent", "monotelemetry", "w3c"]
+
+categories.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[dependencies]
+monotelemetry = { workspace = true }
+
+[lints]
+workspace = true

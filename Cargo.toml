@@ -1,13 +1,13 @@
 [workspace]
 members = [
-  "daymark",
-  "daymark-baggage",
-  "daymark-log",
-  "daymark-macros",
-  "daymark-otel",
-  "daymark-snapshot",
-  "daymark-tracing",
-  "daymark-w3c",
+  "monotelemetry",
+  "monotelemetry-baggage",
+  "monotelemetry-log",
+  "monotelemetry-macros",
+  "monotelemetry-otel",
+  "monotelemetry-snapshot",
+  "monotelemetry-tracing",
+  "monotelemetry-w3c",
   "examples",
   "xtask",
 ]
@@ -17,24 +17,25 @@ resolver = "3"
 categories = ["development-tools::debugging"]
 edition = "2024"
 license = "Apache-2.0"
-repository = "https://github.com/scopedb/daymark"
+repository = "https://github.com/scopedb/MonoTelemetry"
 rust-version = "1.91.0"
 
 [workspace.dependencies]
-daymark = { version = "0.1.0", path = "daymark" }
-daymark-baggage = { version = "0.1.0", path = "daymark-baggage" }
-daymark-log = { version = "0.1.0", path = "daymark-log" }
-daymark-macros = { version = "0.1.0", path = "daymark-macros" }
-daymark-otel = { version = "0.1.0", path = "daymark-otel" }
-daymark-snapshot = { version = "0.1.0", path = "daymark-snapshot" }
-daymark-tracing = { version = "0.1.0", path = "daymark-tracing" }
-daymark-w3c = { version = "0.1.0", path = "daymark-w3c" }
+monotelemetry = { version = "0.1.0", path = "monotelemetry" }
+monotelemetry-baggage = { version = "0.1.0", path = "monotelemetry-baggage" }
+monotelemetry-log = { version = "0.1.0", path = "monotelemetry-log" }
+monotelemetry-macros = { version = "0.1.0", path = "monotelemetry-macros" }
+monotelemetry-otel = { version = "0.1.0", path = "monotelemetry-otel" }
+monotelemetry-snapshot = { version = "0.1.0", path = "monotelemetry-snapshot" }
+monotelemetry-tracing = { version = "0.1.0", path = "monotelemetry-tracing" }
+monotelemetry-w3c = { version = "0.1.0", path = "monotelemetry-w3c" }
 
 cargo_metadata = { version = "0.23.1" }
 clap = { version = "4.6.0", features = ["derive"] }
 erased-serde = { version = "0.4.12", default-features = false, features = [
   "std",
 ] }
+fastrand = { version = "2.5.0" }
 flate2 = { version = "1.1.10", default-features = false, features = [
   "rust_backend",
 ] }

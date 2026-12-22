@@ -7,14 +7,14 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-daymark = { workspace = true }
-daymark-log = { workspace = true }
-daymark-otel = { workspace = true }
-daymark-snapshot = { workspace = true }
-daymark-tracing = { workspace = true }
-daymark-w3c = { workspace = true }
 flate2 = { workspace = true }
 log = { workspace = true, features = ["kv", "std"] }
+monotelemetry = { workspace = true }
+monotelemetry-log = { workspace = true }
+monotelemetry-otel = { workspace = true }
+monotelemetry-snapshot = { workspace = true }
+monotelemetry-tracing = { workspace = true }
+monotelemetry-w3c = { workspace = true }
 opentelemetry-otlp = { workspace = true, features = ["gzip-http"] }
 opentelemetry-proto = { workspace = true }
 prost = { workspace = true }

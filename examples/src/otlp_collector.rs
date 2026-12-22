@@ -1,14 +1,14 @@
 use std::io::Read as _;
 use std::time::Duration;
 
-use daymark::Context;
-use daymark::Emitter;
-use daymark::MemorySink;
-use daymark_otel::OtelSink;
-use daymark_otel::opentelemetry::InstrumentationScope;
-use daymark_otel::opentelemetry_sdk::logs::SdkLoggerProvider;
-use daymark_w3c::Propagator;
 use flate2::read::GzDecoder;
+use monotelemetry::Context;
+use monotelemetry::Emitter;
+use monotelemetry::MemorySink;
+use monotelemetry_otel::OtelSink;
+use monotelemetry_otel::opentelemetry::InstrumentationScope;
+use monotelemetry_otel::opentelemetry_sdk::logs::SdkLoggerProvider;
+use monotelemetry_w3c::Propagator;
 use opentelemetry_otlp::Compression;
 use opentelemetry_otlp::LogExporter;
 use opentelemetry_otlp::WithExportConfig as _;
@@ -64,17 +64,17 @@ async fn collect(listener: TcpListener) -> Vec<LogRecord> {
         &Value::StringValue("ingest".into())
     );
     let logs = &mut group.scope_logs[0];
-    assert_eq!(logs.scope.as_ref().unwrap().name, "daymark");
+    assert_eq!(logs.scope.as_ref().unwrap().name, "monotelemetry");
     std::mem::take(&mut logs.log_records)
 }
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
-    daymark_log::Translator::new()
+    monotelemetry_log::Translator::new()
         .filter(|target, level| target == "db::pool" && level == log::Level::Info)
         .install()
         .unwrap();
-    daymark_tracing::Translator::new()
+    monotelemetry_tracing::Translator::new()
         .filter(|target, level| target == "db::pool" && level == tracing::Level::WARN)
         .with_span_fields()
         .install()
@@ -91,10 +91,10 @@ async fn main() {
         .unwrap();
     let emitter = Emitter::builder().resource("service", "ingest");
     let provider = SdkLoggerProvider::builder()
-        .with_resource(daymark_otel::resource(emitter.resources()))
+        .with_resource(monotelemetry_otel::resource(emitter.resources()))
         .with_batch_exporter(exporter)
         .build();
-    let scope = InstrumentationScope::builder("daymark").build();
+    let scope = InstrumentationScope::builder("monotelemetry").build();
     let memory = MemorySink::new();
     emitter
         .sink(OtelSink::new(scope, provider.clone()))
@@ -109,15 +109,16 @@ async fn main() {
     );
     request
         .bind(async {
-            daymark::event!("ingest.started", level = "info");
+            monotelemetry::event!("ingest.started", level = "info");
             log::info!(target: "db::pool", rows = 1_000u64; "read batch");
             tokio::spawn(Context::current().bind(async {
                 let _span = tracing::info_span!("refresh", pool = "ingest").entered();
                 tracing::warn!(name: "retry", target: "db::pool", attempt = 1u64);
+                tracing::warn!(target: "db::pool", "waiting for connection");
             }))
             .await
             .unwrap();
-            daymark::event!("ingest.finished", outcome = "ok", rows = 1_000u64);
+            monotelemetry::event!("ingest.finished", outcome = "ok", rows = 1_000u64);
         })
         .await;
     tokio::task::spawn_blocking(move || provider.shutdown())
@@ -131,8 +132,9 @@ async fn main() {
     let events = memory.take();
     let expected = [
         ("ingest.started", "INFO"),
-        ("db.pool", "INFO"),
-        ("db.pool.retry", "WARN"),
+        ("log.record", "INFO"),
+        ("retry", "WARN"),
+        ("log.record", "WARN"),
         ("ingest.finished", ""),
     ];
     assert_eq!(records.len(), expected.len());
@@ -140,7 +142,8 @@ async fn main() {
     assert_eq!(events[0].body["level"], "info");
     assert_eq!(events[1].body["level"], "info");
     assert_eq!(events[2].body["level"], "warn");
-    assert!(events[3].body.get("level").is_none());
+    assert_eq!(events[3].body["level"], "warn");
+    assert!(events[4].body.get("level").is_none());
     assert_eq!(events[1].body["rows"], 1_000);
     assert_eq!(events[2].body["pool"], "ingest");
     assert_eq!(
@@ -158,14 +161,31 @@ async fn main() {
     assert_eq!(records[0].trace_id.len(), 16);
     for (i, (name, severity)) in expected.into_iter().enumerate() {
         let record = &records[i];
-        if name.starts_with("db.") {
-            assert!(record.event_name.is_empty());
+        assert_eq!(record.event_name, name);
+        assert_eq!(
+            i128::from(record.time_unix_nano),
+            events[i].time.as_nanosecond()
+        );
+        assert!(
+            record
+                .attributes
+                .iter()
+                .all(|attr| attr.key != "event.name")
+        );
+        if matches!(name, "log.record" | "retry") {
+            assert_eq!(events[i].body["target"], "db::pool");
             assert_eq!(
-                attribute(&record.attributes, "event.name"),
-                &Value::StringValue(name.into())
+                attribute(&record.attributes, "target"),
+                &Value::StringValue("db::pool".into())
             );
-        } else {
-            assert_eq!(record.event_name, name);
+            assert_eq!(
+                attribute(&record.attributes, "code.file.path"),
+                &Value::StringValue(file!().into())
+            );
+            assert_eq!(
+                attribute(&record.attributes, "code.line.number"),
+                &Value::IntValue(events[i].body["code.line.number"].as_i64().unwrap())
+            );
         }
         assert_eq!(record.severity_text, severity);
         assert_eq!(record.trace_id, records[0].trace_id);

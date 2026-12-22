@@ -1,12 +1,16 @@
-use daymark::Emitter;
-use daymark::Event;
-use daymark::Fields;
-use daymark::MemorySink;
-use daymark::Sink;
+use monotelemetry::Emitter;
+use monotelemetry::Event;
+use monotelemetry::Fields;
+use monotelemetry::MemorySink;
+use monotelemetry::Sink;
 
 struct Redact<S>(S);
 
 impl<S: Sink> Sink for Redact<S> {
+    fn enabled(&self, name: &str) -> bool {
+        self.0.enabled(name)
+    }
+
     fn emit(&self, event: &Event<'_>) {
         if event.body.get("authorization").is_none() {
             self.0.emit(event);
@@ -31,11 +35,13 @@ fn main() {
     let emitter = Emitter::builder()
         .resource("service", "billing")
         .sink(Redact(all.clone()))
-        .sink_if(|name| name == "payment.finished", Redact(audit.clone()))
+        .sink(Redact(
+            audit.clone().filter(|name| name == "payment.finished"),
+        ))
         .build();
     emitter.context().with("order_id", "ord-42").run(|| {
-        daymark::event!("payment.retry", level = "warn", attempt = 2);
-        daymark::event!(
+        monotelemetry::event!("payment.retry", level = "warn", attempt = 2);
+        monotelemetry::event!(
             "payment.finished",
             outcome = "ok",
             authorization = "private"

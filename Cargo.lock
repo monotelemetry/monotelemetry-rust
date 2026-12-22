@@ -200,84 +200,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "daymark"
-version = "0.1.0"
-dependencies = [
- "daymark-baggage",
- "daymark-macros",
- "erased-serde",
- "jiff",
- "pin-project-lite",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "daymark-baggage"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "daymark-log"
-version = "0.1.0"
-dependencies = [
- "daymark",
- "log",
- "serde_json",
-]
-
-[[package]]
-name = "daymark-macros"
-version = "0.1.0"
-
-[[package]]
-name = "daymark-otel"
-version = "0.1.0"
-dependencies = [
- "daymark",
- "opentelemetry",
- "opentelemetry-otlp",
- "opentelemetry-proto",
- "opentelemetry_sdk",
- "prost",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "daymark-snapshot"
-version = "0.1.0"
-dependencies = [
- "daymark",
- "tokio",
-]
-
-[[package]]
-name = "daymark-tracing"
-version = "0.1.0"
-dependencies = [
- "daymark",
- "daymark-log",
- "log",
- "serde_json",
- "tracing",
- "tracing-core",
- "tracing-log",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "daymark-w3c"
-version = "0.1.0"
-dependencies = [
- "daymark",
-]
-
-[[package]]
 name = "displaydoc"
 version = "0.2.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -309,14 +231,14 @@ dependencies = [
 name = "examples"
 version = "0.0.0"
 dependencies = [
- "daymark",
- "daymark-log",
- "daymark-otel",
- "daymark-snapshot",
- "daymark-tracing",
- "daymark-w3c",
  "flate2",
  "log",
+ "monotelemetry",
+ "monotelemetry-log",
+ "monotelemetry-otel",
+ "monotelemetry-snapshot",
+ "monotelemetry-tracing",
+ "monotelemetry-w3c",
  "opentelemetry-otlp",
  "opentelemetry-proto",
  "prost",
@@ -325,6 +247,12 @@ dependencies = [
  "tokio",
  "tracing",
 ]
+
+[[package]]
+name = "fastrand"
+version = "2.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "flate2"
@@ -755,6 +683,85 @@ dependencies = [
  "libc",
  "wasi",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "monotelemetry"
+version = "0.1.0"
+dependencies = [
+ "erased-serde",
+ "fastrand",
+ "jiff",
+ "monotelemetry-baggage",
+ "monotelemetry-macros",
+ "pin-project-lite",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "monotelemetry-baggage"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "monotelemetry-log"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "monotelemetry",
+ "serde_json",
+]
+
+[[package]]
+name = "monotelemetry-macros"
+version = "0.1.0"
+
+[[package]]
+name = "monotelemetry-otel"
+version = "0.1.0"
+dependencies = [
+ "monotelemetry",
+ "opentelemetry",
+ "opentelemetry-otlp",
+ "opentelemetry-proto",
+ "opentelemetry_sdk",
+ "prost",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "monotelemetry-snapshot"
+version = "0.1.0"
+dependencies = [
+ "monotelemetry",
+ "tokio",
+]
+
+[[package]]
+name = "monotelemetry-tracing"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "monotelemetry",
+ "monotelemetry-log",
+ "serde_json",
+ "tracing",
+ "tracing-core",
+ "tracing-log",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "monotelemetry-w3c"
+version = "0.1.0"
+dependencies = [
+ "monotelemetry",
 ]
 
 [[package]]

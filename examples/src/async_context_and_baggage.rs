@@ -1,10 +1,10 @@
 use std::time::Instant;
 
-use daymark::Context;
-use daymark::Emitter;
-use daymark::JsonSink;
-use daymark::MemorySink;
-use daymark_w3c::Propagator;
+use monotelemetry::Context;
+use monotelemetry::Emitter;
+use monotelemetry::JsonSink;
+use monotelemetry::MemorySink;
+use monotelemetry_w3c::Propagator;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
@@ -37,7 +37,7 @@ async fn main() {
 
 async fn execute(worker: Emitter) {
     let start = Instant::now();
-    daymark::event!("query.started");
+    monotelemetry::event!("query.started");
     let propagation = Propagator::new(["query_id"]);
     let headers = propagation.inject(&Context::current());
     let remote = propagation.extract(
@@ -48,7 +48,7 @@ async fn execute(worker: Emitter) {
     let scan = remote.with("partition_id", "scan-7");
     let result = tokio::spawn(scan.bind(read_partition())).await;
     let outcome = if result.is_ok() { "ok" } else { "failed" };
-    daymark::event!(
+    monotelemetry::event!(
         "query.finished",
         outcome,
         duration_s = start.elapsed().as_secs_f64()
@@ -59,5 +59,5 @@ async fn read_partition() {
     tokio::task::yield_now().await;
     let rows = 1024;
     let read_bytes = 8192;
-    daymark::event!("partition.read", rows, read_bytes);
+    monotelemetry::event!("partition.read", rows, read_bytes);
 }

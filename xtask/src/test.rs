@@ -16,14 +16,14 @@ pub struct CommandTest {
 impl CommandTest {
     pub fn run(self) {
         for pkg in [
-            "daymark",
-            "daymark-baggage",
-            "daymark-log",
-            "daymark-macros",
-            "daymark-otel",
-            "daymark-snapshot",
-            "daymark-tracing",
-            "daymark-w3c",
+            "monotelemetry",
+            "monotelemetry-baggage",
+            "monotelemetry-log",
+            "monotelemetry-macros",
+            "monotelemetry-otel",
+            "monotelemetry-snapshot",
+            "monotelemetry-tracing",
+            "monotelemetry-w3c",
         ] {
             run_command(make_package_no_default_test_cmd(pkg, self.no_capture));
         }

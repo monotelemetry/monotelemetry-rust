@@ -1,7 +1,7 @@
-use daymark::Emitter;
-use daymark::TerminalSink;
-use daymark_tracing::Level;
-use daymark_tracing::Translator;
+use monotelemetry::Emitter;
+use monotelemetry::TerminalSink;
+use monotelemetry_tracing::Level;
+use monotelemetry_tracing::Translator;
 
 fn acquire() {
     let _span = tracing::info_span!("acquire", pool = "orders").entered();
@@ -23,6 +23,6 @@ fn main() {
         .build();
     emitter.context().with("request_id", "req-1").run(|| {
         acquire();
-        daymark::event!("order.started", order_id = 42);
+        monotelemetry::event!("order.started", order_id = 42);
     });
 }

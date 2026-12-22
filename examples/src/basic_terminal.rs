@@ -1,8 +1,9 @@
 use std::time::Instant;
 
-use daymark::Emitter;
-use daymark::TerminalSink;
-use daymark::event;
+use monotelemetry::Emitter;
+use monotelemetry::Sink;
+use monotelemetry::TerminalSink;
+use monotelemetry::event;
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -15,15 +16,16 @@ fn main() {
     Emitter::builder()
         .resource("service", "query")
         .resource("instance_id", "api-0")
-        .sink_if(
-            |name| name != "query.plan",
-            TerminalSink::new().show_resource(true),
+        .sink(
+            TerminalSink::new()
+                .show_resource(true)
+                .filter(|name| name != "query.plan"),
         )
         .build()
         .install()
         .unwrap();
 
-    let query = daymark::Context::current()
+    let query = monotelemetry::Context::current()
         .with("tenant_id", "acme")
         .with("query_id", "q42");
     query.run(|| {

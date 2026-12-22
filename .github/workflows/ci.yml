@@ -123,11 +123,11 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           cache-bin: "false"
-      - name: Run Miri on Daymark and W3C propagation
+      - name: Run Miri on MonoTelemetry and W3C propagation
         run: |
-          cargo miri test --locked -p daymark-baggage --all-features
-          cargo miri test --locked -p daymark --all-features
-          cargo miri test --locked -p daymark-w3c --all-features
+          cargo miri test --locked -p monotelemetry-baggage --all-features
+          cargo miri test --locked -p monotelemetry --all-features
+          cargo miri test --locked -p monotelemetry-w3c --all-features
 
   required:
     name: Required

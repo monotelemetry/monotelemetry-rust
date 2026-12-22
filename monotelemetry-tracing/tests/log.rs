@@ -1,0 +1,211 @@
+use log::Log as _;
+use monotelemetry::Emitter;
+use monotelemetry::MemorySink;
+use monotelemetry::Sink;
+use monotelemetry_tracing::Level;
+use monotelemetry_tracing::Translator;
+use tracing_log::LogTracer;
+use tracing_subscriber::layer::SubscriberExt as _;
+
+#[test]
+fn log_records_have_the_same_name_and_fields_through_either_route() {
+    let memory = MemorySink::new();
+    let emitter = Emitter::builder()
+        .sink(memory.clone().filter(|name| name == "log.record"))
+        .build();
+    let translator =
+        Translator::new().filter(|target, level| target == "sqlx::pool" && level == Level::WARN);
+    let subscriber = tracing_subscriber::registry().with(translator.layer());
+    let direct = monotelemetry_log::Translator::new();
+    let forwarded = LogTracer::new();
+    let record = log::Record::builder()
+        .level(log::Level::Warn)
+        .target("sqlx::pool")
+        .module_path(Some("sqlx::pool::acquire"))
+        .file(Some("pool.rs"))
+        .line(Some(27))
+        .args(format_args!("connection lost"))
+        .build();
+    tracing::subscriber::with_default(subscriber, || {
+        emitter.context().with("request", "req-1").run(|| {
+            direct.log(&record);
+            assert!(forwarded.enabled(record.metadata()));
+            forwarded.log(&record);
+            let other = log::Record::builder()
+                .level(log::Level::Warn)
+                .target("http")
+                .build();
+            forwarded.log(&other);
+        });
+    });
+    let events = memory.take();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].name, "log.record");
+    assert_eq!(events[0].body["target"], "sqlx::pool");
+    assert_eq!(events[1].name, events[0].name);
+    assert_eq!(events[1].context.get("request"), Some("req-1"));
+    assert_eq!(events[1].body, events[0].body);
+    assert_eq!(events[1].body["message"], "connection lost");
+    assert_eq!(events[1].body["code.file.path"], "pool.rs");
+    assert_eq!(events[1].body["code.line.number"], 27);
+}
+
+#[test]
+fn source_metadata_wins_collisions_and_business_fields_stay_flat() {
+    let memory = MemorySink::new();
+    let ctx = Emitter::builder().sink(memory.clone()).build().context();
+    let subscriber = tracing_subscriber::registry().with(Translator::new().layer());
+    tracing::subscriber::with_default(subscriber, || {
+        ctx.run(|| {
+            tracing::info!(
+                target: "db::pool",
+                target = "orders",
+                level = 42,
+                message = "shadowed",
+                "code.file.path" = "shadowed.rs",
+                "code.line.number" = 0,
+                fields = 7,
+                rows = 12,
+                callsite = "orders",
+                "read {}", 12
+            );
+            let fields = [
+                ("target", log::kv::Value::from("orders")),
+                ("level", log::kv::Value::from(42)),
+                ("message", log::kv::Value::from("shadowed")),
+                ("fields", log::kv::Value::from(7)),
+                ("rows", log::kv::Value::from(12)),
+                ("callsite", log::kv::Value::from("orders")),
+            ];
+            monotelemetry_log::Translator::new().log(
+                &log::Record::builder()
+                    .level(log::Level::Info)
+                    .target("db::pool")
+                    .args(format_args!("read 12"))
+                    .key_values(&fields)
+                    .build(),
+            );
+        });
+    });
+    let events = memory.take();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].body["code.file.path"], file!());
+    assert_ne!(events[0].body["code.line.number"], 0);
+    for event in events {
+        assert_eq!(event.name, "log.record");
+        assert_eq!(event.body["target"], "db::pool");
+        assert_eq!(event.body["level"], "info");
+        assert_eq!(event.body["message"], "read 12");
+        assert_eq!(event.body["fields"], 7);
+        assert_eq!(event.body["rows"], 12);
+        assert_eq!(event.body["callsite"], "orders");
+    }
+}
+
+#[test]
+fn probes_and_sink_order_do_not_change_stateful_sampling() {
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering;
+
+    struct EveryOther {
+        index: AtomicUsize,
+        kept: MemorySink,
+    }
+
+    impl Sink for EveryOther {
+        fn emit(&self, event: &monotelemetry::Event<'_>) {
+            if self.index.fetch_add(1, Ordering::Relaxed).is_multiple_of(2) {
+                self.kept.emit(event);
+            }
+        }
+    }
+
+    let translator = monotelemetry_log::Translator::new();
+    let subscriber = tracing_subscriber::registry().with(Translator::new().layer());
+    tracing::subscriber::with_default(subscriber, || {
+        for first in [true, false] {
+            let kept = MemorySink::new();
+            let all = MemorySink::new();
+            let sampled = EveryOther {
+                index: AtomicUsize::new(0),
+                kept: kept.clone(),
+            }
+            .filter(|name| name == "log.record");
+            let builder = Emitter::builder();
+            let emitter = if first {
+                builder.sink(sampled).sink(all.clone())
+            } else {
+                builder.sink(all.clone()).sink(sampled)
+            }
+            .build();
+            emitter.context().run(|| {
+                for _ in 0..10 {
+                    monotelemetry::event!("log.record");
+                }
+                let record = log::Record::builder()
+                    .level(log::Level::Warn)
+                    .target("db")
+                    .build();
+                for _ in 0..10 {
+                    assert!(translator.enabled(record.metadata()));
+                    translator.log(&record);
+                }
+                for _ in 0..10 {
+                    assert!(tracing::event_enabled!(target: "db", Level::WARN));
+                    tracing::warn!(target: "db", "warning");
+                }
+            });
+            let all = all.take();
+            assert_eq!(all.len(), 30);
+            assert_eq!(kept.take(), all.into_iter().step_by(2).collect::<Vec<_>>());
+        }
+    });
+}
+
+#[test]
+fn a_custom_sink_reads_the_same_scalar_types_from_all_three_sources() {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering;
+
+    struct Check(Arc<AtomicUsize>);
+
+    impl monotelemetry::Sink for Check {
+        fn emit(&self, event: &monotelemetry::Event<'_>) {
+            assert_eq!(event.name, "log.record");
+            assert_eq!(
+                event.body.get("target").unwrap().as_str(),
+                Some("db::query")
+            );
+            assert_eq!(event.body.get("rows").unwrap().as_u64(), Some(7));
+            assert_eq!(event.body.get("cached").unwrap().as_bool(), Some(true));
+            assert_eq!(event.body.get("cost").unwrap().as_f64(), Some(0.125));
+            assert_eq!(event.body.get("status").unwrap().as_str(), Some("ok"));
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    let count = Arc::new(AtomicUsize::new(0));
+    let emitter = Emitter::builder().sink(Check(count.clone())).build();
+    let subscriber = tracing_subscriber::registry().with(Translator::new().layer());
+    tracing::subscriber::with_default(subscriber, || {
+        emitter.context().run(|| {
+            monotelemetry::event!("log.record", target = "db::query", rows = 7u64, cached = true, cost = 0.125, status = "ok");
+            tracing::info!(target: "db::query", rows = 7u64, cached = true, cost = 0.125, status = "ok");
+            let entries = [
+                ("rows", log::kv::Value::from(7u64)),
+                ("cached", log::kv::Value::from(true)),
+                ("cost", log::kv::Value::from(0.125)),
+                ("status", log::kv::Value::from("ok")),
+            ];
+            monotelemetry_log::Translator::new().log(
+                &log::Record::builder()
+                    .level(log::Level::Info)
+                    .target("db::query")
+                    .key_values(&entries)
+                    .build(),
+            );
+        });
+    });
+    assert_eq!(count.load(Ordering::Relaxed), 3);
+}

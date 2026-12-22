@@ -1,13 +1,13 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use daymark::Emitter;
-use daymark::JsonSink;
-use daymark::MemorySink;
-use daymark_snapshot::Counter;
-use daymark_snapshot::Delta;
-use daymark_snapshot::Gauge;
-use daymark_snapshot::every;
+use monotelemetry::Emitter;
+use monotelemetry::JsonSink;
+use monotelemetry::MemorySink;
+use monotelemetry_snapshot::Counter;
+use monotelemetry_snapshot::Delta;
+use monotelemetry_snapshot::Gauge;
+use monotelemetry_snapshot::every;
 
 #[derive(Default)]
 struct Cache {
@@ -28,7 +28,7 @@ async fn main() {
     let mut delta = Delta::new();
     let component = cache.clone();
     let snapshots = every(emitter.clone(), Duration::from_millis(25), move |tick| {
-        daymark::event!(
+        monotelemetry::event!(
             "cache.snapshot",
             hits_total = component.hits.get(),
             hits_delta = delta.sample(&component.hits),
@@ -49,7 +49,7 @@ async fn main() {
             cache.hits.add(2);
             tokio::time::sleep(Duration::from_millis(35)).await;
             cache.hits.inc();
-            daymark::event!("request.finished", outcome = "ok");
+            monotelemetry::event!("request.finished", outcome = "ok");
             snapshots.shutdown().await.unwrap();
         })
         .await;

@@ -1,7 +1,7 @@
-use daymark::Emitter;
-use daymark::TerminalSink;
-use daymark_log::Level;
-use daymark_log::Translator;
+use monotelemetry::Emitter;
+use monotelemetry::TerminalSink;
+use monotelemetry_log::Level;
+use monotelemetry_log::Translator;
 
 fn query() {
     log::debug!(target: "db::pool", "acquired connection");
@@ -24,6 +24,6 @@ fn main() {
         .build();
     emitter.context().with("request_id", "req-1").run(|| {
         query();
-        daymark::event!("order.loaded", order_id = 42);
+        monotelemetry::event!("order.loaded", order_id = 42);
     });
 }

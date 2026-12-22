@@ -1,0 +1,32 @@
+[package]
+name = "monotelemetry-snapshot"
+version = "0.1.0"
+
+description = "Periodic component snapshots and atomic counters for MonoTelemetry."
+keywords = [
+  "observability",
+  "telemetry",
+  "snapshot",
+  "metrics",
+  "monotelemetry",
+]
+
+categories.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[dependencies]
+monotelemetry = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true
