@@ -1,0 +1,28 @@
+[package]
+name = "daymark-tracing"
+version = "0.1.0"
+
+description = "Forward tracing events and span fields to Daymark."
+keywords = ["observability", "tracing", "logging", "daymark", "telemetry"]
+
+categories.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[dependencies]
+daymark = { workspace = true }
+serde_json = { workspace = true }
+tracing-core = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[dev-dependencies]
+tracing = { workspace = true }
+
+[lints]
+workspace = true

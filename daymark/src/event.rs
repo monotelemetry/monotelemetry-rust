@@ -1,0 +1,170 @@
+use std::collections::BTreeMap;
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::Arc;
+
+use serde::Deserialize;
+use serde::Serialize;
+use serde::Serializer;
+use serde::ser::SerializeMap as _;
+
+use crate::Timestamp;
+use crate::Value;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Level {
+    Error,
+    Warn,
+    Info,
+    Debug,
+}
+
+impl fmt::Display for Level {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Error => "error",
+            Self::Warn => "warn",
+            Self::Info => "info",
+            Self::Debug => "debug",
+        })
+    }
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Attributes(Arc<BTreeMap<Arc<str>, Arc<str>>>);
+
+impl Attributes {
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.0.get(key).map(AsRef::as_ref)
+    }
+
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = (&str, &str)> {
+        self.0.iter().map(|(k, v)| (k.as_ref(), v.as_ref()))
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(crate) fn insert(&mut self, key: &str, value: impl fmt::Display) {
+        Arc::make_mut(&mut self.0).insert(key.into(), value.to_string().into());
+    }
+
+    pub(crate) fn child(&mut self, id: impl fmt::Display) {
+        let fields = Arc::make_mut(&mut self.0);
+        match fields.insert("op_id".into(), id.to_string().into()) {
+            Some(parent) => {
+                fields.insert("parent_id".into(), parent);
+            }
+            None => {
+                fields.remove("parent_id");
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct Fields<'a>(pub &'a [(&'a str, Value<'a>)]);
+
+impl<'a> Fields<'a> {
+    pub fn get(self, key: &str) -> Option<Value<'a>> {
+        self.0
+            .iter()
+            .rev()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| *v)
+    }
+
+    pub fn iter(self) -> impl ExactSizeIterator<Item = (&'a str, Value<'a>)> {
+        self.0.iter().copied()
+    }
+
+    #[inline]
+    pub fn unique(self) -> impl Iterator<Item = (&'a str, Value<'a>)> {
+        const LINEAR_LIMIT: usize = 16;
+        let shadowed = (self.len() > LINEAR_LIMIT).then(|| self.shadowed());
+        self.0
+            .iter()
+            .enumerate()
+            .filter_map(move |(index, &(key, value))| {
+                let skip = match &shadowed {
+                    Some(mask) => mask[index],
+                    None => self.0[index + 1..].iter().any(|(next, _)| *next == key),
+                };
+                (!skip).then_some((key, value))
+            })
+    }
+
+    #[cold]
+    fn shadowed(self) -> Box<[bool]> {
+        let mut last = HashMap::with_capacity(self.len());
+        let mut mask = vec![false; self.len()];
+        for (index, &(key, _)) in self.0.iter().enumerate() {
+            if let Some(previous) = last.insert(key, index) {
+                mask[previous] = true;
+            }
+        }
+        mask.into_boxed_slice()
+    }
+
+    pub fn len(self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl Serialize for Fields<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        for (key, value) in self.unique() {
+            map.serialize_entry(key, &value)?;
+        }
+        map.end()
+    }
+}
+
+#[derive(Clone, Copy, Serialize)]
+pub struct Event<'a> {
+    pub ts: Timestamp,
+    pub name: &'a str,
+    pub level: Option<Level>,
+    pub resource: &'a Attributes,
+    pub context: &'a Attributes,
+    pub body: Fields<'a>,
+}
+
+impl Event<'_> {
+    pub fn to_owned(&self) -> OwnedEvent {
+        let mut body = serde_json::Map::new();
+        for (key, value) in self.body.unique() {
+            body.insert(key.to_owned(), value.to_owned_value());
+        }
+        OwnedEvent {
+            ts: self.ts,
+            name: self.name.to_owned(),
+            level: self.level,
+            resource: self.resource.clone(),
+            context: self.context.clone(),
+            body,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnedEvent {
+    pub ts: Timestamp,
+    pub name: String,
+    pub level: Option<Level>,
+    pub resource: Attributes,
+    pub context: Attributes,
+    pub body: serde_json::Map<String, serde_json::Value>,
+}

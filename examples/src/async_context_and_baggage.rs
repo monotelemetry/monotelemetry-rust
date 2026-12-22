@@ -1,0 +1,67 @@
+use std::time::Instant;
+
+use daymark::Context;
+use daymark::Emitter;
+use daymark::JsonSink;
+use daymark::Level;
+use daymark::MemorySink;
+use daymark_w3c::Propagator;
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() {
+    let output = MemorySink::new();
+    let gateway = Emitter::builder()
+        .resource("service", "gateway")
+        .events((JsonSink::stdout(), output.clone()))
+        .logs(Level::Warn, JsonSink::stderr())
+        .build();
+    let worker = Emitter::builder()
+        .resource("service", "worker")
+        .events((JsonSink::stdout(), output.clone()))
+        .build();
+
+    let request = gateway
+        .context()
+        .with("query_id", "q42")
+        .with("session_id", "local")
+        .child("root");
+    request.bind(execute(worker)).await;
+
+    let events = output.take();
+    assert_eq!(events.len(), 3);
+    assert_eq!(events[0].name, "query.started");
+    assert_eq!(events[1].resource.get("service"), Some("worker"));
+    assert_eq!(events[1].context.get("query_id"), Some("q42"));
+    assert_eq!(events[1].context.get("parent_id"), Some("root"));
+    assert_eq!(events[1].context.get("op_id"), Some("scan-7"));
+    assert_eq!(events[1].context.get("session_id"), None);
+    assert_eq!(events[2].context, events[0].context);
+    assert_eq!(events[2].body["outcome"], "ok");
+}
+
+async fn execute(worker: Emitter) {
+    let start = Instant::now();
+    daymark::event!("query.started");
+    let propagation = Propagator::new(["query_id", "op_id"]);
+    let headers = propagation.inject(&Context::current());
+    let remote = propagation.extract(
+        &worker.context(),
+        headers.baggage.as_deref(),
+        headers.traceparent.as_deref(),
+    );
+    let scan = remote.child("scan-7");
+    let result = tokio::spawn(scan.bind(read_partition())).await;
+    let outcome = if result.is_ok() { "ok" } else { "failed" };
+    daymark::event!(
+        "query.finished",
+        outcome,
+        duration_s = start.elapsed().as_secs_f64()
+    );
+}
+
+async fn read_partition() {
+    tokio::task::yield_now().await;
+    let rows = 1024;
+    let read_bytes = 8192;
+    daymark::event!("partition.read", rows, read_bytes);
+}

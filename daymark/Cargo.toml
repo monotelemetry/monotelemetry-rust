@@ -1,0 +1,35 @@
+[package]
+name = "daymark"
+version = "0.1.0"
+
+description = "Structured events, diagnostics, and scoped context for Rust."
+keywords = ["observability", "logging", "telemetry", "events"]
+
+categories.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[dependencies]
+daymark-macros = { workspace = true }
+erased-serde = { workspace = true }
+jiff = { workspace = true }
+pin-project-lite = { workspace = true }
+serde = { workspace = true, features = ["derive", "rc"] }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync"] }
+
+[lints]
+workspace = true
+
+[[bench]]
+harness = false
+name = "hot_path"
+test = false

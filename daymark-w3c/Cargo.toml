@@ -1,0 +1,23 @@
+[package]
+name = "daymark-w3c"
+version = "0.1.0"
+
+description = "W3C Baggage and Trace Context propagation for Daymark."
+keywords = ["observability", "baggage", "traceparent", "daymark", "w3c"]
+
+categories.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[dependencies]
+daymark = { workspace = true }
+daymark-baggage = { workspace = true }
+
+[lints]
+workspace = true
