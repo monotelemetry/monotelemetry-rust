@@ -2,7 +2,7 @@
 name = "daymark-log"
 version = "0.1.0"
 
-description = "Forward log records and structured fields to Daymark."
+description = "Translate dependency log records into Daymark events."
 keywords = ["observability", "logging", "log", "daymark", "telemetry"]
 
 categories.workspace = true
@@ -18,6 +18,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 [dependencies]
 daymark = { workspace = true }
 log = { workspace = true, features = ["kv_serde"] }
+serde_json = { workspace = true }
 
 [lints]
 workspace = true

@@ -8,6 +8,7 @@ use std::task::Poll;
 
 use crate::Baggage;
 use crate::Emitter;
+use crate::EventName;
 use crate::Fields;
 use crate::PendingEvent;
 use crate::emitter::GLOBAL;
@@ -59,6 +60,11 @@ impl Context {
         Self::current_if(Emitter::enabled)
     }
 
+    pub fn suppress<R>(f: impl FnOnce() -> R) -> R {
+        let _guard = Emitting::enter();
+        f()
+    }
+
     fn current_if(enabled: impl FnOnce(&Emitter) -> bool) -> Option<Self> {
         CURRENT
             .try_with(|slot| {
@@ -101,11 +107,11 @@ impl Context {
         }
     }
 
-    pub fn prepare<'a>(&'a self, name: &'a str) -> Option<PendingEvent<'a>> {
-        self.emitter.prepare(&self.baggage, name)
+    pub fn prepare<'a>(&'a self, name: impl Into<EventName<'a>>) -> Option<PendingEvent<'a>> {
+        self.emitter.prepare(&self.baggage, name.into())
     }
 
-    pub fn emit(&self, name: &str, body: Fields<'_>) {
+    pub fn emit<'a>(&'a self, name: impl Into<EventName<'a>>, body: Fields<'_>) {
         if let Some(pending) = self.prepare(name) {
             pending.emit(body);
         }

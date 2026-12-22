@@ -5,6 +5,7 @@ use std::sync::OnceLock;
 use crate::Baggage;
 use crate::Context;
 use crate::Event;
+use crate::EventName;
 use crate::Fields;
 use crate::Sink;
 use crate::Timestamp;
@@ -61,11 +62,11 @@ impl Emitter {
     pub(crate) fn prepare<'a>(
         &'a self,
         context: &'a Baggage,
-        name: &'a str,
+        name: EventName<'a>,
     ) -> Option<PendingEvent<'a>> {
         let _guard = Emitting::enter()?;
         let mut outputs = self.0.outputs.iter();
-        let first = outputs.find(|output| output.accepts(name))?;
+        let first = outputs.find(|output| output.accepts(&name))?;
         Some(PendingEvent {
             name,
             resource: &self.0.resource,
@@ -77,7 +78,7 @@ impl Emitter {
 }
 
 pub struct PendingEvent<'a> {
-    name: &'a str,
+    name: EventName<'a>,
     resource: &'a Baggage,
     context: &'a Baggage,
     first: &'a dyn Sink,
@@ -98,7 +99,7 @@ impl PendingEvent<'_> {
         };
         self.first.emit(&event);
         for output in self.rest {
-            if output.accepts(self.name) {
+            if output.accepts(&self.name) {
                 output.sink.emit(&event);
             }
         }
@@ -112,6 +113,10 @@ pub struct EmitterBuilder {
 }
 
 impl EmitterBuilder {
+    pub fn resources(&self) -> &Baggage {
+        &self.resource
+    }
+
     pub fn resource(mut self, key: impl AsRef<str>, value: impl fmt::Display) -> Self {
         self.resource = self.resource.with(key, value);
         self

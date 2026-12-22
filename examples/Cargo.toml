@@ -15,6 +15,7 @@ daymark-tracing = { workspace = true }
 daymark-w3c = { workspace = true }
 flate2 = { workspace = true }
 log = { workspace = true, features = ["kv", "std"] }
+opentelemetry-otlp = { workspace = true, features = ["gzip-http"] }
 opentelemetry-proto = { workspace = true }
 prost = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
@@ -45,12 +46,12 @@ name = "otlp_collector"
 path = "src/otlp_collector.rs"
 
 [[example]]
-name = "log_bridge"
-path = "src/log_bridge.rs"
+name = "log_to_event"
+path = "src/log_to_event.rs"
 
 [[example]]
-name = "tracing_bridge"
-path = "src/tracing_bridge.rs"
+name = "tracing_to_event"
+path = "src/tracing_to_event.rs"
 
 [[example]]
 name = "periodic_snapshot"

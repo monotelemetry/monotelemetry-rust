@@ -193,7 +193,7 @@ pub fn write_event(buf: &mut Vec<u8>, event: &Event<'_>) -> Result<(), Error> {
     buf.extend_from_slice(br#"{"ts":"#);
     serde_json::to_writer(&mut *buf, &event.ts)?;
     buf.extend_from_slice(br#","name":"#);
-    serde_json::to_writer(&mut *buf, event.name)?;
+    serde_json::to_writer(&mut *buf, event.name.as_str())?;
     buf.extend_from_slice(br#","resource":"#);
     serde_json::to_writer(&mut *buf, event.resource)?;
     buf.extend_from_slice(br#","context":"#);

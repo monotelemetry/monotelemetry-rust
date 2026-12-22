@@ -24,7 +24,7 @@ macro_rules! __record {
 macro_rules! event {
     ($name:expr $(, $($fields:tt)*)?) => {{
         if let ::core::option::Option::Some(ctx) = $crate::Context::current_if_enabled() {
-            let name: &'static str = $name;
+            let name = $crate::EventName::Static($name);
             if let ::core::option::Option::Some(pending) = ctx.prepare(name) {
                 $crate::__private::__fields!(($crate::__record!) (pending) $($($fields)*)?);
             }

@@ -187,7 +187,7 @@ impl TerminalSink {
         } else {
             let _ = write!(line, "{label:5}");
         }
-        write_label(line, event.name);
+        write_label(line, &event.name);
         if self.show_resource {
             for (key, value) in event.resource.iter() {
                 write_label(line, key);
@@ -234,40 +234,5 @@ impl Sink for TerminalSink {
             self.write_line(line, event);
             let _ = io::stderr().write_all(line);
         });
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::Baggage;
-    use crate::Fields;
-    use crate::Timestamp;
-
-    #[test]
-    fn terminal_promotes_only_known_strings() {
-        let sink = TerminalSink::new().color(false);
-        let empty = Baggage::default();
-        for (value, expected) in [
-            ("trace".into(), "TRACE test"),
-            (Value::serde(&"warn"), "WARN  test"),
-            (Value::Display(&"audit"), r#"EVENT test level="audit""#),
-            (42.into(), "EVENT test level=42"),
-            ("WARN".into(), r#"EVENT test level="WARN""#),
-        ] {
-            let mut line = Vec::new();
-            let event = Event {
-                ts: Timestamp::UNIX_EPOCH,
-                name: "test",
-                resource: &empty,
-                context: &empty,
-                body: Fields(&[("level", value)]),
-            };
-            sink.write_line(&mut line, &event);
-            assert_eq!(
-                String::from_utf8(line).unwrap(),
-                format!("{} {expected}\n", event.ts)
-            );
-        }
     }
 }

@@ -2,7 +2,7 @@
 name = "daymark-tracing"
 version = "0.1.0"
 
-description = "Forward tracing events and span fields to Daymark."
+description = "Translate dependency tracing events into Daymark events."
 keywords = ["observability", "tracing", "logging", "daymark", "telemetry"]
 
 categories.workspace = true
@@ -19,10 +19,14 @@ rustdoc-args = ["--cfg", "docsrs"]
 daymark = { workspace = true }
 serde_json = { workspace = true }
 tracing-core = { workspace = true }
+tracing-log = { workspace = true }
 tracing-subscriber = { workspace = true }
 
 [dev-dependencies]
+daymark-log = { workspace = true }
+log = { workspace = true }
 tracing = { workspace = true }
+tracing-log = { workspace = true, features = ["log-tracer", "std"] }
 
 [lints]
 workspace = true

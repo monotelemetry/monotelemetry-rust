@@ -129,6 +129,34 @@ fn filtering_and_fanout() {
 }
 
 #[test]
+fn suppression_keeps_context_and_restores_emission_after_nested_calls() {
+    let memory = MemorySink::new();
+    let emitter = Emitter::builder().sink(memory.clone()).build();
+    let request = emitter.context().with("tenant", "acme");
+    request.run(|| {
+        Context::suppress(|| {
+            assert_eq!(Context::current().get("tenant"), Some("acme"));
+            Context::suppress(|| daymark::event!("nested"));
+            request.emit("direct", daymark::Fields::default());
+            let mut evaluated = false;
+            daymark::event!(
+                "suppressed",
+                value = {
+                    evaluated = true;
+                    42
+                }
+            );
+            assert!(!evaluated);
+        });
+        daymark::event!("finished");
+    });
+    let events = memory.take();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].name, "finished");
+    assert_eq!(events[0].context.get("tenant"), Some("acme"));
+}
+
+#[test]
 fn name_filters_suppress_recursive_events() {
     let memory = MemorySink::new();
     let emitter = Emitter::builder()
@@ -539,7 +567,7 @@ fn nested_and_duplicate_fields_have_one_json_representation() {
     ];
     let event = Event {
         ts: daymark::Timestamp::UNIX_EPOCH,
-        name: "test\n\"event",
+        name: "test\n\"event".into(),
         resource: &attrs,
         context: &attrs,
         body: Fields(&fields),
@@ -643,7 +671,7 @@ fn json_writer_can_reenter_without_relocking_or_mixing_buffers() {
     let attrs = Baggage::new();
     sink.emit(&Event {
         ts: daymark::Timestamp::UNIX_EPOCH,
-        name: "outside",
+        name: "outside".into(),
         resource: &attrs,
         context: &attrs,
         body: Default::default(),

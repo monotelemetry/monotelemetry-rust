@@ -14,6 +14,7 @@ pub use self::emitter::SetGlobalEmitterError;
 
 mod event;
 pub use self::event::Event;
+pub use self::event::EventName;
 pub use self::event::Fields;
 pub use self::event::OwnedEvent;
 
