@@ -21,8 +21,7 @@ async fn main() {
     let request = gateway
         .context()
         .with("query_id", "q42")
-        .with("session_id", "local")
-        .child("root");
+        .with("session_id", "local");
     request.bind(execute(worker)).await;
 
     let events = output.take();
@@ -30,8 +29,7 @@ async fn main() {
     assert_eq!(events[0].name, "query.started");
     assert_eq!(events[1].resource.get("service"), Some("worker"));
     assert_eq!(events[1].context.get("query_id"), Some("q42"));
-    assert_eq!(events[1].context.get("parent_id"), Some("root"));
-    assert_eq!(events[1].context.get("op_id"), Some("scan-7"));
+    assert_eq!(events[1].context.get("partition_id"), Some("scan-7"));
     assert_eq!(events[1].context.get("session_id"), None);
     assert_eq!(events[2].context, events[0].context);
     assert_eq!(events[2].body["outcome"], "ok");
@@ -40,14 +38,14 @@ async fn main() {
 async fn execute(worker: Emitter) {
     let start = Instant::now();
     daymark::event!("query.started");
-    let propagation = Propagator::new(["query_id", "op_id"]);
+    let propagation = Propagator::new(["query_id"]);
     let headers = propagation.inject(&Context::current());
     let remote = propagation.extract(
         &worker.context(),
         headers.baggage.as_deref(),
         headers.traceparent.as_deref(),
     );
-    let scan = remote.child("scan-7");
+    let scan = remote.with("partition_id", "scan-7");
     let result = tokio::spawn(scan.bind(read_partition())).await;
     let outcome = if result.is_ok() { "ok" } else { "failed" };
     daymark::event!(

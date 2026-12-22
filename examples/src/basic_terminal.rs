@@ -25,8 +25,7 @@ fn main() {
 
     let query = daymark::Context::current()
         .with("tenant_id", "acme")
-        .with("query_id", "q42")
-        .child("root");
+        .with("query_id", "q42");
     query.run(|| {
         let started = Instant::now();
         event!("query.started", route = "/queries/{id}");
@@ -50,8 +49,7 @@ fn main() {
             outcome = "ok",
             duration_s = started.elapsed().as_secs_f64(),
             stats,
-            http.method = "GET",
-            http.status = 200u16,
+            http = { method: "GET", status: 200u16 },
         );
     });
 }

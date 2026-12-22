@@ -1,11 +1,11 @@
 use daymark::Emitter;
 use daymark::TerminalSink;
-use daymark_tracing::LevelFilter;
+use daymark_tracing::Level;
 use daymark_tracing::TracingBridge;
 
 fn main() {
     TracingBridge::new()
-        .with_max_level(LevelFilter::TRACE)
+        .with_levels([Level::TRACE, Level::INFO, Level::WARN])
         .install()
         .unwrap();
     let emitter = Emitter::builder()

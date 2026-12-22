@@ -67,7 +67,7 @@ fn main() {
         .resource("service", "query")
         .sink_if(|name| name != "query.plan", CountingSink(AtomicU64::new(0)))
         .build();
-    let query = emitter.context().with("query_id", "q42").child("root");
+    let query = emitter.context().with("query_id", "q42");
     query.run(|| {
         bench("filtered_name", 1_000_000, || {
             daymark::event!(
@@ -97,8 +97,8 @@ fn main() {
             black_box(Context::current());
         });
 
-        bench("child_context", 100_000, || {
-            black_box(query.child(black_box(42)));
+        bench("context_with_field", 100_000, || {
+            black_box(query.with("fragment_id", black_box(42)));
         });
     });
 

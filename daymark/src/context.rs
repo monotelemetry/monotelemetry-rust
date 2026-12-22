@@ -6,7 +6,7 @@ use std::pin::Pin;
 use std::task;
 use std::task::Poll;
 
-use crate::Attributes;
+use crate::Baggage;
 use crate::Emitter;
 use crate::Fields;
 use crate::PendingEvent;
@@ -37,14 +37,14 @@ impl Drop for Emitting {
 #[derive(Clone, Default)]
 pub struct Context {
     emitter: Emitter,
-    attributes: Attributes,
+    baggage: Baggage,
 }
 
 impl Context {
     pub(crate) fn new(emitter: Emitter) -> Self {
         Self {
             emitter,
-            attributes: Attributes::default(),
+            baggage: Baggage::default(),
         }
     }
 
@@ -70,20 +70,15 @@ impl Context {
             .flatten()
     }
 
-    pub fn with(&self, key: &str, value: impl fmt::Display) -> Self {
-        let mut next = self.clone();
-        next.attributes.insert(key, value);
-        next
-    }
-
-    pub fn child(&self, id: impl fmt::Display) -> Self {
-        let mut next = self.clone();
-        next.attributes.child(id);
-        next
+    pub fn with(&self, key: impl AsRef<str>, value: impl fmt::Display) -> Self {
+        Self {
+            emitter: self.emitter.clone(),
+            baggage: self.baggage.with(key, value),
+        }
     }
 
     pub fn get(&self, key: &str) -> Option<&str> {
-        self.attributes.get(key)
+        self.baggage.get(key)
     }
 
     pub fn run<R>(&self, f: impl FnOnce() -> R) -> R {
@@ -107,7 +102,7 @@ impl Context {
     }
 
     pub fn prepare<'a>(&'a self, name: &'a str) -> Option<PendingEvent<'a>> {
-        self.emitter.prepare(&self.attributes, name)
+        self.emitter.prepare(&self.baggage, name)
     }
 
     pub fn emit(&self, name: &str, body: Fields<'_>) {

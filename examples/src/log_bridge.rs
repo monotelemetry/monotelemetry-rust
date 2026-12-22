@@ -1,11 +1,11 @@
 use daymark::Emitter;
 use daymark::TerminalSink;
-use daymark_log::LevelFilter;
+use daymark_log::Level;
 use daymark_log::LogBridge;
 
 fn main() {
     LogBridge::new()
-        .with_max_level(LevelFilter::Debug)
+        .with_levels([Level::Debug, Level::Info])
         .install()
         .unwrap();
     let emitter = Emitter::builder()

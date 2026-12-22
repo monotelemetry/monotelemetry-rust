@@ -2,6 +2,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
+use daymark::Baggage;
 use reqwest::Client;
 use reqwest::Url;
 use reqwest::header::CONTENT_ENCODING as CONTENT_ENCODING_HEADER;
@@ -82,7 +83,7 @@ pub struct OtlpSinkConfig {
     pub(crate) explicit_request_timeout: bool,
     pub(crate) shutdown_drain_timeout: Duration,
     pub(crate) compression: Compression,
-    pub(crate) default_resource_attrs: Vec<(String, String)>,
+    pub(crate) default_resource: Baggage,
     pub(crate) max_retries: usize,
     pub(crate) verbatim_endpoint: bool,
     pub(crate) client: Option<Client>,
@@ -104,7 +105,7 @@ impl OtlpSinkConfig {
             explicit_request_timeout: false,
             shutdown_drain_timeout: DEFAULT_SHUTDOWN_DRAIN_TIMEOUT,
             compression: Compression::Gzip,
-            default_resource_attrs: Vec::new(),
+            default_resource: Baggage::new(),
             max_retries: DEFAULT_MAX_RETRIES,
             verbatim_endpoint: false,
             client: None,
@@ -157,7 +158,7 @@ impl OtlpSinkConfig {
         cfg.compression = opts.compression;
         cfg.request_timeout = opts.timeout;
         cfg.explicit_request_timeout = has_non_empty(&logs_timeout) || has_non_empty(&base_timeout);
-        cfg.default_resource_attrs = opts.default_resource_attrs;
+        cfg.default_resource = opts.default_resource;
 
         Ok(cfg)
     }
@@ -232,11 +233,7 @@ impl OtlpSinkConfig {
 impl fmt::Debug for OtlpSinkConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let header_names: Vec<&str> = self.headers.iter().map(|(k, _)| k.as_str()).collect();
-        let resource_keys: Vec<&str> = self
-            .default_resource_attrs
-            .iter()
-            .map(|(k, _)| k.as_str())
-            .collect();
+        let resource_keys: Vec<&str> = self.default_resource.iter().map(|(k, _)| k).collect();
         f.debug_struct("OtlpSinkConfig")
             .field("endpoint", &redact_url(&self.endpoint))
             .field("header_names", &header_names)
@@ -371,7 +368,7 @@ struct ResolvedEnvOptions {
     headers: Vec<(String, String)>,
     compression: Compression,
     timeout: Duration,
-    default_resource_attrs: Vec<(String, String)>,
+    default_resource: Baggage,
 }
 
 fn resolve_env_options(raw: &RawEnvOptions<'_>) -> Result<ResolvedEnvOptions, String> {
@@ -395,13 +392,13 @@ fn resolve_env_options(raw: &RawEnvOptions<'_>) -> Result<ResolvedEnvOptions, St
         Some(v) => parse_otel_timeout_ms(v)?,
         None => DEFAULT_REQUEST_TIMEOUT,
     };
-    let default_resource_attrs = parse_otel_resource_env(raw.resource_attrs, raw.service_name);
+    let default_resource = parse_otel_resource_env(raw.resource_attrs, raw.service_name);
 
     Ok(ResolvedEnvOptions {
         headers,
         compression,
         timeout,
-        default_resource_attrs,
+        default_resource,
     })
 }
 
@@ -421,26 +418,19 @@ fn parse_otel_kv_list(raw: &str) -> Vec<(String, String)> {
     pairs
 }
 
-fn parse_otel_resource_env(
-    resource_attrs: Option<&str>,
-    service_name: Option<&str>,
-) -> Vec<(String, String)> {
-    let mut attrs: Vec<(String, String)> = Vec::new();
-    if let Some(raw) = resource_attrs {
-        for (key, val) in parse_otel_kv_list(raw) {
-            if let Some(existing) = attrs.iter_mut().find(|(k, _)| k == &key) {
-                existing.1 = val;
-            } else {
-                attrs.push((key, val));
-            }
-        }
+fn parse_otel_resource_env(resource_attrs: Option<&str>, service_name: Option<&str>) -> Baggage {
+    let mut attrs = Baggage::new();
+    let service_name = service_name.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(name) = service_name {
+        attrs = attrs.with("service.name", name);
     }
-    if let Some(svc) = service_name.map(str::trim).filter(|s| !s.is_empty()) {
-        if let Some(existing) = attrs.iter_mut().find(|(k, _)| k == "service.name") {
-            existing.1 = svc.to_owned();
-        } else {
-            attrs.push(("service.name".to_owned(), svc.to_owned()));
-        }
+    if let Some(raw) = resource_attrs {
+        let pairs = parse_otel_kv_list(raw);
+        attrs = attrs.with_many(
+            pairs
+                .into_iter()
+                .filter(|(key, _)| service_name.is_none() || key != "service.name"),
+        );
     }
     attrs
 }
@@ -599,6 +589,16 @@ mod tests {
     }
 
     #[test]
+    fn service_name_has_priority_when_resource_is_full() {
+        let entries: Vec<_> = (0..Baggage::MAX_ENTRIES)
+            .map(|i| format!("k{i}=v"))
+            .collect();
+        let resource = parse_otel_resource_env(Some(&entries.join(",")), Some("checkout"));
+        assert_eq!(resource.len(), Baggage::MAX_ENTRIES);
+        assert_eq!(resource.get("service.name"), Some("checkout"));
+    }
+
+    #[test]
     fn test_env_logs_precedence_generic_fallback_and_metrics_vars_ignored() {
         assert_eq!(
             parse_otel_kv_list("Authorization=Bearer%20tok, X-Org = acme "),
@@ -628,11 +628,10 @@ mod tests {
                 Some("service.name=old,deployment.environment=prod,env=a,env=b"),
                 Some("checkout")
             ),
-            vec![
-                ("service.name".to_owned(), "checkout".to_owned()),
-                ("deployment.environment".to_owned(), "prod".to_owned()),
-                ("env".to_owned(), "b".to_owned()),
-            ]
+            Baggage::new()
+                .with("service.name", "checkout")
+                .with("deployment.environment", "prod")
+                .with("env", "b")
         );
 
         let cfg = OtlpSinkConfig::from_env_with(|key| match key {
@@ -666,11 +665,10 @@ mod tests {
         assert_eq!(cfg.request_timeout, Duration::from_millis(1500));
         assert!(cfg.explicit_request_timeout);
         assert_eq!(
-            cfg.default_resource_attrs,
-            vec![
-                ("deployment.environment".to_owned(), "staging".to_owned()),
-                ("service.name".to_owned(), "billing".to_owned()),
-            ]
+            cfg.default_resource,
+            Baggage::new()
+                .with("deployment.environment", "staging")
+                .with("service.name", "billing")
         );
 
         let fallback_cfg = OtlpSinkConfig::from_env_with(|key| match key {

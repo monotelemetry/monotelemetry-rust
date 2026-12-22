@@ -15,7 +15,7 @@ impl std::error::Error for TraceParentError {}
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TraceParent {
     trace_id: [u8; 32],
-    parent_id: [u8; 16],
+    span_id: [u8; 16],
     flags_hex: [u8; 2],
     flags: u8,
 }
@@ -23,19 +23,19 @@ pub struct TraceParent {
 impl TraceParent {
     pub const HEADER: &'static str = "traceparent";
 
-    pub fn new(trace_id: &str, parent_id: &str, flags: u8) -> Option<Self> {
-        if !is_valid_hex_id(trace_id.as_bytes(), 32) || !is_valid_hex_id(parent_id.as_bytes(), 16) {
+    pub fn new(trace_id: &str, span_id: &str, flags: u8) -> Option<Self> {
+        if !is_valid_hex_id(trace_id.as_bytes(), 32) || !is_valid_hex_id(span_id.as_bytes(), 16) {
             return None;
         }
         const HEX: &[u8; 16] = b"0123456789abcdef";
         let mut tid = [0u8; 32];
         tid.copy_from_slice(trace_id.as_bytes());
-        let mut pid = [0u8; 16];
-        pid.copy_from_slice(parent_id.as_bytes());
+        let mut sid = [0u8; 16];
+        sid.copy_from_slice(span_id.as_bytes());
         let flags_hex = [HEX[(flags >> 4) as usize], HEX[(flags & 0x0f) as usize]];
         Some(Self {
             trace_id: tid,
-            parent_id: pid,
+            span_id: sid,
             flags_hex,
             flags,
         })
@@ -45,7 +45,7 @@ impl TraceParent {
         let mut parts = trim_http_ows(header).split('-');
         let version = parts.next()?;
         let trace_id = parts.next()?;
-        let parent_id = parts.next()?;
+        let span_id = parts.next()?;
         let flags_raw = parts.next()?;
 
         if version.len() != 2 || !is_lower_hex(version.as_bytes()) || version == "ff" {
@@ -54,7 +54,7 @@ impl TraceParent {
         if version == "00" && parts.next().is_some() {
             return None;
         }
-        if !is_valid_hex_id(trace_id.as_bytes(), 32) || !is_valid_hex_id(parent_id.as_bytes(), 16) {
+        if !is_valid_hex_id(trace_id.as_bytes(), 32) || !is_valid_hex_id(span_id.as_bytes(), 16) {
             return None;
         }
         let fb = flags_raw.as_bytes();
@@ -64,11 +64,11 @@ impl TraceParent {
         let flags = (lower_hex_nibble(fb[0])? << 4) | lower_hex_nibble(fb[1])?;
         let mut tid = [0u8; 32];
         tid.copy_from_slice(trace_id.as_bytes());
-        let mut pid = [0u8; 16];
-        pid.copy_from_slice(parent_id.as_bytes());
+        let mut sid = [0u8; 16];
+        sid.copy_from_slice(span_id.as_bytes());
         Some(Self {
             trace_id: tid,
-            parent_id: pid,
+            span_id: sid,
             flags_hex: [fb[0], fb[1]],
             flags,
         })
@@ -78,8 +78,8 @@ impl TraceParent {
         std::str::from_utf8(&self.trace_id).expect("validated lowercase ASCII hex")
     }
 
-    pub fn parent_id(&self) -> &str {
-        std::str::from_utf8(&self.parent_id).expect("validated lowercase ASCII hex")
+    pub fn span_id(&self) -> &str {
+        std::str::from_utf8(&self.span_id).expect("validated lowercase ASCII hex")
     }
 
     pub const fn flags(&self) -> u8 {
@@ -101,7 +101,7 @@ impl fmt::Display for TraceParent {
             f,
             "00-{}-{}-{}",
             self.trace_id(),
-            self.parent_id(),
+            self.span_id(),
             self.flags_hex()
         )
     }

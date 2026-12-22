@@ -2,7 +2,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::OnceLock;
 
-use crate::Attributes;
+use crate::Baggage;
 use crate::Context;
 use crate::Event;
 use crate::Fields;
@@ -60,7 +60,7 @@ impl Emitter {
 
     pub(crate) fn prepare<'a>(
         &'a self,
-        context: &'a Attributes,
+        context: &'a Baggage,
         name: &'a str,
     ) -> Option<PendingEvent<'a>> {
         let _guard = Emitting::enter()?;
@@ -78,8 +78,8 @@ impl Emitter {
 
 pub struct PendingEvent<'a> {
     name: &'a str,
-    resource: &'a Attributes,
-    context: &'a Attributes,
+    resource: &'a Baggage,
+    context: &'a Baggage,
     first: &'a dyn Sink,
     rest: &'a [Output],
 }
@@ -107,13 +107,13 @@ impl PendingEvent<'_> {
 
 #[derive(Default)]
 pub struct EmitterBuilder {
-    resource: Attributes,
+    resource: Baggage,
     outputs: Vec<Output>,
 }
 
 impl EmitterBuilder {
-    pub fn resource(mut self, key: &str, value: impl fmt::Display) -> Self {
-        self.resource.insert(key, value);
+    pub fn resource(mut self, key: impl AsRef<str>, value: impl fmt::Display) -> Self {
+        self.resource = self.resource.with(key, value);
         self
     }
 

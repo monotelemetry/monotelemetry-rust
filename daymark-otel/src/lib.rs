@@ -1,10 +1,9 @@
 mod config;
 mod encode;
-mod frame;
-mod proto;
 mod queue;
 mod sink;
 mod transport;
+mod value;
 
 pub use self::config::Compression;
 pub use self::config::OtlpError;

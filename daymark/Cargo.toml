@@ -16,11 +16,12 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
+daymark-baggage = { workspace = true, features = ["serde"] }
 daymark-macros = { workspace = true }
 erased-serde = { workspace = true }
 jiff = { workspace = true }
 pin-project-lite = { workspace = true }
-serde = { workspace = true, features = ["derive", "rc"] }
+serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 
 [dev-dependencies]

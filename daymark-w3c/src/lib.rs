@@ -1,7 +1,7 @@
+pub use daymark::Baggage;
 use daymark::Context;
 
 mod traceparent;
-pub use daymark_baggage::Baggage;
 
 pub use self::traceparent::TraceParent;
 pub use self::traceparent::TraceParentError;
@@ -22,10 +22,7 @@ impl Propagator {
     pub fn new(keys: impl IntoIterator<Item = &'static str>) -> Self {
         let mut permitted = Vec::new();
         for key in keys {
-            if !matches!(
-                key,
-                "trace_id" | "span_id" | "parent_span_id" | "trace_flags"
-            ) {
+            if !matches!(key, "trace_id" | "span_id" | "trace_flags") {
                 permitted.push(key);
             }
         }
@@ -89,7 +86,6 @@ impl Propagator {
         {
             context = context
                 .with("trace_id", parent.trace_id())
-                .with("parent_span_id", parent.parent_id())
                 .with("trace_flags", parent.flags_hex());
         }
         context

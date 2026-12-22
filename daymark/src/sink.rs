@@ -5,7 +5,6 @@ use std::io::IsTerminal as _;
 use std::io::Write as _;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::PoisonError;
 
 use crate::Event;
 use crate::OwnedEvent;
@@ -98,7 +97,7 @@ impl<W: io::Write + Send + 'static> Sink for JsonSink<W> {
             if json::write_event(bytes, event).is_err() {
                 return;
             }
-            let mut writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut writer = self.writer.lock().unwrap();
             let _ = writer.write_all(bytes);
         });
     }
@@ -115,14 +114,11 @@ impl MemorySink {
     }
 
     pub fn snapshot(&self) -> Vec<OwnedEvent> {
-        self.events
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.events.lock().unwrap().clone()
     }
 
     pub fn take(&self) -> Vec<OwnedEvent> {
-        std::mem::take(&mut *self.events.lock().unwrap_or_else(PoisonError::into_inner))
+        std::mem::take(&mut *self.events.lock().unwrap())
     }
 
     pub fn clear(&self) {
@@ -133,10 +129,7 @@ impl MemorySink {
 impl Sink for MemorySink {
     fn emit(&self, event: &Event<'_>) {
         let event = event.to_owned();
-        self.events
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(event);
+        self.events.lock().unwrap().push(event);
     }
 }
 
@@ -247,14 +240,14 @@ impl Sink for TerminalSink {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Attributes;
+    use crate::Baggage;
     use crate::Fields;
     use crate::Timestamp;
 
     #[test]
     fn terminal_promotes_only_known_strings() {
         let sink = TerminalSink::new().color(false);
-        let empty = Attributes::default();
+        let empty = Baggage::default();
         for (value, expected) in [
             ("trace".into(), "TRACE test"),
             (Value::serde(&"warn"), "WARN  test"),

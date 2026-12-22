@@ -1,53 +1,13 @@
-use std::collections::BTreeMap;
 use std::collections::HashMap;
-use std::fmt;
-use std::sync::Arc;
 
 use serde::Deserialize;
 use serde::Serialize;
 use serde::Serializer;
 use serde::ser::SerializeMap as _;
 
+use crate::Baggage;
 use crate::Timestamp;
 use crate::Value;
-
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct Attributes(Arc<BTreeMap<Arc<str>, Arc<str>>>);
-
-impl Attributes {
-    pub fn get(&self, key: &str) -> Option<&str> {
-        self.0.get(key).map(AsRef::as_ref)
-    }
-
-    pub fn iter(&self) -> impl ExactSizeIterator<Item = (&str, &str)> {
-        self.0.iter().map(|(k, v)| (k.as_ref(), v.as_ref()))
-    }
-
-    pub fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    pub(crate) fn insert(&mut self, key: &str, value: impl fmt::Display) {
-        Arc::make_mut(&mut self.0).insert(key.into(), value.to_string().into());
-    }
-
-    pub(crate) fn child(&mut self, id: impl fmt::Display) {
-        let fields = Arc::make_mut(&mut self.0);
-        let id = id.to_string().into();
-        if let Some(current) = fields.get_mut("op_id") {
-            let parent = std::mem::replace(current, id);
-            fields.insert("parent_id".into(), parent);
-        } else {
-            fields.insert("op_id".into(), id);
-            fields.remove("parent_id");
-        }
-    }
-}
 
 #[derive(Clone, Copy, Default)]
 pub struct Fields<'a>(pub &'a [(&'a str, Value<'a>)]);
@@ -116,8 +76,8 @@ impl Serialize for Fields<'_> {
 pub struct Event<'a> {
     pub ts: Timestamp,
     pub name: &'a str,
-    pub resource: &'a Attributes,
-    pub context: &'a Attributes,
+    pub resource: &'a Baggage,
+    pub context: &'a Baggage,
     pub body: Fields<'a>,
 }
 
@@ -141,7 +101,7 @@ impl Event<'_> {
 pub struct OwnedEvent {
     pub ts: Timestamp,
     pub name: String,
-    pub resource: Attributes,
-    pub context: Attributes,
+    pub resource: Baggage,
+    pub context: Baggage,
     pub body: serde_json::Map<String, serde_json::Value>,
 }

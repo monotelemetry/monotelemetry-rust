@@ -12,16 +12,12 @@ type BaggageEntries = Arc<[(SharedStr, SharedStr)]>;
 
 #[derive(Clone)]
 enum SharedStr {
-    Static(&'static str),
     Inline { len: u8, buf: [u8; INLINE_CAP] },
     Shared(Arc<str>),
 }
 
 impl SharedStr {
     fn from_str(s: &str) -> Self {
-        if s.is_empty() {
-            return Self::Static("");
-        }
         if s.len() <= INLINE_CAP {
             let mut buf = [0u8; INLINE_CAP];
             buf[..s.len()].copy_from_slice(s.as_bytes());
@@ -43,7 +39,6 @@ impl SharedStr {
 
     fn as_bytes(&self) -> &[u8] {
         match self {
-            Self::Static(s) => s.as_bytes(),
             Self::Inline { len, buf } => &buf[..usize::from(*len)],
             Self::Shared(s) => s.as_bytes(),
         }
@@ -51,7 +46,6 @@ impl SharedStr {
 
     fn as_str(&self) -> &str {
         match self {
-            Self::Static(s) => s,
             Self::Inline { len, buf } => std::str::from_utf8(&buf[..usize::from(*len)])
                 .expect("inline SharedStr contains valid UTF-8"),
             Self::Shared(s) => s,
@@ -66,15 +60,6 @@ impl PartialEq for SharedStr {
 }
 
 impl Eq for SharedStr {}
-
-impl From<Cow<'static, str>> for SharedStr {
-    fn from(cow: Cow<'static, str>) -> Self {
-        match cow {
-            Cow::Borrowed(s) => Self::Static(s),
-            Cow::Owned(s) => Self::from_str(&s),
-        }
-    }
-}
 
 enum FmtOverflow {
     Single(Arc<str>),
@@ -102,9 +87,6 @@ impl StackFmt {
                 FmtOverflow::Single(s) => SharedStr::Shared(s),
                 FmtOverflow::Spilled(s) => SharedStr::Shared(Arc::from(s)),
             };
-        }
-        if self.len == 0 {
-            return SharedStr::Static("");
         }
         let bytes = &self.buf[..self.len];
         if bytes.len() <= INLINE_CAP {
@@ -240,14 +222,14 @@ impl Baggage {
             .map(|(_, value)| value.as_str())
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = (&str, &str)> {
         self.entries_slice()
             .iter()
             .map(|(key, value)| (key.as_str(), value.as_str()))
     }
 
-    pub fn with(&self, key: impl Into<Cow<'static, str>>, value: impl fmt::Display) -> Self {
-        let key = key.into();
+    pub fn with(&self, key: impl AsRef<str>, value: impl fmt::Display) -> Self {
+        let key = key.as_ref();
         if key.is_empty() {
             return self.clone();
         }
@@ -257,10 +239,7 @@ impl Baggage {
             .position(|(k, _)| k.as_bytes() == key.as_bytes())
         {
             let value = SharedStr::from_display(&value);
-            let stored_key = match key {
-                Cow::Borrowed(s) => SharedStr::Static(s),
-                Cow::Owned(_) => existing[pos].0.clone(),
-            };
+            let stored_key = existing[pos].0.clone();
             let entries: BaggageEntries = existing[..pos]
                 .iter()
                 .cloned()
@@ -271,7 +250,7 @@ impl Baggage {
                 entries: Some(entries),
             }
         } else if existing.len() < wire::MAX_BAGGAGE_ENTRIES {
-            let key = SharedStr::from(key);
+            let key = SharedStr::from_str(key);
             let value = SharedStr::from_display(&value);
             let entries: BaggageEntries = existing
                 .iter()
@@ -288,7 +267,7 @@ impl Baggage {
 
     pub fn with_many<K, V, I>(&self, kvs: I) -> Self
     where
-        K: Into<Cow<'static, str>>,
+        K: AsRef<str>,
         V: fmt::Display,
         I: IntoIterator<Item = (K, V)>,
     {
@@ -306,7 +285,7 @@ impl Baggage {
         };
         let mut entries: Option<Vec<(SharedStr, SharedStr)>> = None;
         for (key, value) in iter {
-            let key = key.into();
+            let key = key.as_ref();
             if key.is_empty() {
                 continue;
             }
@@ -316,13 +295,9 @@ impl Baggage {
                 .position(|(k, _)| k.as_bytes() == key.as_bytes())
             {
                 let value = SharedStr::from_display(&value);
-                let slot = &mut entries.get_or_insert_with(init_entries)[pos];
-                if let Cow::Borrowed(s) = key {
-                    slot.0 = SharedStr::Static(s);
-                }
-                slot.1 = value;
+                entries.get_or_insert_with(init_entries)[pos].1 = value;
             } else if current.len() < wire::MAX_BAGGAGE_ENTRIES {
-                let key = SharedStr::from(key);
+                let key = SharedStr::from_str(key);
                 let value = SharedStr::from_display(&value);
                 entries.get_or_insert_with(init_entries).push((key, value));
             }
@@ -361,9 +336,6 @@ impl Baggage {
                 .iter_mut()
                 .find(|(k, _)| k.as_bytes() == key.as_bytes())
             {
-                if matches!(key, SharedStr::Static(_)) {
-                    existing.0 = key.clone();
-                }
                 existing.1 = value.clone();
             } else if entries.len() < wire::MAX_BAGGAGE_ENTRIES {
                 entries.push((key.clone(), value.clone()));
@@ -953,7 +925,7 @@ mod tests {
         );
 
         let slice = bag.entries_slice();
-        assert!(matches!(slice[0].1, SharedStr::Static("")));
+        assert!(matches!(slice[0].1, SharedStr::Inline { len: 0, .. }));
         assert!(matches!(slice[1].1, SharedStr::Inline { .. }));
         assert!(matches!(slice[2].1, SharedStr::Inline { .. }));
         assert!(matches!(slice[3].1, SharedStr::Shared(_)));

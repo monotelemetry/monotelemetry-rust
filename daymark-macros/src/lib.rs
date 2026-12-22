@@ -11,47 +11,10 @@ use proc_macro::TokenTree;
 
 type Error = (Span, String);
 
-#[derive(Default)]
-struct Object(Vec<(String, Node)>);
-
 enum Node {
     Leaf(Ident),
-    Object(Object),
+    Object(Vec<(String, Node)>),
     Array(Vec<Node>),
-}
-
-impl Object {
-    fn insert(&mut self, path: &[String], value: Node, span: Span) -> Result<(), Error> {
-        let mut object = self;
-        for (index, key) in path.iter().enumerate() {
-            let existing = object.0.iter().position(|(name, _)| name == key);
-            if index + 1 == path.len() {
-                if existing.is_some() {
-                    return Err((
-                        span,
-                        format!("duplicate daymark field '{}'", path.join(".")),
-                    ));
-                }
-                object.0.push((key.clone(), value));
-                return Ok(());
-            }
-            let slot = match existing {
-                Some(i) => &mut object.0[i].1,
-                None => {
-                    object.0.push((key.clone(), Node::Object(Self::default())));
-                    &mut object.0.last_mut().unwrap().1
-                }
-            };
-            let Node::Object(next) = slot else {
-                return Err((
-                    span,
-                    format!("daymark field '{}' conflicts with a value", path.join(".")),
-                ));
-            };
-            object = next;
-        }
-        unreachable!()
-    }
 }
 
 impl Node {
@@ -60,7 +23,7 @@ impl Node {
             Self::Leaf(id) => TokenTree::Ident(id),
             Self::Object(object) => {
                 let mut fields = TokenStream::new();
-                for (key, node) in object.0 {
+                for (key, node) in object {
                     fields.extend([TokenTree::Literal(Literal::string(&key)), node.tokens()]);
                 }
                 Group::new(Delimiter::Brace, fields).into()
@@ -81,7 +44,7 @@ struct Parser {
 
 impl Parser {
     fn object(&mut self, tokens: &[TokenTree], separator: char) -> Result<Node, Error> {
-        let mut fields = Object::default();
+        let mut fields = Vec::new();
         for item in split_items(tokens) {
             let span = item.first().map_or_else(Span::call_site, TokenTree::span);
             let (key, value) = match assignment(item, separator) {
@@ -94,16 +57,15 @@ impl Parser {
                     ));
                 }
             };
-            let path = key_path(key).ok_or_else(|| {
-                (
-                    span,
-                    "expected an identifier, dotted key or string literal".into(),
-                )
-            })?;
+            let key = key_name(key)
+                .ok_or_else(|| (span, "expected a field identifier or string literal".into()))?;
             if value.is_empty() {
                 return Err((span, "missing daymark field value".into()));
             }
-            fields.insert(&path, self.value(value)?, span)?;
+            if fields.iter().any(|(other, _)| other == &key) {
+                return Err((span, format!("duplicate daymark field '{key}'")));
+            }
+            fields.push((key, self.value(value)?));
         }
         Ok(Node::Object(fields))
     }
@@ -116,8 +78,8 @@ impl Parser {
                     Delimiter::Brace
                         if inner.is_empty()
                             || split_items(&inner).iter().any(|part| {
-                                assignment(part, ':')
-                                    .is_some_and(|i| key_path(&part[..i]).is_some())
+                                matches!(part, [TokenTree::Ident(_) | TokenTree::Literal(_), ..])
+                                    && assignment(part, ':').is_some()
                             }) =>
                     {
                         return self.object(&inner, ':');
@@ -148,25 +110,15 @@ impl Parser {
     }
 }
 
-fn key_path(tokens: &[TokenTree]) -> Option<Vec<String>> {
-    if let [TokenTree::Literal(lit)] = tokens {
-        return Some(vec![decode_utf8_str_literal(&lit.to_string())?]);
-    }
-    if tokens.len().is_multiple_of(2) {
-        return None;
-    }
-    let mut path = Vec::new();
-    for chunk in tokens.chunks(2) {
-        let TokenTree::Ident(ident) = &chunk[0] else {
-            return None;
-        };
-        if chunk.get(1).is_some_and(|t| !punct(t, '.')) {
-            return None;
+fn key_name(tokens: &[TokenTree]) -> Option<String> {
+    match tokens {
+        [TokenTree::Ident(ident)] => {
+            let name = ident.to_string();
+            Some(name.strip_prefix("r#").unwrap_or(&name).to_owned())
         }
-        let key = ident.to_string();
-        path.push(key.strip_prefix("r#").unwrap_or(&key).to_owned());
+        [TokenTree::Literal(lit)] => decode_utf8_str_literal(&lit.to_string()),
+        _ => None,
     }
-    Some(path)
 }
 
 fn punct(token: &TokenTree, ch: char) -> bool {

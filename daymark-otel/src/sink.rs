@@ -6,9 +6,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::OnceLock;
-use std::sync::PoisonError;
 use std::sync::atomic::AtomicBool;
-use std::sync::atomic::AtomicU8;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
@@ -16,7 +14,7 @@ use std::task::Poll;
 use std::time::Duration;
 use std::time::Instant;
 
-use daymark::Attributes;
+use daymark::Baggage;
 use daymark::Context;
 use daymark::Event;
 use daymark::Sink;
@@ -35,20 +33,10 @@ use crate::config::OtlpStats;
 use crate::config::build_header_map;
 use crate::config::parse_otlp_logs_url;
 use crate::config::validate_endpoint;
-use crate::encode;
-use crate::encode::attributes_queue_bytes;
-use crate::encode::encode_resource;
-use crate::encode::resource_len;
-use crate::encode::same_otlp_resource;
+use crate::encode::batches;
+use crate::encode::capture_event;
 use crate::encode::sanitize_diagnostic_snippet;
-use crate::frame::BufferPool;
-use crate::frame::POOL_INIT_CAP;
-use crate::frame::capture_event_frame;
-use crate::proto;
 use crate::queue::EventQueue;
-use crate::queue::QueuedEvent;
-use crate::queue::REJECT_ALL;
-use crate::queue::may_admit;
 use crate::transport::LogsEndpoint;
 use crate::transport::SendOutcome;
 use crate::transport::TransportContext;
@@ -57,7 +45,6 @@ use crate::transport::send_batch;
 const ERROR_LOG_INTERVAL: Duration = Duration::from_secs(30);
 const COMMAND_CHANNEL_CAPACITY: usize = 64;
 const MAX_PENDING_ERRORS: usize = 16;
-const MIN_ENTRY_BYTES: usize = std::mem::size_of::<QueuedEvent>();
 
 struct ErrorLogState {
     last_logged_at: Option<Instant>,
@@ -97,15 +84,6 @@ fn write_diagnostic_to(mut out: impl Write, message: &str, suppressed: u64) {
     }
 }
 
-fn run_isolated_callback(op: impl FnOnce()) {
-    if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(op))
-        && let Err(drop_payload) =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(payload)))
-    {
-        std::mem::forget(drop_payload);
-    }
-}
-
 fn check_instant_range(duration: Duration, field: &str) -> Result<(), OtlpError> {
     if Instant::now().checked_add(duration).is_none() {
         return Err(OtlpError::new(format!(
@@ -133,7 +111,7 @@ struct QueueState {
 struct SinkInner {
     client: Client,
     endpoint: LogsEndpoint,
-    default_resource_attrs: Vec<(String, String)>,
+    default_resource: Baggage,
     max_retries: usize,
     push_interval: Duration,
     max_single_event_bytes: usize,
@@ -143,15 +121,13 @@ struct SinkInner {
     on_error: Option<ErrorHandler>,
     error_log_state: Mutex<ErrorLogState>,
     pending_errors: Mutex<Vec<String>>,
-    buffer_pool: BufferPool,
     queue_state: Mutex<QueueState>,
     queued_events: AtomicUsize,
     queued_bytes: AtomicUsize,
     in_flight_events: AtomicUsize,
     dropped: AtomicU64,
     delivered: AtomicU64,
-    closed_fast: AtomicBool,
-    reject_below_priority: AtomicU8,
+    unavailable: AtomicBool,
     shutdown_deadline: OnceLock<Instant>,
     worker_abort: OnceLock<tokio::task::AbortHandle>,
     cmd_tx: mpsc::Sender<Command>,
@@ -162,17 +138,12 @@ struct SinkInner {
 
 impl SinkInner {
     fn lock_queue(&self) -> MutexGuard<'_, QueueState> {
-        self.queue_state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        self.queue_state.lock().unwrap()
     }
 
     fn push_error(&self, message: String) {
         let should_notify = {
-            let mut pending = self
-                .pending_errors
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let mut pending = self.pending_errors.lock().unwrap();
             if pending.len() < MAX_PENDING_ERRORS {
                 pending.push(message);
                 true
@@ -186,19 +157,12 @@ impl SinkInner {
     }
 
     fn take_errors(&self) -> Vec<String> {
-        let mut pending = self
-            .pending_errors
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut pending = self.pending_errors.lock().unwrap();
         std::mem::take(&mut *pending)
     }
 
     fn has_errors(&self) -> bool {
-        !self
-            .pending_errors
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_empty()
+        !self.pending_errors.lock().unwrap().is_empty()
     }
 
     fn spawn_error(self: &Arc<Self>, message: String) -> tokio::task::JoinHandle<()> {
@@ -208,13 +172,13 @@ impl SinkInner {
 
     fn report_error(&self, message: &str) {
         if let Some(handler) = &self.on_error {
-            Context::default().run(|| run_isolated_callback(|| handler(message)));
+            Context::default().run(|| handler(message));
             return;
         }
         let emit_suppressed = self
             .error_log_state
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .unwrap()
             .check_emit(Instant::now(), ERROR_LOG_INTERVAL);
         if let Some(suppressed) = emit_suppressed {
             write_diagnostic_to(std::io::stderr().lock(), message, suppressed);
@@ -241,24 +205,18 @@ impl SinkInner {
     }
 
     fn mark_closed_and_abandon(&self) {
-        let (abandoned, lanes) = {
+        let abandoned = {
             let mut state = self.lock_queue();
             state.closed = true;
-            self.closed_fast.store(true, Ordering::Release);
-            self.reject_below_priority
-                .store(REJECT_ALL, Ordering::Release);
+            self.unavailable.store(true, Ordering::Release);
             let taken = state.queue.take_all();
-            if taken.0 > 0 {
-                state.abandoned_on_shutdown = true;
-            }
+            state.abandoned_on_shutdown |= !taken.is_empty();
             self.queued_events.store(0, Ordering::Relaxed);
             self.queued_bytes.store(0, Ordering::Relaxed);
             taken
         };
-        drop(lanes);
-        if abandoned > 0 {
-            self.dropped.fetch_add(abandoned as u64, Ordering::Relaxed);
-        }
+        self.dropped
+            .fetch_add(abandoned.len() as u64, Ordering::Relaxed);
     }
 
     fn begin_shutdown(&self) {
@@ -269,28 +227,22 @@ impl SinkInner {
             }
             state.closed = true;
             self.ensure_shutdown_deadline();
-            self.closed_fast.store(true, Ordering::Release);
-            let taken = if self.shutdown_drain_timeout.is_zero() {
-                self.reject_below_priority
-                    .store(REJECT_ALL, Ordering::Release);
+            self.unavailable.store(true, Ordering::Release);
+            let abandoned = if self.shutdown_drain_timeout.is_zero() {
                 self.queued_events.store(0, Ordering::Relaxed);
                 self.queued_bytes.store(0, Ordering::Relaxed);
                 let taken = state.queue.take_all();
-                if taken.0 > 0 {
-                    state.abandoned_on_shutdown = true;
-                }
+                state.abandoned_on_shutdown |= !taken.is_empty();
                 Some(taken)
             } else {
                 None
             };
             let _ = self.shutdown_tx.send_replace(true);
-            taken
+            abandoned
         };
-        if let Some((count, lanes)) = abandoned {
-            drop(lanes);
-            if count > 0 {
-                self.dropped.fetch_add(count as u64, Ordering::Relaxed);
-            }
+        if let Some(entries) = abandoned {
+            self.dropped
+                .fetch_add(entries.len() as u64, Ordering::Relaxed);
         }
         self.batch_notify.notify_one();
     }
@@ -465,7 +417,6 @@ impl OtlpSink {
             config.max_queue_events.max(1),
             config.max_queue_bytes.max(1),
         );
-        let initial_reject = queue.reject_below_priority(MIN_ENTRY_BYTES);
         let (cmd_tx, cmd_rx) = mpsc::channel(COMMAND_CHANNEL_CAPACITY);
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let (worker_done_tx, _) = watch::channel(None);
@@ -473,7 +424,7 @@ impl OtlpSink {
         let inner = Arc::new(SinkInner {
             client,
             endpoint,
-            default_resource_attrs: config.default_resource_attrs,
+            default_resource: config.default_resource,
             max_retries: config.max_retries,
             push_interval,
             max_single_event_bytes: config.max_single_event_bytes.max(1),
@@ -483,7 +434,6 @@ impl OtlpSink {
             on_error: config.on_error,
             error_log_state: Mutex::new(ErrorLogState::new()),
             pending_errors: Mutex::new(Vec::new()),
-            buffer_pool: BufferPool::new(),
             queue_state: Mutex::new(QueueState {
                 queue,
                 closed: false,
@@ -496,8 +446,7 @@ impl OtlpSink {
             in_flight_events: AtomicUsize::new(0),
             dropped: AtomicU64::new(0),
             delivered: AtomicU64::new(0),
-            closed_fast: AtomicBool::new(false),
-            reject_below_priority: AtomicU8::new(initial_reject),
+            unavailable: AtomicBool::new(false),
             shutdown_deadline: OnceLock::new(),
             worker_abort: OnceLock::new(),
             cmd_tx,
@@ -571,109 +520,48 @@ impl OtlpSink {
 impl Sink for OtlpSink {
     fn emit(&self, event: &Event<'_>) {
         let inner = &self.handle.inner;
-        if inner.closed_fast.load(Ordering::Acquire)
-            || !may_admit(
-                event.body,
-                inner.reject_below_priority.load(Ordering::Acquire),
-            )
-        {
+        if inner.unavailable.load(Ordering::Acquire) {
             inner.dropped.fetch_add(1, Ordering::Relaxed);
             return;
         }
-
-        let res_len = resource_len(event.resource, &inner.default_resource_attrs);
-        let mut frame = inner.buffer_pool.checkout();
-        let (record_len, severity) = match capture_event_frame(
-            event,
-            &mut frame,
-            res_len,
-            inner.max_single_event_bytes,
-            inner.max_batch_bytes,
-        ) {
-            Ok(captured) => captured,
-            Err(error) => {
-                inner.buffer_pool.recycle(frame);
-                inner.dropped.fetch_add(1, Ordering::Relaxed);
-                inner.push_error(format!(
-                    "OTLP record '{}' {error} (event={} bytes, batch={} bytes)",
-                    sanitize_diagnostic_snippet(event.name, 128),
-                    inner.max_single_event_bytes,
-                    inner.max_batch_bytes,
-                ));
-                return;
-            }
-        };
-        if frame.capacity() > frame.len().saturating_mul(2).max(POOL_INIT_CAP) {
-            frame.shrink_to(frame.len().max(POOL_INIT_CAP));
-        }
-
-        let resource = event.resource.clone();
-        let context = event.context.clone();
-        let queue_bytes = MIN_ENTRY_BYTES
-            .saturating_add(frame.capacity())
-            .saturating_add(attributes_queue_bytes(&resource))
-            .saturating_add(attributes_queue_bytes(&context));
-
-        let mut evicted = Vec::new();
-        let rejected;
+        let mut entry =
+            match capture_event(event, inner.max_single_event_bytes, inner.max_batch_bytes) {
+                Ok(entry) => entry,
+                Err(error) => {
+                    inner.dropped.fetch_add(1, Ordering::Relaxed);
+                    inner.push_error(format!(
+                        "OTLP record '{}' {error} (event={} bytes, batch={} bytes)",
+                        sanitize_diagnostic_snippet(event.name, 128),
+                        inner.max_single_event_bytes,
+                        inner.max_batch_bytes,
+                    ));
+                    return;
+                }
+            };
         let should_notify = {
             let mut state = inner.lock_queue();
-            if state.closed {
-                drop(state);
-                inner.buffer_pool.recycle(frame);
-                drop(resource);
-                drop(context);
+            let was_empty = state.queue.is_empty();
+            entry.seq = state.enqueued_seq + 1;
+            if state.closed || !state.queue.push(entry) {
                 inner.dropped.fetch_add(1, Ordering::Relaxed);
                 return;
             }
-            let was_empty = state.queue.is_empty();
-            let seq = state.enqueued_seq + 1;
-            let (push_res, dropped) = state.queue.push(
-                QueuedEvent {
-                    seq,
-                    queue_bytes,
-                    record_len,
-                    res_len,
-                    ts: event.ts,
-                    severity,
-                    resource,
-                    context,
-                    frame,
-                },
-                &mut evicted,
-            );
-            let inserted = push_res.is_ok();
-            if inserted {
-                state.enqueued_seq = seq;
-            }
-            rejected = push_res.err();
+            state.enqueued_seq += 1;
             inner
                 .queued_events
                 .store(state.queue.len(), Ordering::Relaxed);
             inner
                 .queued_bytes
                 .store(state.queue.bytes(), Ordering::Relaxed);
-            inner.reject_below_priority.store(
-                state.queue.reject_below_priority(MIN_ENTRY_BYTES),
-                Ordering::Release,
-            );
-            if dropped > 0 {
-                inner.dropped.fetch_add(dropped, Ordering::Relaxed);
-            }
+            inner
+                .unavailable
+                .store(state.queue.is_full(), Ordering::Release);
             let full_batch = state.queue.len() >= inner.max_batch_events
                 || state.queue.estimated_batch_bytes() >= inner.max_batch_bytes;
-            let notify = inserted && (was_empty || (!state.batch_notified && full_batch));
-            if inserted && full_batch {
-                state.batch_notified = true;
-            }
+            let notify = was_empty || (!state.batch_notified && full_batch);
+            state.batch_notified |= full_batch;
             notify
         };
-        if let Some(rej) = rejected {
-            inner.buffer_pool.recycle(rej.frame);
-        }
-        for ev in evicted {
-            inner.buffer_pool.recycle(ev.frame);
-        }
         if should_notify {
             inner.batch_notify.notify_one();
         }
@@ -930,17 +818,32 @@ async fn flush_once(
         inner
             .queued_bytes
             .store(state.queue.bytes(), Ordering::Relaxed);
-        inner.reject_below_priority.store(
-            state.queue.reject_below_priority(MIN_ENTRY_BYTES),
-            Ordering::Release,
-        );
+        inner
+            .unavailable
+            .store(state.closed || state.queue.is_full(), Ordering::Release);
         if !has_full_batch {
             state.batch_notified = false;
         }
         (entries, has_more, has_full_batch)
     };
 
-    let cancelled = deliver_entries(inner, entries, allow_retry, shutdown_rx).await;
+    let mut pending = DropGuard::new(inner, entries.len());
+    let mut cancelled = false;
+    for batch in batches(entries, &inner.default_resource, inner.max_batch_bytes) {
+        let (payload, count) = match batch {
+            Ok(batch) => batch,
+            Err(error) => {
+                pending.take(1).commit(0, 1);
+                inner.push_error(error);
+                continue;
+            }
+        };
+        let in_flight = pending.take(count);
+        if deliver_encoded_batch(inner, payload, in_flight, allow_retry, shutdown_rx).await {
+            cancelled = true;
+            break;
+        }
+    }
     FlushOutcome {
         has_more,
         has_full_batch,
@@ -959,12 +862,8 @@ impl<'a> DropGuard<'a> {
     }
 
     fn take(&mut self, count: usize) -> Self {
-        let taken = count.min(self.remaining);
-        self.remaining -= taken;
-        Self {
-            inner: self.inner,
-            remaining: taken,
-        }
+        self.remaining -= count;
+        Self::new(self.inner, count)
     }
 
     fn commit(&mut self, accepted: u64, rejected: u64) {
@@ -997,121 +896,6 @@ impl Drop for DropGuard<'_> {
                 .fetch_add(claimed as u64, Ordering::Relaxed);
         }
     }
-}
-
-struct ResourceGroup {
-    source: Attributes,
-    res_len: usize,
-    records: Vec<u8>,
-}
-
-fn assemble_groups(
-    inner: &SinkInner,
-    groups: &mut Vec<ResourceGroup>,
-    expected_len: usize,
-) -> Vec<u8> {
-    let mut payload = Vec::with_capacity(expected_len);
-    let scope = proto::instrumentation_scope();
-    for group in groups.drain(..) {
-        let resource = encode_resource(&group.source, &inner.default_resource_attrs);
-        proto::append_group(&mut payload, resource.as_ref(), &scope, &group.records);
-    }
-    debug_assert_eq!(payload.len(), expected_len);
-    payload
-}
-
-async fn deliver_entries(
-    inner: &Arc<SinkInner>,
-    entries: Vec<QueuedEvent>,
-    allow_retry: bool,
-    shutdown_rx: &mut watch::Receiver<bool>,
-) -> bool {
-    let mut unaccounted = DropGuard::new(inner, entries.len());
-    let mut groups: Vec<ResourceGroup> = Vec::new();
-    let mut batch_len = 0usize;
-    let mut batch_count = 0usize;
-
-    for entry in entries {
-        if inner.is_shutdown_expired() {
-            inner.buffer_pool.recycle(entry.frame);
-            return true;
-        }
-        let mut index = groups.iter().rposition(|group| {
-            same_otlp_resource(
-                &group.source,
-                &entry.resource,
-                &inner.default_resource_attrs,
-            )
-        });
-        let mut delta = proto::logs_batch_add_delta(
-            index.map(|i| groups[i].records.len()),
-            index.map_or(entry.res_len, |i| groups[i].res_len),
-            entry.record_len,
-        );
-        if batch_count > 0 && batch_len.saturating_add(delta) > inner.max_batch_bytes {
-            let payload = assemble_groups(inner, &mut groups, batch_len);
-            let guard = unaccounted.take(batch_count);
-            if deliver_encoded_batch(inner, payload, guard, allow_retry, shutdown_rx).await {
-                return true;
-            }
-            batch_count = 0;
-            batch_len = 0;
-            index = None;
-            delta = proto::standalone_logs_batch_len(entry.res_len, entry.record_len);
-        }
-
-        let group = match index {
-            Some(i) => &mut groups[i],
-            None => {
-                groups.push(ResourceGroup {
-                    source: entry.resource,
-                    res_len: entry.res_len,
-                    records: Vec::new(),
-                });
-                groups.last_mut().unwrap()
-            }
-        };
-        let start = group.records.len();
-        group
-            .records
-            .reserve(proto::ld_field_len(2, entry.record_len));
-        proto::append_header(&mut group.records, 2, entry.record_len);
-        let encoded = encode::encode_captured(
-            &mut group.records,
-            entry.ts,
-            entry.severity,
-            &entry.context,
-            &entry.frame,
-            entry.record_len,
-        );
-        inner.buffer_pool.recycle(entry.frame);
-        if encoded.is_none() {
-            group.records.truncate(start);
-            if start == 0 {
-                groups.pop();
-            }
-            unaccounted.take(1).commit(0, 1);
-            report_error_async(
-                inner,
-                "invalid internal OTLP capture frame".into(),
-                shutdown_rx,
-            )
-            .await;
-            continue;
-        }
-        batch_len += delta;
-        batch_count += 1;
-    }
-
-    if batch_count == 0 {
-        return false;
-    }
-    if inner.is_shutdown_expired() {
-        return true;
-    }
-    let payload = assemble_groups(inner, &mut groups, batch_len);
-    let guard = unaccounted.take(batch_count);
-    deliver_encoded_batch(inner, payload, guard, allow_retry, shutdown_rx).await
 }
 
 async fn report_error_async(
@@ -1199,10 +983,16 @@ mod tests {
 
     use daymark::Emitter;
     use flate2::read::GzDecoder;
+    use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsPartialSuccess;
+    use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest;
+    use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceResponse;
+    use opentelemetry_proto::tonic::common::v1::any_value::Value;
     use prost::Message as _;
 
     use super::*;
     use crate::config::Compression;
+    use crate::value::attribute;
+    use crate::value::string;
 
     const OK_PROTO_RESP: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: application/x-protobuf\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 
@@ -1322,8 +1112,8 @@ mod tests {
                     .write_all(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 0\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbusy")
                     .unwrap();
             } else {
-                let pb = proto::ExportLogsServiceResponse {
-                    partial_success: Some(proto::ExportLogsPartialSuccess {
+                let pb = ExportLogsServiceResponse {
+                    partial_success: Some(ExportLogsPartialSuccess {
                         rejected_log_records: 1,
                         error_message: "bad".to_owned(),
                     }),
@@ -1390,12 +1180,12 @@ mod tests {
             head.to_ascii_lowercase()
                 .contains("content-encoding: gzip\r\n")
         );
-        let req = proto::ExportLogsServiceRequest::decode(payload.as_slice()).unwrap();
+        let req = ExportLogsServiceRequest::decode(payload.as_slice()).unwrap();
         assert_eq!(req.resource_logs[0].scope_logs[0].log_records.len(), 2);
     }
 
     #[tokio::test]
-    async fn test_batch_split_oversize_rejection_and_fast_reject_saturation() {
+    async fn batches_split_at_the_byte_limit_and_reject_oversized_records() {
         let sizes: Arc<Mutex<Vec<usize>>> = Arc::new(Mutex::new(Vec::new()));
         let sizes_c = sizes.clone();
         let (addr, server) = spawn_server(2, move |_, _, body, stream| {
@@ -1426,62 +1216,52 @@ mod tests {
                 daymark::event!("split.b", level = "info", payload = "b".repeat(120));
                 daymark::event!("oversize.c", level = "info", payload = "c".repeat(300));
             });
-        sink.shutdown().await;
-        assert_eq!(oversize_errors.load(Ordering::Relaxed), 1);
-        server.join().unwrap();
-        assert_eq!((sink.stats().delivered, sink.stats().dropped), (2, 1));
-        assert!(sizes.lock().unwrap().iter().all(|&sz| sz <= 350));
-
-        let sat = OtlpSink::spawn(
-            OtlpSinkConfig::new("http://127.0.0.1:4318")
-                .compression(Compression::None)
-                .max_queue_events(2)
-                .max_batch_events(16)
-                .push_interval(Duration::from_secs(60))
-                .shutdown_drain_timeout(Duration::ZERO),
-        )
-        .unwrap();
         Emitter::builder()
-            .sink(sat.clone())
+            .resource("service", "d".repeat(310))
+            .sink(sink.clone())
             .build()
             .context()
-            .run(|| {
-                daymark::event!("q.info.1", level = "info");
-                daymark::event!("q.info.2", level = "info");
-                assert_eq!(
-                    sat.handle
-                        .inner
-                        .reject_below_priority
-                        .load(Ordering::Acquire),
-                    2
-                );
-                daymark::event!("q.debug.fast_dropped", level = "debug");
-                daymark::event!("q.info.fast_dropped", level = "info");
-                daymark::event!("q.warn.evicts_info", level = "warn");
-                daymark::event!("q.error.evicts_info", level = "error");
-                assert_eq!(
-                    sat.handle
-                        .inner
-                        .reject_below_priority
-                        .load(Ordering::Acquire),
-                    3
-                );
-                daymark::event!("q.warn.fast_dropped", level = "warn");
-                daymark::event!(
-                    "q.error.evicts_warn",
-                    level = daymark::Value::serde(&"error")
-                );
-                assert_eq!(
-                    sat.handle
-                        .inner
-                        .reject_below_priority
-                        .load(Ordering::Acquire),
-                    4
-                );
-            });
-        assert_eq!((sat.stats().queued_events, sat.stats().dropped), (2, 6));
-        sat.shutdown().await;
-        assert_eq!((sat.stats().queued_events, sat.stats().dropped), (0, 8));
+            .run(|| daymark::event!("oversize.d"));
+        assert_eq!((sink.stats().queued_events, sink.stats().dropped), (3, 1));
+        sink.shutdown().await;
+        assert_eq!(oversize_errors.load(Ordering::Relaxed), 2);
+        server.join().unwrap();
+        assert_eq!((sink.stats().delivered, sink.stats().dropped), (2, 2));
+        assert!(sizes.lock().unwrap().iter().all(|&sz| sz <= 350));
+    }
+
+    #[tokio::test]
+    async fn full_queue_keeps_existing_records_regardless_of_level() {
+        let (addr, server) = spawn_server(1, |_, _, bytes, stream| {
+            let batch = ExportLogsServiceRequest::decode(bytes.as_slice()).unwrap();
+            let records = &batch.resource_logs[0].scope_logs[0].log_records;
+            assert_eq!(records.len(), 2);
+            assert_eq!(records[0].event_name, "first");
+            assert_eq!(records[0].severity_text, "TRACE");
+            assert_eq!(records[1].event_name, "second");
+            assert_eq!(records[1].severity_number, 0);
+            stream.write_all(OK_PROTO_RESP).unwrap();
+        });
+        let sink = OtlpSink::spawn(
+            OtlpSinkConfig::new(format!("http://{addr}"))
+                .max_queue_events(2)
+                .max_batch_events(16)
+                .push_interval(Duration::from_secs(60)),
+        )
+        .unwrap();
+        let emitter = Emitter::builder().sink(sink.clone()).build();
+        emitter.context().run(|| {
+            daymark::event!("first", level = "trace");
+            daymark::event!("second");
+            daymark::event!("third", level = "error");
+            daymark::event!("fourth", level = "warn");
+            daymark::event!("fifth");
+        });
+        assert_eq!((sink.stats().queued_events, sink.stats().dropped), (2, 3));
+        assert!(sink.flush().await);
+        sink.shutdown().await;
+        server.join().unwrap();
+        assert_eq!((sink.stats().delivered, sink.stats().dropped), (2, 3));
     }
 
     #[tokio::test]
@@ -1617,7 +1397,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_worker_panic_cleanup_no_400_retry_and_reentrant_on_error() {
+    async fn worker_exit_releases_pending_events() {
         let (redir_addr, redir_srv) = spawn_server(1, move |_, _, _, stream| {
             let resp = "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1/next\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
             stream.write_all(resp.as_bytes()).unwrap();
@@ -1652,7 +1432,20 @@ mod tests {
             (panic_sink.stats().queued_events, panic_sink.stats().dropped),
             (0, 2)
         );
+    }
 
+    #[tokio::test]
+    #[should_panic(expected = "callback failed")]
+    async fn error_callback_propagates_panics() {
+        let sink = OtlpSink::spawn(
+            OtlpSinkConfig::new("http://127.0.0.1:4318").on_error(|_| panic!("callback failed")),
+        )
+        .unwrap();
+        sink.handle.inner.report_error("rejected");
+    }
+
+    #[tokio::test]
+    async fn permanent_error_is_reported_once_without_reentry() {
         let attempts = Arc::new(AtomicUsize::new(0));
         let attempts_c = attempts.clone();
         let (err_addr, err_srv) = spawn_server(1, move |_, _, _, stream| {
@@ -1673,7 +1466,6 @@ mod tests {
                     assert!(Context::current_if_enabled().is_none());
                     cb_calls_c.fetch_add(1, Ordering::SeqCst);
                     daymark::event!("reentrant.must_be_suppressed", level = "error");
-                    panic!("on_error callback panic must be caught");
                 }),
         )
         .unwrap();
@@ -1923,10 +1715,6 @@ mod tests {
 
     #[tokio::test]
     async fn nested_records_share_batches_and_preserve_resource_boundaries() {
-        use crate::proto::AnyValue;
-        use crate::proto::KeyValue;
-        use crate::proto::any_value::Value;
-
         #[derive(serde::Serialize)]
         struct Detail {
             code: u16,
@@ -1935,20 +1723,20 @@ mod tests {
         }
 
         let (addr, server) = spawn_server(1, |_, _, bytes, stream| {
-            let batch = proto::ExportLogsServiceRequest::decode(bytes.as_slice()).unwrap();
+            let batch = ExportLogsServiceRequest::decode(bytes.as_slice()).unwrap();
             assert_eq!(batch.resource_logs.len(), 2);
             let mut records = Vec::new();
             for (group, service) in batch.resource_logs.iter().zip(["checkout", "audit"]) {
                 assert_eq!(
                     group.resource.as_ref().unwrap().attributes,
-                    [KeyValue::string("service.name", service)]
+                    [attribute("service.name", string(service))]
                 );
                 assert_eq!(group.scope_logs.len(), 1);
                 let logs = &group.scope_logs[0];
-                assert_eq!(logs.scope, Some(proto::instrumentation_scope()));
-                for bytes in &logs.log_records {
-                    records.push(proto::LogRecord::decode(bytes.as_slice()).unwrap());
-                }
+                let scope = logs.scope.as_ref().unwrap();
+                assert_eq!(scope.name, "daymark");
+                assert_eq!(scope.version, env!("CARGO_PKG_VERSION"));
+                records.extend(&logs.log_records);
             }
             assert_eq!(records.len(), 3);
             assert_eq!(records[0].event_name, "checkout.finished");
@@ -1956,27 +1744,28 @@ mod tests {
             assert_eq!(records[2].event_name, "audit.append");
             assert_eq!(records[0].severity_number, 0);
             assert_eq!(records[1].severity_number, 13);
-            assert_eq!(records[0].body, Some(AnyValue::string("processed 2")));
+            assert_eq!(records[0].body, Some(string("processed 2")));
             assert_eq!(records[0].attributes, records[1].attributes);
             assert_eq!(records[0].trace_id, [0x11; 16]);
             assert_eq!(records[0].span_id, [0x22; 8]);
             assert_eq!(records[0].flags, 1);
             let attrs = &records[0].attributes;
             assert_eq!(attrs.len(), 4);
-            assert_eq!(attrs[0], KeyValue::string("tenant", "inside"));
-            assert_eq!(attrs[1], KeyValue::string("code.file.path", "a.rs"));
+            assert_eq!(attrs[0], attribute("tenant", string("inside")));
+            assert_eq!(attrs[1], attribute("code.file.path", string("a.rs")));
             assert_eq!(attrs[2].key, "code.line.number");
             assert_eq!(attrs[3].key, "detail");
-            let Some(Value::Kvlist(obj)) = &attrs[3].value.as_ref().unwrap().value else {
+            let Some(Value::KvlistValue(obj)) = &attrs[3].value.as_ref().unwrap().value else {
                 panic!()
             };
-            assert_eq!(obj.values[1], KeyValue::string("route", "/orders/{id}"));
-            let Some(Value::Array(items)) = &obj.values[2].value.as_ref().unwrap().value else {
+            assert_eq!(obj.values[1], attribute("route", string("/orders/{id}")));
+            let Some(Value::ArrayValue(items)) = &obj.values[2].value.as_ref().unwrap().value
+            else {
                 panic!()
             };
             assert_eq!(items.values.len(), 4);
             for (item, n) in items.values.iter().zip([-7, 0, 128, 300]) {
-                assert_eq!(item.value, Some(Value::Int(n)));
+                assert_eq!(item.value, Some(Value::IntValue(n)));
             }
             stream.write_all(OK_PROTO_RESP).unwrap();
         });
@@ -2015,8 +1804,7 @@ mod tests {
                     "checkout.slow",
                     level = "warn",
                     tenant = "inside",
-                    callsite.file = "a.rs",
-                    callsite.line = 4,
+                    callsite = { file: "a.rs", line: 4 },
                     detail
                 );
             });
@@ -2063,18 +1851,17 @@ mod tests {
     #[tokio::test]
     async fn diagnostics_cannot_displace_business_events() {
         let (addr, server) = spawn_server(1, |_, _, payload, stream| {
-            let batch = proto::ExportLogsServiceRequest::decode(payload.as_slice()).unwrap();
+            let batch = ExportLogsServiceRequest::decode(payload.as_slice()).unwrap();
             let records = &batch.resource_logs[0].scope_logs[0].log_records;
             assert_eq!(records.len(), 100);
-            for (idx, bytes) in records.iter().enumerate() {
-                let record = proto::LogRecord::decode(bytes.as_slice()).unwrap();
+            for (idx, record) in records.iter().enumerate() {
                 assert_eq!(record.event_name, "query.finished");
                 assert_eq!(record.severity_number, 0);
                 assert_eq!(
                     record.attributes,
-                    vec![proto::KeyValue::string(
+                    [attribute(
                         "outcome",
-                        if idx == 99 { "failed" } else { "ok" }
+                        string(if idx == 99 { "failed" } else { "ok" })
                     )]
                 );
             }
@@ -2102,7 +1889,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_oversize_error_does_not_evict_healthy_info_and_capacity_is_accounted() {
+    async fn oversize_records_are_reported_and_capacity_is_accounted() {
         let (addr, server) = spawn_server(1, move |_, _, _, stream| {
             stream.write_all(OK_PROTO_RESP).unwrap();
         });
@@ -2111,7 +1898,7 @@ mod tests {
         let sink = OtlpSink::spawn(
             OtlpSinkConfig::new(format!("http://{addr}"))
                 .compression(Compression::None)
-                .max_queue_events(1)
+                .max_queue_events(2)
                 .max_single_event_bytes(256)
                 .push_interval(Duration::from_secs(60))
                 .on_error(move |msg| errors_c.lock().unwrap().push(msg.to_owned())),
@@ -2167,7 +1954,7 @@ mod tests {
         assert!(stats.queued_bytes <= 1_000);
         assert!(
             stats.queued_events <= 5,
-            "retained frame capacity must count against max_queue_bytes, got {stats:?}"
+            "queued messages must count against max_queue_bytes, got {stats:?}"
         );
         budgeted.shutdown().await;
     }

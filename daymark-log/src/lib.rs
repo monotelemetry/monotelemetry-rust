@@ -3,13 +3,12 @@ use std::borrow::Cow;
 use daymark::Context;
 use daymark::Fields;
 use daymark::Value;
-use log::Level;
-pub use log::LevelFilter;
+pub use log::Level;
 use log::kv;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct LogBridge {
-    max_level: LevelFilter,
+    levels: Cow<'static, [Level]>,
 }
 
 impl Default for LogBridge {
@@ -21,23 +20,23 @@ impl Default for LogBridge {
 impl LogBridge {
     pub const fn new() -> Self {
         Self {
-            max_level: LevelFilter::Info,
+            levels: Cow::Borrowed(&[Level::Info, Level::Warn, Level::Error]),
         }
     }
 
-    pub const fn with_max_level(mut self, level: LevelFilter) -> Self {
-        self.max_level = level;
+    pub fn with_levels(mut self, levels: impl IntoIterator<Item = Level>) -> Self {
+        self.levels = Cow::Owned(levels.into_iter().collect());
         self
     }
 
     pub fn install(self) -> Result<(), log::SetLoggerError> {
         log::set_boxed_logger(Box::new(self))?;
-        log::set_max_level(self.max_level);
+        log::set_max_level(log::LevelFilter::Trace);
         Ok(())
     }
 
     fn select<'a>(&self, metadata: &log::Metadata<'a>) -> Option<(Context, Cow<'a, str>)> {
-        if metadata.level() > self.max_level {
+        if !self.levels.contains(&metadata.level()) {
             return None;
         }
         let ctx = Context::current_if_enabled()?;
@@ -86,7 +85,7 @@ impl log::Log for LogBridge {
         }
         let callsite = record.file().zip(record.line());
         let location;
-        if record.level() <= Level::Warn
+        if matches!(record.level(), Level::Warn | Level::Error)
             && !body.iter().any(|(key, _)| *key == "callsite")
             && let Some((file, line)) = &callsite
         {
@@ -154,12 +153,12 @@ mod tests {
             .key_values(&entries)
             .args(format_args!("fallback"))
             .build();
-        let bridge = LogBridge::new().with_max_level(LevelFilter::Warn);
+        let bridge = LogBridge::new().with_levels([Level::Warn]);
         assert!(!bridge.enabled(record.metadata()));
         emitter.context().with("request_id", "req-42").run(|| {
             assert!(bridge.enabled(record.metadata()));
             bridge.log(&record);
-            bridge.with_max_level(LevelFilter::Error).log(&record);
+            LogBridge::new().with_levels([Level::Error]).log(&record);
             let ignored = log::Record::builder()
                 .target("db::query")
                 .level(Level::Error)
@@ -189,9 +188,42 @@ mod tests {
     }
 
     #[test]
+    fn only_selected_source_levels_are_forwarded() {
+        let memory = MemorySink::new();
+        let bridge = LogBridge::new().with_levels([Level::Trace, Level::Warn]);
+        Emitter::builder()
+            .sink(memory.clone())
+            .build()
+            .context()
+            .run(|| {
+                for level in [
+                    Level::Error,
+                    Level::Warn,
+                    Level::Info,
+                    Level::Debug,
+                    Level::Trace,
+                ] {
+                    bridge.log(&log::Record::builder().level(level).build());
+                }
+                daymark::event!("order.paid");
+            });
+        let events = memory.take();
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[0].body["level"], "warn");
+        assert_eq!(events[1].body["level"], "trace");
+        assert!(!events[2].body.contains_key("level"));
+    }
+
+    #[test]
     fn native_trace_and_user_level_are_preserved() {
         let memory = MemorySink::new();
-        let bridge = LogBridge::new().with_max_level(LevelFilter::Trace);
+        let bridge = LogBridge::new().with_levels([
+            Level::Trace,
+            Level::Debug,
+            Level::Info,
+            Level::Warn,
+            Level::Error,
+        ]);
         Emitter::builder()
             .sink(memory.clone())
             .build()
@@ -214,7 +246,7 @@ mod tests {
                         .build(),
                 );
                 bridge
-                    .with_max_level(LevelFilter::Debug)
+                    .with_levels([Level::Debug])
                     .log(&log::Record::builder().level(Level::Trace).build());
             });
         let events = memory.take();

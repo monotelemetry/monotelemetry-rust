@@ -1,7 +1,6 @@
 use std::fmt;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::PoisonError;
 use std::sync::Weak;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicI64;
@@ -239,7 +238,7 @@ impl SnapshotHandle {
             alive: alive.clone(),
         };
         if let Some(slots) = self.slots.upgrade() {
-            let mut slots = slots.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut slots = slots.lock().unwrap();
             slots.push(Box::new(move |tick| {
                 if !alive.load(Ordering::Acquire) {
                     return false;
@@ -257,7 +256,7 @@ impl SnapshotHandle {
         mut capture: impl FnMut(&T, Tick) + Send + 'static,
     ) {
         if let Some(slots) = self.slots.upgrade() {
-            let mut slots = slots.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut slots = slots.lock().unwrap();
             slots.push(Box::new(move |tick| {
                 let Some(component) = target.upgrade() else {
                     return false;
@@ -295,12 +294,12 @@ impl SnapshotScheduler {
         };
         let task = every_on(runtime, emitter, period, move |tick| {
             let mut batch = {
-                let mut slots = slots.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut slots = slots.lock().unwrap();
                 std::mem::take(&mut *slots)
             };
             batch.retain_mut(|capture| capture(tick));
             if !tick.is_final {
-                let mut slots = slots.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut slots = slots.lock().unwrap();
                 batch.append(&mut *slots);
                 *slots = batch;
             }

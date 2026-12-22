@@ -11,6 +11,8 @@ use daymark_otel::OtlpSinkConfig;
 use daymark_tracing::TracingBridge;
 use daymark_w3c::Propagator;
 use flate2::read::GzDecoder;
+use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest;
+use opentelemetry_proto::tonic::logs::v1::LogRecord;
 use prost::Message;
 use tokio::io::AsyncBufReadExt as _;
 use tokio::io::AsyncReadExt as _;
@@ -18,35 +20,7 @@ use tokio::io::AsyncWriteExt as _;
 use tokio::io::BufReader;
 use tokio::net::TcpListener;
 
-#[derive(Message)]
-struct Request {
-    #[prost(message, repeated, tag = "1")]
-    resources: Vec<ResourceLogs>,
-}
-
-#[derive(Message)]
-struct ResourceLogs {
-    #[prost(message, repeated, tag = "2")]
-    scopes: Vec<ScopeLogs>,
-}
-
-#[derive(Message)]
-struct ScopeLogs {
-    #[prost(message, repeated, tag = "2")]
-    records: Vec<Record>,
-}
-
-#[derive(Message)]
-struct Record {
-    #[prost(string, tag = "3")]
-    severity: String,
-    #[prost(bytes = "vec", tag = "9")]
-    trace_id: Vec<u8>,
-    #[prost(string, tag = "12")]
-    name: String,
-}
-
-async fn collect(listener: TcpListener) -> Vec<Record> {
+async fn collect(listener: TcpListener) -> Vec<LogRecord> {
     let (stream, _) = listener.accept().await.unwrap();
     let mut io = BufReader::new(stream);
     let mut line = String::new();
@@ -69,11 +43,11 @@ async fn collect(listener: TcpListener) -> Vec<Record> {
     GzDecoder::new(&compressed[..])
         .read_to_end(&mut raw)
         .unwrap();
-    let mut request = Request::decode(raw.as_slice()).unwrap();
+    let mut request = ExportLogsServiceRequest::decode(raw.as_slice()).unwrap();
     io.get_mut().write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/x-protobuf\r\nTransfer-Encoding: chunked\r\n\r\n").await.unwrap();
     tokio::time::sleep(Duration::from_millis(6)).await;
     io.get_mut().write_all(b"0\r\n\r\n").await.unwrap();
-    let records = std::mem::take(&mut request.resources[0].scopes[0].records);
+    let records = std::mem::take(&mut request.resource_logs[0].scope_logs[0].log_records);
     tokio::time::sleep(Duration::from_millis(20)).await;
     records
 }
@@ -142,8 +116,8 @@ async fn main() {
     assert_eq!((sink.stats().delivered, sink.stats().dropped), (4, 0));
     for (i, (name, severity, trace_len)) in expected.into_iter().enumerate() {
         let record = &records[i];
-        assert_eq!(record.name, name);
-        assert_eq!(record.severity, severity);
+        assert_eq!(record.event_name, name);
+        assert_eq!(record.severity_text, severity);
         assert_eq!(record.trace_id.len(), trace_len);
         assert_eq!(events[i].name, name);
         assert_eq!(events[i].resource.get("service"), Some("ingest"));

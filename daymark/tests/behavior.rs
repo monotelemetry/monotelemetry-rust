@@ -1,11 +1,10 @@
 use std::cell::Cell;
 use std::future::pending;
 use std::io;
-use std::panic::AssertUnwindSafe;
-use std::panic::catch_unwind;
 use std::sync::Arc;
 use std::sync::Mutex;
 
+use daymark::Baggage;
 use daymark::Context;
 use daymark::Emitter;
 use daymark::Event;
@@ -130,21 +129,18 @@ fn filtering_and_fanout() {
 }
 
 #[test]
-fn name_filters_are_reentrant_safe_and_unwind_cleanly() {
+fn name_filters_suppress_recursive_events() {
     let memory = MemorySink::new();
     let emitter = Emitter::builder()
         .sink_if(
             |name| {
                 Context::current().run(|| daymark::event!("recursive"));
-                assert_ne!(name, "panic");
                 name.starts_with("db.")
             },
             memory.clone(),
         )
         .build();
     emitter.context().run(|| {
-        let result = catch_unwind(AssertUnwindSafe(|| daymark::event!("panic")));
-        assert!(result.is_err());
         let ctx = Context::current();
         ctx.emit("ignored", daymark::Fields::default());
         ctx.emit("db.read", daymark::Fields::default());
@@ -155,31 +151,45 @@ fn name_filters_are_reentrant_safe_and_unwind_cleanly() {
 }
 
 #[test]
-fn nested_contexts_keep_only_the_immediate_parent() {
-    let root = Context::default().with("parent_id", "stale").child("query");
-    let scan = root.child("scan");
-    let read = scan.child("read");
-    assert_eq!(root.get("parent_id"), None);
-    assert_eq!(root.get("op_id"), Some("query"));
-    assert_eq!(scan.get("parent_id"), Some("query"));
-    assert_eq!(scan.get("op_id"), Some("scan"));
-    assert_eq!(read.get("parent_id"), Some("scan"));
-    assert_eq!(read.get("op_id"), Some("read"));
+fn resource_and_context_are_independent_baggage() {
+    let memory = MemorySink::new();
+    let key = String::from("region");
+    let emitter = Emitter::builder()
+        .resource("service", "api")
+        .resource(key.as_str(), "us")
+        .sink(memory.clone())
+        .build();
+    let request = emitter.context().with("request_id", "abc");
+    let local = request.with(key.as_str(), "eu");
+    drop(key);
+    local.run(|| daymark::event!("query.started"));
+    let event = memory.take().pop().unwrap();
+    let resource = Baggage::new().with("region", "us").with("service", "api");
+    let context = Baggage::new()
+        .with("request_id", "abc")
+        .with("region", "eu");
+    assert_eq!(event.resource, resource);
+    assert_eq!(event.context, context);
+    assert_eq!(request.get("region"), None);
+    assert_eq!(
+        event.context.encode_baggage().as_deref(),
+        Some("region=eu,request_id=abc")
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn children_keep_the_right_parent() {
+async fn bound_tasks_share_request_fields_and_keep_local_fields_separate() {
     let sink = Arc::new(Capture::default());
     let emitter = Emitter::builder()
         .resource("instance_id", "worker-3")
         .sink(sink.clone())
         .build();
-    let query = emitter.context().with("query_id", "q42").child("root");
+    let query = emitter.context().with("query_id", "q42");
     query
         .bind(async {
             let mut tasks = Vec::new();
             for id in 0..16 {
-                let context = Context::current().child(id);
+                let context = Context::current().with("fragment_id", id);
                 tasks.push(tokio::spawn(context.bind(async move {
                     daymark::event!(
                         "fragment.finished",
@@ -209,15 +219,17 @@ async fn children_keep_the_right_parent() {
     for event in &events[..16] {
         assert_eq!(event["resource"]["instance_id"], "worker-3");
         assert_eq!(event["context"]["query_id"], "q42");
-        assert_eq!(event["context"]["parent_id"], "root");
+        assert_eq!(event["context"].as_object().unwrap().len(), 2);
         assert_eq!(
             event["body"]["result"],
             event["body"]["id"].as_u64().unwrap() + 1
         );
-        assert_eq!(event["context"]["op_id"], event["body"]["id"].to_string());
+        assert_eq!(
+            event["context"]["fragment_id"],
+            event["body"]["id"].to_string()
+        );
     }
-    assert_eq!(events[16]["context"]["op_id"], "root");
-    assert!(events[16]["context"].get("parent_id").is_none());
+    assert_eq!(events[16]["context"], serde_json::json!({"query_id":"q42"}));
 }
 
 #[tokio::test]
@@ -256,15 +268,12 @@ async fn cancellation_runs_cleanup_in_the_original_context() {
 }
 
 #[test]
-fn nested_scopes_survive_unwinding_and_sink_reentry() {
+fn nested_scopes_restore_context_and_suppress_sink_reentry() {
     struct Recursive;
 
     impl Sink for Recursive {
-        fn emit(&self, event: &Event<'_>) {
+        fn emit(&self, _: &Event<'_>) {
             daymark::event!("recursive", n = unreachable_value());
-            if event.name == "panic" {
-                panic!("sink failed");
-            }
         }
     }
 
@@ -280,16 +289,13 @@ fn nested_scopes_survive_unwinding_and_sink_reentry() {
         .with("id", "outer");
     outer.run(|| {
         let inner = Context::current().with("id", "inner");
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            inner.run(|| daymark::event!("panic"));
-        }));
-        assert!(result.is_err());
-        daymark::event!("recovered");
+        inner.run(|| daymark::event!("inner"));
+        daymark::event!("outer");
     });
     let events = memory.take();
-    assert_eq!(events.len(), 1);
-    assert_eq!(events[0].name, "recovered");
-    assert_eq!(events[0].context.get("id"), Some("outer"));
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].context.get("id"), Some("inner"));
+    assert_eq!(events[1].context.get("id"), Some("outer"));
     assert!(memory.take().is_empty());
 }
 
@@ -412,9 +418,8 @@ fn borrowed_fields_preserve_types_and_source_order() {
         daymark::event!("disabled", level = "debug", detail = { id: step() });
         daymark::event!(
             "checkout.finished",
-            http.status = 200 + step(),
+            http = { status: 200 + step(), method: "GET" },
             extra = { r#type: "table", id: step(), stats },
-            http.method = "GET",
             items = [{id: step(), label: display(&name)}, false, None::<u8>],
             stats,
             message = format_args!("read {name}"),
@@ -525,7 +530,7 @@ fn nested_and_duplicate_fields_have_one_json_representation() {
 
     let output = Output::default();
     let memory = MemorySink::new();
-    let attrs = daymark::Attributes::default();
+    let attrs = Baggage::new();
     let entries = [("x", 1.into()), ("x", Field::Null), ("y", "last".into())];
     let fields = [
         ("a", true.into()),
@@ -635,7 +640,7 @@ fn json_writer_can_reenter_without_relocking_or_mixing_buffers() {
             output: output.clone(),
         })
     });
-    let attrs = daymark::Attributes::default();
+    let attrs = Baggage::new();
     sink.emit(&Event {
         ts: daymark::Timestamp::UNIX_EPOCH,
         name: "outside",

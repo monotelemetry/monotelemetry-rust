@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub use daymark_baggage::Baggage;
 pub use jiff::Timestamp;
 
 mod context;
@@ -12,7 +13,6 @@ pub use self::emitter::PendingEvent;
 pub use self::emitter::SetGlobalEmitterError;
 
 mod event;
-pub use self::event::Attributes;
 pub use self::event::Event;
 pub use self::event::Fields;
 pub use self::event::OwnedEvent;
