@@ -22,7 +22,7 @@ async fn main() {
     let emitter = Emitter::builder()
         .resource("service", "orders")
         .resource("instance_id", "api-0")
-        .events((JsonSink::stdout(), output.clone()))
+        .sink((JsonSink::stdout(), output.clone()))
         .build();
     let cache = Arc::new(Cache::default());
     let mut delta = Delta::new();

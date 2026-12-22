@@ -1,13 +1,40 @@
 use std::fmt;
 use std::sync::Arc;
+use std::sync::OnceLock;
 
 use crate::Attributes;
 use crate::Context;
 use crate::Event;
 use crate::Fields;
-use crate::Level;
 use crate::Sink;
 use crate::Timestamp;
+use crate::context::Emitting;
+
+pub(crate) static GLOBAL: OnceLock<Context> = OnceLock::new();
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SetGlobalEmitterError;
+
+impl fmt::Display for SetGlobalEmitterError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a global Daymark emitter is already installed")
+    }
+}
+
+impl std::error::Error for SetGlobalEmitterError {}
+
+type Filter = dyn Fn(&str) -> bool + Send + Sync;
+
+struct Output {
+    filter: Option<Box<Filter>>,
+    sink: Box<dyn Sink>,
+}
+
+impl Output {
+    fn accepts(&self, name: &str) -> bool {
+        self.filter.as_ref().is_none_or(|accepts| accepts(name))
+    }
+}
 
 #[derive(Clone, Default)]
 pub struct Emitter(Arc<EmitterBuilder>);
@@ -21,40 +48,58 @@ impl Emitter {
         Context::new(self.clone())
     }
 
-    pub(crate) fn enabled(&self, level: Option<Level>) -> bool {
-        match level {
-            None => !self.0.events.is_empty(),
-            Some(level) => self.0.max_level.is_some_and(|max| level <= max),
-        }
+    pub fn install(&self) -> Result<(), SetGlobalEmitterError> {
+        GLOBAL
+            .set(self.context())
+            .map_err(|_| SetGlobalEmitterError)
     }
 
-    pub(crate) fn emit(
-        &self,
-        context: &Attributes,
-        name: &str,
-        level: Option<Level>,
-        body: Fields<'_>,
-    ) {
-        let event = Event {
-            ts: Timestamp::now(),
+    pub(crate) fn enabled(&self) -> bool {
+        !self.0.outputs.is_empty()
+    }
+
+    pub(crate) fn prepare<'a>(
+        &'a self,
+        context: &'a Attributes,
+        name: &'a str,
+    ) -> Option<PendingEvent<'a>> {
+        let _guard = Emitting::enter()?;
+        let mut outputs = self.0.outputs.iter();
+        let first = outputs.find(|output| output.accepts(name))?;
+        Some(PendingEvent {
             name,
-            level,
             resource: &self.0.resource,
             context,
+            first: &*first.sink,
+            rest: outputs.as_slice(),
+        })
+    }
+}
+
+pub struct PendingEvent<'a> {
+    name: &'a str,
+    resource: &'a Attributes,
+    context: &'a Attributes,
+    first: &'a dyn Sink,
+    rest: &'a [Output],
+}
+
+impl PendingEvent<'_> {
+    pub fn emit(self, body: Fields<'_>) {
+        let Some(_guard) = Emitting::enter() else {
+            return;
+        };
+        let event = Event {
+            ts: Timestamp::now(),
+            name: self.name,
+            resource: self.resource,
+            context: self.context,
             body,
         };
-        match level {
-            None => {
-                for sink in &self.0.events {
-                    sink.emit(&event);
-                }
-            }
-            Some(level) => {
-                for (max, sink) in &self.0.logs {
-                    if level <= *max {
-                        sink.emit(&event);
-                    }
-                }
+        self.first.emit(&event);
+        for output in self.rest {
+            if output.accepts(self.name) {
+                output.sink.emit(&event);
             }
         }
     }
@@ -63,9 +108,7 @@ impl Emitter {
 #[derive(Default)]
 pub struct EmitterBuilder {
     resource: Attributes,
-    events: Vec<Box<dyn Sink>>,
-    logs: Vec<(Level, Box<dyn Sink>)>,
-    max_level: Option<Level>,
+    outputs: Vec<Output>,
 }
 
 impl EmitterBuilder {
@@ -74,14 +117,23 @@ impl EmitterBuilder {
         self
     }
 
-    pub fn events(mut self, sink: impl Sink) -> Self {
-        self.events.push(Box::new(sink));
+    pub fn sink(mut self, sink: impl Sink) -> Self {
+        self.outputs.push(Output {
+            filter: None,
+            sink: Box::new(sink),
+        });
         self
     }
 
-    pub fn logs(mut self, max_level: Level, sink: impl Sink) -> Self {
-        self.max_level = self.max_level.max(Some(max_level));
-        self.logs.push((max_level, Box::new(sink)));
+    pub fn sink_if(
+        mut self,
+        accepts: impl Fn(&str) -> bool + Send + Sync + 'static,
+        sink: impl Sink,
+    ) -> Self {
+        self.outputs.push(Output {
+            filter: Some(Box::new(accepts)),
+            sink: Box::new(sink),
+        });
         self
     }
 

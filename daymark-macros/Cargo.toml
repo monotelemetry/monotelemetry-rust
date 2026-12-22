@@ -2,7 +2,7 @@
 name = "daymark-macros"
 version = "0.1.0"
 
-description = "Field parsing for Daymark event and log macros."
+description = "Field parsing for the Daymark event macro."
 keywords = ["observability", "logging", "macros", "daymark"]
 
 categories.workspace = true

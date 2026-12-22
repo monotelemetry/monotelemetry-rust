@@ -1,7 +1,6 @@
 use daymark::Emitter;
 use daymark::Event;
 use daymark::Fields;
-use daymark::Level;
 use daymark::MemorySink;
 use daymark::Sink;
 
@@ -31,11 +30,11 @@ fn main() {
     let audit = MemorySink::new();
     let emitter = Emitter::builder()
         .resource("service", "billing")
-        .events(Redact((all.clone(), audit.clone())))
-        .logs(Level::Warn, Redact(all.clone()))
+        .sink(Redact(all.clone()))
+        .sink_if(|name| name == "payment.finished", Redact(audit.clone()))
         .build();
     emitter.context().with("order_id", "ord-42").run(|| {
-        daymark::warn!("payment.retry", attempt = 2);
+        daymark::event!("payment.retry", level = "warn", attempt = 2);
         daymark::event!(
             "payment.finished",
             outcome = "ok",

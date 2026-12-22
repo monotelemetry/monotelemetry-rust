@@ -47,7 +47,8 @@ use crate::frame::capture_event_frame;
 use crate::proto;
 use crate::queue::EventQueue;
 use crate::queue::QueuedEvent;
-use crate::queue::admission_priority;
+use crate::queue::REJECT_ALL;
+use crate::queue::may_admit;
 use crate::transport::LogsEndpoint;
 use crate::transport::SendOutcome;
 use crate::transport::TransportContext;
@@ -244,7 +245,8 @@ impl SinkInner {
             let mut state = self.lock_queue();
             state.closed = true;
             self.closed_fast.store(true, Ordering::Release);
-            self.reject_below_priority.store(4, Ordering::Release);
+            self.reject_below_priority
+                .store(REJECT_ALL, Ordering::Release);
             let taken = state.queue.take_all();
             if taken.0 > 0 {
                 state.abandoned_on_shutdown = true;
@@ -269,7 +271,8 @@ impl SinkInner {
             self.ensure_shutdown_deadline();
             self.closed_fast.store(true, Ordering::Release);
             let taken = if self.shutdown_drain_timeout.is_zero() {
-                self.reject_below_priority.store(4, Ordering::Release);
+                self.reject_below_priority
+                    .store(REJECT_ALL, Ordering::Release);
                 self.queued_events.store(0, Ordering::Relaxed);
                 self.queued_bytes.store(0, Ordering::Relaxed);
                 let taken = state.queue.take_all();
@@ -568,26 +571,26 @@ impl OtlpSink {
 impl Sink for OtlpSink {
     fn emit(&self, event: &Event<'_>) {
         let inner = &self.handle.inner;
-        if inner.closed_fast.load(Ordering::Acquire) {
-            inner.dropped.fetch_add(1, Ordering::Relaxed);
-            return;
-        }
-        let priority = admission_priority(event.level);
-        if (priority as u8) < inner.reject_below_priority.load(Ordering::Acquire) {
+        if inner.closed_fast.load(Ordering::Acquire)
+            || !may_admit(
+                event.body,
+                inner.reject_below_priority.load(Ordering::Acquire),
+            )
+        {
             inner.dropped.fetch_add(1, Ordering::Relaxed);
             return;
         }
 
         let res_len = resource_len(event.resource, &inner.default_resource_attrs);
         let mut frame = inner.buffer_pool.checkout();
-        let record_len = match capture_event_frame(
+        let (record_len, severity) = match capture_event_frame(
             event,
             &mut frame,
             res_len,
             inner.max_single_event_bytes,
             inner.max_batch_bytes,
         ) {
-            Ok(len) => len,
+            Ok(captured) => captured,
             Err(error) => {
                 inner.buffer_pool.recycle(frame);
                 inner.dropped.fetch_add(1, Ordering::Relaxed);
@@ -632,7 +635,7 @@ impl Sink for OtlpSink {
                     record_len,
                     res_len,
                     ts: event.ts,
-                    level: event.level,
+                    severity,
                     resource,
                     context,
                     frame,
@@ -1076,7 +1079,7 @@ async fn deliver_entries(
         let encoded = encode::encode_captured(
             &mut group.records,
             entry.ts,
-            entry.level,
+            entry.severity,
             &entry.context,
             &entry.frame,
             entry.record_len,
@@ -1195,7 +1198,6 @@ mod tests {
     use std::net::TcpStream;
 
     use daymark::Emitter;
-    use daymark::Level;
     use flate2::read::GzDecoder;
     use prost::Message as _;
 
@@ -1347,8 +1349,7 @@ mod tests {
         .unwrap();
         let emitter = Emitter::builder()
             .resource("service", "checkout")
-            .events(sink.clone())
-            .logs(Level::Warn, sink.clone())
+            .sink(sink.clone())
             .build();
         emitter
             .context()
@@ -1357,7 +1358,7 @@ mod tests {
             .with("trace_flags", "01")
             .run(|| {
                 daymark::event!("checkout.started", items = 3u64);
-                daymark::warn!("checkout.slow", duration_s = 1.25f64);
+                daymark::event!("checkout.slow", level = "warn", duration_s = 1.25f64);
             });
 
         assert!(sink.flush().await);
@@ -1412,18 +1413,18 @@ mod tests {
                 .push_interval(Duration::from_secs(60))
                 .on_error(move |_| {
                     oversize_errors_c.fetch_add(1, Ordering::Relaxed);
-                    daymark::error!("reentrant.oversize.must_not_recurse");
+                    daymark::event!("reentrant.oversize.must_not_recurse", level = "error");
                 }),
         )
         .unwrap();
         Emitter::builder()
-            .logs(Level::Debug, sink.clone())
+            .sink(sink.clone())
             .build()
             .context()
             .run(|| {
-                daymark::info!("split.a", payload = "a".repeat(120));
-                daymark::info!("split.b", payload = "b".repeat(120));
-                daymark::info!("oversize.c", payload = "c".repeat(300));
+                daymark::event!("split.a", level = "info", payload = "a".repeat(120));
+                daymark::event!("split.b", level = "info", payload = "b".repeat(120));
+                daymark::event!("oversize.c", level = "info", payload = "c".repeat(300));
             });
         sink.shutdown().await;
         assert_eq!(oversize_errors.load(Ordering::Relaxed), 1);
@@ -1441,12 +1442,12 @@ mod tests {
         )
         .unwrap();
         Emitter::builder()
-            .logs(Level::Debug, sat.clone())
+            .sink(sat.clone())
             .build()
             .context()
             .run(|| {
-                daymark::info!("q.info.1");
-                daymark::info!("q.info.2");
+                daymark::event!("q.info.1", level = "info");
+                daymark::event!("q.info.2", level = "info");
                 assert_eq!(
                     sat.handle
                         .inner
@@ -1454,10 +1455,10 @@ mod tests {
                         .load(Ordering::Acquire),
                     2
                 );
-                daymark::debug!("q.debug.fast_dropped");
-                daymark::info!("q.info.fast_dropped");
-                daymark::warn!("q.warn.evicts_info");
-                daymark::error!("q.error.evicts_info");
+                daymark::event!("q.debug.fast_dropped", level = "debug");
+                daymark::event!("q.info.fast_dropped", level = "info");
+                daymark::event!("q.warn.evicts_info", level = "warn");
+                daymark::event!("q.error.evicts_info", level = "error");
                 assert_eq!(
                     sat.handle
                         .inner
@@ -1465,8 +1466,11 @@ mod tests {
                         .load(Ordering::Acquire),
                     3
                 );
-                daymark::warn!("q.warn.fast_dropped");
-                daymark::error!("q.error.evicts_warn");
+                daymark::event!("q.warn.fast_dropped", level = "warn");
+                daymark::event!(
+                    "q.error.evicts_warn",
+                    level = daymark::Value::serde(&"error")
+                );
                 assert_eq!(
                     sat.handle
                         .inner
@@ -1506,12 +1510,12 @@ mod tests {
         )
         .unwrap();
         Emitter::builder()
-            .logs(Level::Debug, sink.clone())
+            .sink(sink.clone())
             .build()
             .context()
             .run(|| {
-                daymark::info!("overlap.first");
-                daymark::info!("overlap.second");
+                daymark::event!("overlap.first", level = "info");
+                daymark::event!("overlap.second", level = "info");
             });
         let flush_task = tokio::spawn({
             let s = sink.clone();
@@ -1554,11 +1558,11 @@ mod tests {
         )
         .unwrap();
         Emitter::builder()
-            .logs(Level::Debug, stall.clone())
+            .sink(stall.clone())
             .build()
             .context()
             .run(|| {
-                daymark::info!("stalled.on.shutdown");
+                daymark::event!("stalled.on.shutdown", level = "info");
             });
         let stall_flush = tokio::spawn({
             let s = stall.clone();
@@ -1588,11 +1592,11 @@ mod tests {
         .unwrap();
         let done_rx = ct_sink.handle.inner.worker_done_tx.subscribe();
         Emitter::builder()
-            .logs(Level::Debug, ct_sink.clone())
+            .sink(ct_sink.clone())
             .build()
             .context()
             .run(|| {
-                daymark::info!("bad.content_type");
+                daymark::event!("bad.content_type", level = "info");
             });
         assert!(ct_sink.flush().await);
         assert_eq!((ct_sink.stats().delivered, ct_sink.stats().dropped), (0, 1));
@@ -1620,7 +1624,7 @@ mod tests {
         });
         let panicking_client = ClientBuilder::new()
             .redirect(redirect::Policy::custom(|_| {
-                assert!(Context::current_if_enabled(Some(Level::Error)).is_none());
+                assert!(Context::current_if_enabled().is_none());
                 panic!("boom in redirect")
             }))
             .build()
@@ -1634,12 +1638,12 @@ mod tests {
         )
         .unwrap();
         Emitter::builder()
-            .logs(Level::Debug, panic_sink.clone())
+            .sink(panic_sink.clone())
             .build()
             .context()
             .run(|| {
-                daymark::info!("panic.first");
-                daymark::info!("panic.second_queued");
+                daymark::event!("panic.first", level = "info");
+                daymark::event!("panic.second_queued", level = "info");
             });
         assert!(!panic_sink.flush().await);
         panic_sink.shutdown().await;
@@ -1666,19 +1670,19 @@ mod tests {
                 .max_retries(2)
                 .push_interval(Duration::from_secs(60))
                 .on_error(move |_| {
-                    assert!(Context::current_if_enabled(Some(Level::Error)).is_none());
+                    assert!(Context::current_if_enabled().is_none());
                     cb_calls_c.fetch_add(1, Ordering::SeqCst);
-                    daymark::error!("reentrant.must_be_suppressed");
+                    daymark::event!("reentrant.must_be_suppressed", level = "error");
                     panic!("on_error callback panic must be caught");
                 }),
         )
         .unwrap();
         Emitter::builder()
-            .logs(Level::Debug, err_sink.clone())
+            .sink(err_sink.clone())
             .build()
             .context()
             .run(|| {
-                daymark::info!("permanent.400.stalled_body");
+                daymark::event!("permanent.400.stalled_body", level = "info");
             });
         assert!(err_sink.flush().await);
         err_sink.shutdown().await;
@@ -1733,7 +1737,7 @@ mod tests {
         .unwrap();
         let flush_fut = {
             Emitter::builder()
-                .events(barrier_sink.clone())
+                .sink(barrier_sink.clone())
                 .build()
                 .context()
                 .run(|| daymark::event!("barrier.event"));
@@ -1764,11 +1768,11 @@ mod tests {
             )
             .unwrap();
             Emitter::builder()
-                .logs(Level::Debug, sink.clone())
+                .sink(sink.clone())
                 .build()
                 .context()
                 .run(|| {
-                    daymark::info!("unpolled.queued");
+                    daymark::event!("unpolled.queued", level = "info");
                 });
             drop(unpolled_rt);
             sink
@@ -1809,11 +1813,11 @@ mod tests {
         )
         .unwrap();
         Emitter::builder()
-            .logs(Level::Debug, slow_sink.clone())
+            .sink(slow_sink.clone())
             .build()
             .context()
             .run(|| {
-                daymark::info!("slow.error.callback");
+                daymark::event!("slow.error.callback", level = "info");
             });
         let slow_flush = tokio::spawn({
             let s = slow_sink.clone();
@@ -1837,11 +1841,11 @@ mod tests {
         )
         .unwrap();
         Emitter::builder()
-            .logs(Level::Debug, zero_sink.clone())
+            .sink(zero_sink.clone())
             .build()
             .context()
             .run(|| {
-                daymark::info!("zero_timeout.queued");
+                daymark::event!("zero_timeout.queued", level = "info");
             });
         let pending_flush = tokio::spawn({
             let s = zero_sink.clone();
@@ -1876,11 +1880,11 @@ mod tests {
             )
             .unwrap();
             Emitter::builder()
-                .logs(Level::Debug, sink.clone())
+                .sink(sink.clone())
                 .build()
                 .context()
                 .run(|| {
-                    daymark::info!("unpolled.alive.queued");
+                    daymark::event!("unpolled.alive.queued", level = "info");
                 });
             unpolled_sink_tx.send(sink).unwrap();
             let _ = release_rt_rx.recv();
@@ -1982,12 +1986,11 @@ mod tests {
         .unwrap();
         let shop = Emitter::builder()
             .resource("service", "checkout")
-            .events(sink.clone())
-            .logs(Level::Warn, sink.clone())
+            .sink(sink.clone())
             .build();
         let audit = Emitter::builder()
             .resource("service", "audit")
-            .events(sink.clone())
+            .sink(sink.clone())
             .build();
         shop.context()
             .with("tenant", "outside")
@@ -2008,8 +2011,9 @@ mod tests {
                     route: "/orders/{id}",
                     buckets: [-7, 0, 128, 300],
                 };
-                daymark::warn!(
+                daymark::event!(
                     "checkout.slow",
+                    level = "warn",
                     tenant = "inside",
                     callsite.file = "a.rs",
                     callsite.line = 4,
@@ -2044,7 +2048,7 @@ mod tests {
                 }),
         )
         .unwrap();
-        let ctx = Emitter::builder().events(sink.clone()).build().context();
+        let ctx = Emitter::builder().sink(sink.clone()).build().context();
         ctx.run(|| {
             daymark::event!("valid");
             daymark::event!("oversize", payload = "x".repeat(1024));
@@ -2083,16 +2087,13 @@ mod tests {
                 .push_interval(Duration::from_secs(60)),
         )
         .unwrap();
-        let emitter = Emitter::builder()
-            .events(sink.clone())
-            .logs(Level::Warn, sink.clone())
-            .build();
+        let emitter = Emitter::builder().sink(sink.clone()).build();
         emitter.context().run(|| {
             for n in 1..=1000 {
                 let outcome = if n % 100 == 0 { "failed" } else { "ok" };
                 daymark::event!("query.finished", outcome);
             }
-            daymark::error!("diagnostic");
+            daymark::event!("diagnostic", level = "error");
         });
         assert!(sink.flush().await);
         sink.shutdown().await;
@@ -2117,22 +2118,23 @@ mod tests {
         )
         .unwrap();
         Emitter::builder()
-            .logs(Level::Debug, sink.clone())
+            .sink(sink.clone())
             .build()
             .context()
             .run(|| {
-                daymark::info!("healthy.info");
-                daymark::error!(
+                daymark::event!("healthy.info", level = "info");
+                daymark::event!(
                     "rpc.failed",
+                    level = "error",
                     error = serde_json::json!({"message":"x".repeat(125),"code":500}),
                     callsite = serde_json::json!({"file":"src/main.rs","line":126}),
                 );
-                daymark::error!("oversize.msg", message = "x".repeat(260));
+                daymark::event!("oversize.msg", level = "error", message = "x".repeat(260));
                 let neg_vals = [-1i64; 32];
-                daymark::error!("oversize.neg_i64", values = &neg_vals[..]);
+                daymark::event!("oversize.neg_i64", level = "error", values = &neg_vals[..]);
                 Context::current()
                     .with("huge", "b".repeat(260))
-                    .run(|| daymark::error!("oversize.context"));
+                    .run(|| daymark::event!("oversize.context", level = "error"));
             });
         assert_eq!(sink.stats().queued_events, 1);
         assert_eq!(sink.stats().dropped, 4);
@@ -2153,12 +2155,12 @@ mod tests {
         )
         .unwrap();
         Emitter::builder()
-            .logs(Level::Debug, budgeted.clone())
+            .sink(budgeted.clone())
             .build()
             .context()
             .run(|| {
                 for _ in 0..10 {
-                    daymark::info!("a.b");
+                    daymark::event!("a.b", level = "info");
                 }
             });
         let stats = budgeted.stats();
@@ -2192,8 +2194,8 @@ mod tests {
                     .on_error(|_| {}),
             )
             .unwrap();
-            Emitter::builder().logs(Level::Debug, flush_sink.clone()).build().context().run(|| {
-                daymark::info!("big.gzip.flush", payload = "x".repeat(8_192));
+            Emitter::builder().sink(flush_sink.clone()).build().context().run(|| {
+                daymark::event!("big.gzip.flush", level = "info", payload = "x".repeat(8_192));
             });
             tokio::time::timeout(Duration::from_millis(250), flush_sink.flush())
                 .await
@@ -2212,8 +2214,8 @@ mod tests {
                     }),
             )
             .unwrap();
-            Emitter::builder().logs(Level::Debug, sink.clone()).build().context().run(|| {
-                daymark::info!("big.gzip", payload = "x".repeat(8_192));
+            Emitter::builder().sink(sink.clone()).build().context().run(|| {
+                daymark::event!("big.gzip", level = "info", payload = "x".repeat(8_192));
             });
             tokio::time::sleep(Duration::from_millis(15)).await;
             drop(sink);

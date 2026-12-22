@@ -1,9 +1,10 @@
 use std::io::Read as _;
 use std::time::Duration;
 
+use daymark::Context;
 use daymark::Emitter;
-use daymark::Level;
 use daymark::MemorySink;
+use daymark_log::LogBridge;
 use daymark_otel::Compression;
 use daymark_otel::OtlpSink;
 use daymark_otel::OtlpSinkConfig;
@@ -79,50 +80,73 @@ async fn collect(listener: TcpListener) -> Vec<Record> {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
-    TracingBridge::new()
-        .with_max_level(Level::Debug)
-        .install()
-        .unwrap();
+    LogBridge::new().install().unwrap();
+    TracingBridge::new().install().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let collector = tokio::spawn(collect(listener));
     let config = OtlpSinkConfig::new(format!("http://{addr}"))
         .compression(Compression::Gzip)
+        .push_interval(Duration::from_secs(60))
         .max_retries(0)
         .request_timeout(Duration::from_secs(3));
     let sink = OtlpSink::spawn(config).unwrap();
-    let diagnostics = MemorySink::new();
-    let emitter = Emitter::builder()
+    let memory = MemorySink::new();
+    Emitter::builder()
         .resource("service", "ingest")
-        .events(sink.clone())
-        .logs(Level::Debug, (diagnostics.clone(), sink.clone()))
-        .build();
+        .sink(sink.clone())
+        .sink(memory.clone())
+        .build()
+        .install()
+        .unwrap();
     let request = Propagator::default().with_trace_context().extract(
-        &emitter.context(),
+        &Context::current(),
         [],
         Some("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"),
     );
     request
         .bind(async {
-            tracing::debug!(name: "ingest.plan", batches = 1u64);
+            daymark::event!("ingest.started", level = "info");
+            log::info!(target: "db::pool", rows = 1_000u64; "read batch");
+            tokio::spawn(async {
+                let _span = tracing::info_span!("refresh", pool = "ingest").entered();
+                tracing::warn!(name: "pool.retry", attempt = 1u64);
+            })
+            .await
+            .unwrap();
             daymark::event!("ingest.finished", outcome = "ok", rows = 1_000u64);
-            assert!(sink.flush().await);
         })
         .await;
+    assert!(sink.flush().await);
     let records = tokio::time::timeout(Duration::from_secs(3), collector)
         .await
         .unwrap()
         .unwrap();
     sink.shutdown().await;
-    assert_eq!(records.len(), 2);
-    assert_eq!(records[0].name, "ingest.plan");
-    assert_eq!(records[0].severity, "DEBUG");
-    assert_eq!(records[1].name, "ingest.finished");
-    assert_eq!(records[1].severity, "");
-    assert_eq!(records[1].trace_id.len(), 16);
-    assert_eq!(diagnostics.take().len(), 1);
-    assert_eq!((sink.stats().delivered, sink.stats().dropped), (2, 0));
-    for record in records {
+    let events = memory.take();
+    let expected = [
+        ("ingest.started", "INFO", 16),
+        ("db.pool", "INFO", 16),
+        ("pool.retry", "WARN", 0),
+        ("ingest.finished", "", 16),
+    ];
+    assert_eq!(records.len(), expected.len());
+    assert_eq!(events.len(), expected.len());
+    assert_eq!(events[0].body["level"], "info");
+    assert_eq!(events[1].body["level"], "info");
+    assert_eq!(events[2].body["level"], "warn");
+    assert!(events[3].body.get("level").is_none());
+    assert_eq!(events[1].body["rows"], 1_000);
+    assert_eq!(events[2].body["pool"], "ingest");
+    assert!(events[2].context.is_empty());
+    assert_eq!((sink.stats().delivered, sink.stats().dropped), (4, 0));
+    for (i, (name, severity, trace_len)) in expected.into_iter().enumerate() {
+        let record = &records[i];
+        assert_eq!(record.name, name);
+        assert_eq!(record.severity, severity);
+        assert_eq!(record.trace_id.len(), trace_len);
+        assert_eq!(events[i].name, name);
+        assert_eq!(events[i].resource.get("service"), Some("ingest"));
         println!("{record:?}");
     }
 }

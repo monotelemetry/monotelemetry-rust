@@ -287,7 +287,6 @@ mod tests {
     use daymark::Attributes;
     use daymark::Event;
     use daymark::Fields;
-    use daymark::Level;
     use daymark::Timestamp;
     use daymark::Value;
     use serde_json::Map as JsonMap;
@@ -333,11 +332,11 @@ mod tests {
         let error = serde_json::json!({"type":"TimeoutError"});
         let ev = Event {
             ts: Timestamp::new(1_797_750_800, 123_456_789).unwrap(),
-            level: Some(Level::Error),
             name: "checkout.failed",
             resource: &res,
             context: &context,
             body: Fields(&[
+                ("level", "error".into()),
                 ("message", "order failed".into()),
                 (
                     "callsite",
@@ -450,7 +449,6 @@ mod tests {
         let deep_enc = encode::encode_event(
             &Event {
                 ts: Timestamp::UNIX_EPOCH,
-                level: None,
                 name: "deep.nested",
                 resource: &res,
                 context: &empty,

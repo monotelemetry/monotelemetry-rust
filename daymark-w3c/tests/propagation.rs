@@ -17,7 +17,7 @@ fn only_selected_context_crosses_the_boundary() {
     let memory = MemorySink::new();
     let worker = Emitter::builder()
         .resource("service", "worker")
-        .events(memory.clone())
+        .sink(memory.clone())
         .build();
     let local = worker.context().with("tenant_id", "verified");
     let incoming = prop.extract(

@@ -1,12 +1,16 @@
 use std::collections::VecDeque;
 
 use daymark::Attributes;
-use daymark::Level;
+use daymark::Fields;
 use daymark::Timestamp;
+use daymark::Value;
 
-const LOG_LEVELS: usize = 4;
-const EVENT_LANE: usize = LOG_LEVELS;
-const LANES: usize = LOG_LEVELS + 1;
+use crate::encode::Severity;
+
+const PRIORITIES: usize = 4;
+pub(crate) const REJECT_ALL: u8 = PRIORITIES as u8;
+const UNSPECIFIED_LANE: usize = PRIORITIES;
+const LANES: usize = PRIORITIES + 1;
 
 pub(crate) struct QueuedEvent {
     pub seq: u64,
@@ -14,18 +18,34 @@ pub(crate) struct QueuedEvent {
     pub record_len: usize,
     pub res_len: usize,
     pub ts: Timestamp,
-    pub level: Option<Level>,
+    pub severity: Option<Severity>,
     pub resource: Attributes,
     pub context: Attributes,
     pub frame: Vec<u8>,
 }
 
-pub(crate) const fn admission_priority(level: Option<Level>) -> usize {
-    match level {
-        None | Some(Level::Debug) => 0,
-        Some(Level::Info) => 1,
-        Some(Level::Warn) => 2,
-        Some(Level::Error) => 3,
+const fn admission_priority(severity: Option<Severity>) -> usize {
+    match severity {
+        None | Some(Severity::Trace | Severity::Debug) => 0,
+        Some(Severity::Info) => 1,
+        Some(Severity::Warn) => 2,
+        Some(Severity::Error) => 3,
+    }
+}
+
+pub(crate) fn may_admit(body: Fields<'_>, threshold: u8) -> bool {
+    if threshold == 0 {
+        return true;
+    }
+    if threshold >= REJECT_ALL {
+        return false;
+    }
+    match body.get("level") {
+        Some(Value::Str(text)) => {
+            admission_priority(Severity::parse(text)) >= usize::from(threshold)
+        }
+        Some(Value::Serde(_) | Value::Fmt(_) | Value::Display(_) | Value::Debug(_)) => true,
+        _ => false,
     }
 }
 
@@ -69,12 +89,12 @@ impl EventQueue {
     }
 
     pub(crate) fn reject_below_priority(&self, min_entry_bytes: usize) -> u8 {
-        for p in 0..LOG_LEVELS {
+        for p in 0..PRIORITIES {
             if self.can_fit_after_evicting(p, min_entry_bytes) {
                 return p as u8;
             }
         }
-        LOG_LEVELS as u8
+        REJECT_ALL
     }
 
     pub(crate) fn take_all(&mut self) -> (usize, [VecDeque<QueuedEvent>; LANES]) {
@@ -91,7 +111,7 @@ impl EventQueue {
         entry: QueuedEvent,
         evicted_out: &mut Vec<QueuedEvent>,
     ) -> (Result<(), QueuedEvent>, u64) {
-        let prio = admission_priority(entry.level);
+        let prio = admission_priority(entry.severity);
         if entry.queue_bytes > self.max_bytes
             || !self.can_fit_after_evicting(prio, entry.queue_bytes)
         {
@@ -111,8 +131,8 @@ impl EventQueue {
         self.len += 1;
         self.bytes = self.bytes.saturating_add(entry.queue_bytes);
         self.frame_bytes = self.frame_bytes.saturating_add(entry.frame.len());
-        let lane = if entry.level.is_none() {
-            EVENT_LANE
+        let lane = if entry.severity.is_none() {
+            UNSPECIFIED_LANE
         } else {
             prio
         };
@@ -197,14 +217,14 @@ impl EventQueue {
 mod tests {
     use super::*;
 
-    fn dummy(seq: u64, level: Level, tag: &'static [u8]) -> QueuedEvent {
+    fn dummy(seq: u64, severity: Severity, tag: &'static [u8]) -> QueuedEvent {
         QueuedEvent {
             seq,
             queue_bytes: tag.len(),
             record_len: tag.len(),
             res_len: 0,
             ts: Timestamp::UNIX_EPOCH,
-            level: Some(level),
+            severity: Some(severity),
             resource: Attributes::default(),
             context: Attributes::default(),
             frame: tag.to_vec(),
@@ -212,11 +232,25 @@ mod tests {
     }
 
     #[test]
-    fn test_four_lane_priority_eviction_fifo_order_and_fast_reject_threshold() {
-        assert_eq!(admission_priority(Some(Level::Debug)), 0);
-        assert_eq!(admission_priority(Some(Level::Info)), 1);
-        assert_eq!(admission_priority(Some(Level::Warn)), 2);
-        assert_eq!(admission_priority(Some(Level::Error)), 3);
+    fn admission_defers_dynamic_values_until_capture() {
+        let empty = Fields::default();
+        assert!(may_admit(empty, 0));
+        assert!(!may_admit(empty, 1));
+        assert!(!may_admit(Fields(&[("level", 42.into())]), 1));
+        assert!(!may_admit(Fields(&[("level", "audit".into())]), 1));
+        assert!(!may_admit(Fields(&[("level", "trace".into())]), 1));
+        let error = Fields(&[("level", Value::serde(&"error"))]);
+        assert!(may_admit(error, 3));
+        assert!(!may_admit(error, REJECT_ALL));
+    }
+
+    #[test]
+    fn priority_eviction_preserves_fifo_order_and_fast_reject_threshold() {
+        assert_eq!(admission_priority(Some(Severity::Trace)), 0);
+        assert_eq!(admission_priority(Some(Severity::Debug)), 0);
+        assert_eq!(admission_priority(Some(Severity::Info)), 1);
+        assert_eq!(admission_priority(Some(Severity::Warn)), 2);
+        assert_eq!(admission_priority(Some(Severity::Error)), 3);
 
         let mut queue = EventQueue::new(3, 1024);
         let mut evicted = Vec::new();
@@ -224,56 +258,56 @@ mod tests {
 
         assert!(
             queue
-                .push(dummy(1, Level::Info, b"info-1"), &mut evicted)
+                .push(dummy(1, Severity::Info, b"info-1"), &mut evicted)
                 .0
                 .is_ok()
         );
         assert!(
             queue
-                .push(dummy(2, Level::Warn, b"warn-1"), &mut evicted)
+                .push(dummy(2, Severity::Warn, b"warn-1"), &mut evicted)
                 .0
                 .is_ok()
         );
         assert!(
             queue
-                .push(dummy(3, Level::Debug, b"debug-1"), &mut evicted)
+                .push(dummy(3, Severity::Debug, b"debug-1"), &mut evicted)
                 .0
                 .is_ok()
         );
         assert_eq!(queue.reject_below_priority(1), 1);
 
-        let (res, dropped) = queue.push(dummy(4, Level::Info, b"info-2"), &mut evicted);
+        let (res, dropped) = queue.push(dummy(4, Severity::Info, b"info-2"), &mut evicted);
         assert!(res.is_ok());
         assert_eq!(dropped, 1);
         assert_eq!(evicted.pop().unwrap().frame, b"debug-1");
         assert_eq!(queue.reject_below_priority(1), 2);
         assert!(
             queue
-                .push(dummy(5, Level::Info, b"info-drop"), &mut evicted)
+                .push(dummy(5, Severity::Info, b"info-drop"), &mut evicted)
                 .0
                 .is_err()
         );
 
-        let (res, dropped) = queue.push(dummy(6, Level::Error, b"err-1"), &mut evicted);
+        let (res, dropped) = queue.push(dummy(6, Severity::Error, b"err-1"), &mut evicted);
         assert!(res.is_ok());
         assert_eq!(dropped, 1);
         assert_eq!(evicted.pop().unwrap().frame, b"info-1");
         assert_eq!(queue.reject_below_priority(1), 2);
 
-        let (res, dropped) = queue.push(dummy(7, Level::Error, b"err-2"), &mut evicted);
+        let (res, dropped) = queue.push(dummy(7, Severity::Error, b"err-2"), &mut evicted);
         assert!(res.is_ok());
         assert_eq!(dropped, 1);
         assert_eq!(evicted.pop().unwrap().frame, b"info-2");
         assert_eq!(queue.reject_below_priority(1), 3);
 
-        let (res, dropped) = queue.push(dummy(8, Level::Error, b"err-3"), &mut evicted);
+        let (res, dropped) = queue.push(dummy(8, Severity::Error, b"err-3"), &mut evicted);
         assert!(res.is_ok());
         assert_eq!(dropped, 1);
         assert_eq!(evicted.pop().unwrap().frame, b"warn-1");
         assert_eq!(queue.reject_below_priority(1), 4);
         assert!(
             queue
-                .push(dummy(9, Level::Error, b"err-drop"), &mut evicted)
+                .push(dummy(9, Severity::Error, b"err-drop"), &mut evicted)
                 .0
                 .is_err()
         );

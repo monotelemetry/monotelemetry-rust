@@ -2,7 +2,7 @@
 name = "daymark-otel"
 version = "0.1.0"
 
-description = "Export Daymark events and logs over OTLP/HTTP using Protobuf."
+description = "Export Daymark events as OTLP/HTTP log records using Protobuf."
 keywords = ["observability", "opentelemetry", "otlp", "daymark", "telemetry"]
 
 categories.workspace = true

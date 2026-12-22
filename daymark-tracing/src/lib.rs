@@ -6,11 +6,11 @@ use std::sync::atomic::Ordering;
 
 use daymark::Context;
 use daymark::Fields;
-use daymark::Level;
 use daymark::Value;
 use serde_json::Value as JsonValue;
 use tracing_core::Dispatch;
 use tracing_core::Interest;
+use tracing_core::Level;
 use tracing_core::Metadata;
 use tracing_core::Subscriber;
 use tracing_core::dispatcher::SetGlobalDefaultError;
@@ -18,7 +18,8 @@ use tracing_core::field::Field;
 use tracing_core::field::Visit;
 use tracing_core::span;
 use tracing_subscriber::Layer;
-use tracing_subscriber::filter::LevelFilter;
+pub use tracing_subscriber::filter::LevelFilter;
+use tracing_subscriber::filter::dynamic_filter_fn;
 use tracing_subscriber::layer;
 use tracing_subscriber::layer::Filter;
 use tracing_subscriber::layer::SubscriberExt;
@@ -26,7 +27,7 @@ use tracing_subscriber::registry::LookupSpan;
 
 #[derive(Debug, Clone, Copy)]
 pub struct TracingBridge {
-    max_level: Level,
+    max_level: LevelFilter,
     capture_span_fields: bool,
 }
 
@@ -39,12 +40,12 @@ impl Default for TracingBridge {
 impl TracingBridge {
     pub const fn new() -> Self {
         Self {
-            max_level: Level::Info,
+            max_level: LevelFilter::INFO,
             capture_span_fields: true,
         }
     }
 
-    pub const fn with_max_level(mut self, level: Level) -> Self {
+    pub const fn with_max_level(mut self, level: LevelFilter) -> Self {
         self.max_level = level;
         self
     }
@@ -58,30 +59,41 @@ impl TracingBridge {
     where
         S: Subscriber + for<'a> LookupSpan<'a> + 'static,
     {
+        self.bridge().with_filter(self)
+    }
+
+    fn bridge(self) -> BridgeLayer {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         BridgeLayer {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             config: self,
         }
-        .with_filter(self)
+    }
+
+    fn subscriber(self) -> impl Subscriber + Send + Sync {
+        let filter = dynamic_filter_fn(move |meta, _| self.enabled_in_context(meta))
+            .with_max_level_hint(self.max_level);
+        tracing_subscriber::registry()
+            .with(self.bridge())
+            .with(filter)
     }
 
     pub fn install(self) -> Result<(), SetGlobalDefaultError> {
-        let subscriber = tracing_subscriber::registry().with(self.layer());
-        tracing_core::dispatcher::set_global_default(Dispatch::new(subscriber))
+        tracing_core::dispatcher::set_global_default(Dispatch::new(self.subscriber()))
     }
 
     fn enabled_in_context(&self, meta: &Metadata<'_>) -> bool {
-        let level = if meta.is_span() {
-            Level::Error
-        } else {
-            map_level(*meta.level())
+        if !self.accepts(meta) {
+            return false;
+        }
+        let Some(context) = Context::current_if_enabled() else {
+            return false;
         };
-        self.accepts(meta) && Context::current_if_enabled(Some(level)).is_some()
+        meta.is_span() || context.prepare(&event_name(meta)).is_some()
     }
 
     fn accepts(&self, meta: &Metadata<'_>) -> bool {
-        map_level(*meta.level()) <= self.max_level && (self.capture_span_fields || !meta.is_span())
+        *meta.level() <= self.max_level && (self.capture_span_fields || !meta.is_span())
     }
 }
 
@@ -99,12 +111,7 @@ impl<S> Filter<S> for TracingBridge {
     }
 
     fn max_level_hint(&self) -> Option<LevelFilter> {
-        Some(match self.max_level {
-            Level::Error => LevelFilter::ERROR,
-            Level::Warn => LevelFilter::WARN,
-            Level::Info => LevelFilter::INFO,
-            Level::Debug => LevelFilter::TRACE,
-        })
+        Some(self.max_level)
     }
 }
 
@@ -234,11 +241,14 @@ where
 
     fn on_event(&self, event: &tracing_core::Event<'_>, ctx: layer::Context<'_, S>) {
         let meta = event.metadata();
-        let level = map_level(*meta.level());
-        if level > self.config.max_level {
+        if !self.config.accepts(meta) {
             return;
         }
-        let Some(context) = Context::current_if_enabled(Some(level)) else {
+        let Some(context) = Context::current_if_enabled() else {
+            return;
+        };
+        let name = event_name(meta);
+        let Some(pending) = context.prepare(&name) else {
             return;
         };
 
@@ -261,33 +271,29 @@ where
             }
         }
         event.record(&mut values);
-        let mut body = Vec::with_capacity(values.0.len() + 1);
+        let mut body = Vec::with_capacity(values.0.len() + 2);
         for (&key, value) in &values.0 {
             body.push((key, Value::from(value)));
         }
+        if !values.0.contains_key("level") {
+            let level = match *meta.level() {
+                Level::ERROR => "error",
+                Level::WARN => "warn",
+                Level::INFO => "info",
+                Level::DEBUG => "debug",
+                Level::TRACE => "trace",
+            };
+            body.push(("level", Value::Str(level)));
+        }
         let callsite;
-        if level <= Level::Warn
+        if *meta.level() <= Level::WARN
             && !values.0.contains_key("callsite")
             && let Some((file, line)) = meta.file().zip(meta.line())
         {
             callsite = [("file", Value::Str(file)), ("line", line.into())];
             body.push(("callsite", Value::Object(&callsite)));
         }
-        let name = match raw_event_name(meta) {
-            "" => Cow::Borrowed("tracing.event"),
-            name if name.contains("::") => Cow::Owned(name.replace("::", ".")),
-            name => Cow::Borrowed(name),
-        };
-        context.emit(&name, Some(level), Fields(&body));
-    }
-}
-
-const fn map_level(level: tracing_core::Level) -> Level {
-    match level {
-        tracing_core::Level::ERROR => Level::Error,
-        tracing_core::Level::WARN => Level::Warn,
-        tracing_core::Level::INFO => Level::Info,
-        tracing_core::Level::DEBUG | tracing_core::Level::TRACE => Level::Debug,
+        pending.emit(Fields(&body));
     }
 }
 
@@ -304,12 +310,15 @@ fn is_generated_event_name(name: &str, meta: &Metadata<'_>) -> bool {
     !line_str.is_empty() && line_str.parse::<u32>().ok() == Some(line)
 }
 
-fn raw_event_name<'a>(meta: &'a Metadata<'a>) -> &'a str {
-    let name = meta.name();
-    if !name.is_empty() && !is_generated_event_name(name, meta) {
-        name
-    } else {
-        meta.target()
+fn event_name<'a>(meta: &'a Metadata<'_>) -> Cow<'a, str> {
+    let mut name = meta.name();
+    if name.is_empty() || is_generated_event_name(name, meta) {
+        name = meta.target();
+    }
+    match name {
+        "" => Cow::Borrowed("tracing.event"),
+        name if name.contains("::") => Cow::Owned(name.replace("::", ".")),
+        name => Cow::Borrowed(name),
     }
 }
 
@@ -323,14 +332,45 @@ mod tests {
     use std::sync::atomic::Ordering;
 
     use daymark::Emitter;
-    use daymark::Event;
-    use daymark::Level;
     use daymark::MemorySink;
-    use daymark::Sink;
 
     use super::*;
 
     static TRACING_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn native_trace_and_user_level_are_preserved() {
+        let _guard = TRACING_TEST_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mem = MemorySink::new();
+        let emitter = Emitter::builder().sink(mem.clone()).build();
+        emitter.context().run(|| {
+            let sub = tracing_subscriber::registry().with(
+                TracingBridge::new()
+                    .with_max_level(LevelFilter::TRACE)
+                    .layer(),
+            );
+            tracing::subscriber::with_default(sub, || {
+                tracing::trace!(name: "db.trace", count = 1);
+                tracing::debug!(name: "db.debug", count = 2);
+                tracing::error!(name: "game.failed", level = 42);
+            });
+            let sub = tracing_subscriber::registry().with(
+                TracingBridge::new()
+                    .with_max_level(LevelFilter::DEBUG)
+                    .layer(),
+            );
+            tracing::subscriber::with_default(sub, || {
+                tracing::trace!(name: "db.skipped", count = 3);
+            });
+        });
+        let events = mem.take();
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[0].body["level"], "trace");
+        assert_eq!(events[1].body["level"], "debug");
+        assert_eq!(events[2].body["level"], 42);
+    }
 
     #[test]
     fn warnings_keep_context_from_info_spans() {
@@ -339,23 +379,26 @@ mod tests {
             .unwrap_or_else(PoisonError::into_inner);
         let mem = MemorySink::new();
         let ctx = Emitter::builder()
-            .logs(Level::Warn, mem.clone())
+            .sink_if(|name| name == "storage.retry", mem.clone())
             .build()
             .context();
-        let sub = tracing_subscriber::registry().with(TracingBridge::new().layer());
+        let sub = TracingBridge::new().subscriber();
         ctx.run(|| {
             tracing::subscriber::with_default(sub, || {
                 let span =
                     tracing::info_span!("session", request_id = 42, phase = tracing::field::Empty);
                 let _enter = span.enter();
                 span.record("phase", "commit");
-                tracing::info!("not forwarded");
-                tracing::warn!("retry");
+                let evals = AtomicUsize::new(0);
+                tracing::info!(name: "storage.read", n = evals.fetch_add(1, Ordering::Relaxed));
+                tracing::error!("excluded");
+                tracing::warn!(name: "storage::retry", "retry");
+                assert_eq!(evals.load(Ordering::Relaxed), 0);
             })
         });
         let events = mem.take();
         assert_eq!(events.len(), 1);
-        assert_eq!(events[0].level, Some(Level::Warn));
+        assert_eq!(events[0].body["level"], "warn");
         assert_eq!(events[0].body["request_id"], 42);
         assert_eq!(events[0].body["phase"], "commit");
     }
@@ -368,7 +411,7 @@ mod tests {
         let mem = MemorySink::new();
         let emitter = Emitter::builder()
             .resource("service", "api")
-            .logs(Level::Debug, mem.clone())
+            .sink(mem.clone())
             .build();
         emitter.context().with("request_id", "req-tr-1").run(|| {
             let debug_evals = AtomicUsize::new(0);
@@ -396,7 +439,7 @@ mod tests {
             let events = mem.snapshot();
             assert_eq!(events.len(), 2);
             assert_eq!(events[0].name, "hyper.client");
-            assert_eq!(events[0].level, Some(Level::Info));
+            assert_eq!(events[0].body["level"], "info");
             assert_eq!(events[0].resource.get("service"), Some("api"));
             assert_eq!(events[0].context.get("request_id"), Some("req-tr-1"));
             assert_eq!(
@@ -421,7 +464,7 @@ mod tests {
             );
 
             assert_eq!(events[1].name, "sqlx.pool");
-            assert_eq!(events[1].level, Some(Level::Warn));
+            assert_eq!(events[1].body["level"], "warn");
             assert_eq!(
                 events[1].body.get("method").and_then(JsonValue::as_str),
                 Some("POST")
@@ -433,7 +476,7 @@ mod tests {
             mem.clear();
             let debug_sub = tracing_subscriber::registry().with(
                 TracingBridge::new()
-                    .with_max_level(Level::Debug)
+                    .with_max_level(LevelFilter::DEBUG)
                     .with_span_fields(false)
                     .layer(),
             );
@@ -444,7 +487,7 @@ mod tests {
             });
             let after = mem.snapshot();
             assert_eq!(after.len(), 1);
-            assert_eq!(after[0].level, Some(Level::Debug));
+            assert_eq!(after[0].body["level"], "debug");
             assert_eq!(after[0].body.get("secret_span_field"), None);
             assert_eq!(
                 after[0].body.get("detail").and_then(JsonValue::as_str),
@@ -486,32 +529,14 @@ mod tests {
             }
         }
 
-        struct ExactNameSink {
-            expected: &'static str,
-            mem: Arc<MemorySink>,
-        }
-        impl Sink for ExactNameSink {
-            fn emit(&self, event: &Event<'_>) {
-                if event.name == self.expected {
-                    self.mem.emit(event);
-                }
-            }
-        }
-
         fn run_scenario(
             sub: impl Subscriber + Send + Sync + 'static,
             spans: &AtomicUsize,
             sibling_events: &AtomicUsize,
         ) {
-            let mem = Arc::new(MemorySink::new());
+            let mem = MemorySink::new();
             let exact_emitter = Emitter::builder()
-                .logs(
-                    Level::Info,
-                    ExactNameSink {
-                        expected: "db.pool",
-                        mem: mem.clone(),
-                    },
-                )
+                .sink_if(|name| name == "db.pool", mem.clone())
                 .build();
             let err = TestErr("timeout");
 
@@ -532,11 +557,12 @@ mod tests {
                     );
                     let _span = tracing::debug_span!("sibling_debug_span").entered();
                     tracing::debug!(target: "db::pool", "debug for sibling only");
+                    tracing::warn!(target: "other::pool", "different name for sibling only");
                 });
             });
 
             assert_eq!(spans.load(Ordering::Relaxed), 1);
-            assert_eq!(sibling_events.load(Ordering::Relaxed), 4);
+            assert_eq!(sibling_events.load(Ordering::Relaxed), 5);
 
             let recorded = mem.snapshot();
             assert_eq!(recorded.len(), 2);
@@ -587,7 +613,7 @@ mod tests {
         impl<S: Subscriber> Layer<S> for NoopSibling {}
 
         let mem = MemorySink::new();
-        let emitter = Emitter::builder().logs(Level::Debug, mem.clone()).build();
+        let emitter = Emitter::builder().sink(mem.clone()).build();
         emitter.context().run(|| {
             let sub = tracing_subscriber::registry()
                 .with(TracingBridge::new().layer())
@@ -619,7 +645,11 @@ mod tests {
             mem.clear();
             let stacked = tracing_subscriber::registry()
                 .with(TracingBridge::new().layer())
-                .with(TracingBridge::new().with_max_level(Level::Debug).layer());
+                .with(
+                    TracingBridge::new()
+                        .with_max_level(LevelFilter::DEBUG)
+                        .layer(),
+                );
             tracing::subscriber::with_default(stacked, || {
                 let _span = tracing::info_span!("top", x = 1u64).entered();
                 let _dbg = tracing::debug_span!("dbg", y = 2u64).entered();
@@ -666,7 +696,11 @@ mod tests {
 
             let stacked_probe = tracing_subscriber::registry()
                 .with(TracingBridge::new().layer())
-                .with(TracingBridge::new().with_max_level(Level::Debug).layer());
+                .with(
+                    TracingBridge::new()
+                        .with_max_level(LevelFilter::DEBUG)
+                        .layer(),
+                );
             tracing::subscriber::with_default(stacked_probe, || {
                 Context::default().run(|| {
                     emit_probe_span_and_named_events();
@@ -714,7 +748,7 @@ mod tests {
         }
 
         let mem = MemorySink::new();
-        let emitter = Emitter::builder().logs(Level::Debug, mem.clone()).build();
+        let emitter = Emitter::builder().sink(mem.clone()).build();
         emitter.context().run(|| {
             let fmt_calls = AtomicUsize::new(0);
 

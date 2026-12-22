@@ -3,7 +3,6 @@ use std::time::Duration;
 use std::time::Instant;
 
 use daymark::Emitter;
-use daymark::Level;
 use daymark_otel::Compression;
 use daymark_otel::OtlpSink;
 use daymark_otel::OtlpSinkConfig;
@@ -33,7 +32,7 @@ fn bench_concurrent_producers(rt: &tokio::runtime::Handle, threads: usize, iters
     let emitter = Emitter::builder()
         .resource("service", "bench")
         .resource("instance_id", "bench-0")
-        .events(sink.clone())
+        .sink(sink.clone())
         .build();
     let context = emitter
         .context()
@@ -110,13 +109,10 @@ fn main() {
                 .shutdown_drain_timeout(Duration::ZERO),
         )
         .expect("spawn saturated OtlpSink");
-        let em = Emitter::builder()
-            .events(sink.clone())
-            .logs(Level::Error, sink.clone())
-            .build();
+        let em = Emitter::builder().sink(sink.clone()).build();
         em.context().run(|| {
-            daymark::error!("fill.1");
-            daymark::error!("fill.2");
+            daymark::event!("fill.1", level = "error");
+            daymark::event!("fill.2", level = "error");
 
             let iters = 500_000u64;
             let t0 = Instant::now();
@@ -140,10 +136,7 @@ fn main() {
                 .on_error(|_| {}),
         )
         .expect("spawn oversize OtlpSink");
-        let em = Emitter::builder()
-            .events(sink.clone())
-            .logs(Level::Error, sink.clone())
-            .build();
+        let em = Emitter::builder().sink(sink.clone()).build();
         em.context().run(|| {
             let big = "x".repeat(64 * 1024);
 

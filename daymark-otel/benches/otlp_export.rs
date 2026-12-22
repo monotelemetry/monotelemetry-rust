@@ -7,7 +7,6 @@ use std::net::TcpListener;
 use std::time::Instant;
 
 use daymark::Emitter;
-use daymark::Level;
 use daymark_otel::Compression;
 use daymark_otel::OtlpSink;
 use daymark_otel::OtlpSinkConfig;
@@ -106,7 +105,7 @@ fn main() {
     let emitter = Emitter::builder()
         .resource("service", "bench")
         .resource("instance_id", "bench-0")
-        .logs(Level::Info, sink.clone())
+        .sink(sink.clone())
         .build();
     let ctx = emitter
         .context()
@@ -115,16 +114,18 @@ fn main() {
         .with("trace_id", "4bf92f3577b34da6a3ce929d0e0e4736");
     ctx.run(|| {
         bench(&rt, &sink, "flat", |seq| {
-            daymark::info!(
+            daymark::event!(
                 "checkout.finished",
+                level = "info",
                 status = black_box(200u16),
                 duration_s = black_box(0.018),
                 seq
             );
         });
         bench(&rt, &sink, "nested_serde", |seq| {
-            daymark::info!(
+            daymark::event!(
                 "checkout.finished",
+                level = "info",
                 detail = black_box(&detail),
                 duration_s = black_box(0.018),
                 seq
@@ -133,8 +134,9 @@ fn main() {
         bench(&rt, &sink, "nested_native", |seq| {
             let detail = black_box(&detail);
             let [a, b, c, d] = detail.buckets;
-            daymark::info!(
+            daymark::event!(
                 "checkout.finished",
+                level = "info",
                 detail = { code: detail.code, route: detail.route, buckets: [a, b, c, d] },
                 duration_s = black_box(0.018),
                 seq,

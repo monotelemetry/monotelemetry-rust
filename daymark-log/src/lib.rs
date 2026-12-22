@@ -2,13 +2,14 @@ use std::borrow::Cow;
 
 use daymark::Context;
 use daymark::Fields;
-use daymark::Level;
 use daymark::Value;
+use log::Level;
+pub use log::LevelFilter;
 use log::kv;
 
 #[derive(Debug, Clone, Copy)]
 pub struct LogBridge {
-    max_level: Level,
+    max_level: LevelFilter,
 }
 
 impl Default for LogBridge {
@@ -20,74 +21,79 @@ impl Default for LogBridge {
 impl LogBridge {
     pub const fn new() -> Self {
         Self {
-            max_level: Level::Info,
+            max_level: LevelFilter::Info,
         }
     }
 
-    pub const fn with_max_level(mut self, level: Level) -> Self {
+    pub const fn with_max_level(mut self, level: LevelFilter) -> Self {
         self.max_level = level;
         self
     }
 
     pub fn install(self) -> Result<(), log::SetLoggerError> {
-        let max = match self.max_level {
-            Level::Error => log::LevelFilter::Error,
-            Level::Warn => log::LevelFilter::Warn,
-            Level::Info => log::LevelFilter::Info,
-            Level::Debug => log::LevelFilter::Trace,
-        };
         log::set_boxed_logger(Box::new(self))?;
-        log::set_max_level(max);
+        log::set_max_level(self.max_level);
         Ok(())
     }
 
-    fn select(&self, metadata: &log::Metadata<'_>) -> Option<(Context, Level)> {
-        let level = match metadata.level() {
-            log::Level::Error => Level::Error,
-            log::Level::Warn => Level::Warn,
-            log::Level::Info => Level::Info,
-            log::Level::Debug | log::Level::Trace => Level::Debug,
-        };
-        if level > self.max_level {
+    fn select<'a>(&self, metadata: &log::Metadata<'a>) -> Option<(Context, Cow<'a, str>)> {
+        if metadata.level() > self.max_level {
             return None;
         }
-        Some((Context::current_if_enabled(Some(level))?, level))
+        let ctx = Context::current_if_enabled()?;
+        let name = match metadata.target() {
+            "" => Cow::Borrowed("log.record"),
+            target if target.contains("::") => Cow::Owned(target.replace("::", ".")),
+            target => Cow::Borrowed(target),
+        };
+        Some((ctx, name))
     }
 }
 
 impl log::Log for LogBridge {
     fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        self.select(metadata).is_some()
+        let Some((ctx, name)) = self.select(metadata) else {
+            return false;
+        };
+        ctx.prepare(&name).is_some()
     }
 
     fn log(&self, record: &log::Record<'_>) {
-        let Some((ctx, level)) = self.select(record.metadata()) else {
+        let Some((ctx, name)) = self.select(record.metadata()) else {
+            return;
+        };
+        let Some(pending) = ctx.prepare(&name) else {
             return;
         };
         let mut entries = Entries::default();
         let _ = record.key_values().visit(&mut entries);
-        let mut body: Vec<(&str, Value<'_>)> = Vec::with_capacity(entries.0.len() + 2);
+        let mut body: Vec<(&str, Value<'_>)> = Vec::with_capacity(entries.0.len() + 3);
         for (key, value) in &entries.0 {
             body.push((key.as_str(), Value::serde(value)));
+        }
+        if !body.iter().any(|(key, _)| *key == "level") {
+            let level = match record.level() {
+                Level::Error => "error",
+                Level::Warn => "warn",
+                Level::Info => "info",
+                Level::Debug => "debug",
+                Level::Trace => "trace",
+            };
+            body.push(("level", Value::Str(level)));
         }
         if !body.iter().any(|(key, _)| *key == "message") {
             body.push(("message", Value::Fmt(*record.args())));
         }
         let callsite = record.file().zip(record.line());
         let location;
-        if level <= Level::Warn
+        if record.level() <= Level::Warn
             && !body.iter().any(|(key, _)| *key == "callsite")
             && let Some((file, line)) = &callsite
         {
             location = [("file", Value::Str(file)), ("line", Value::from(*line))];
             body.push(("callsite", Value::Object(&location)));
         }
-        let name = match record.target() {
-            "" => Cow::Borrowed("log.record"),
-            target if target.contains("::") => Cow::Owned(target.replace("::", ".")),
-            target => Cow::Borrowed(target),
-        };
-        ctx.emit(&name, Some(level), Fields(&body));
+        pending.emit(Fields(&body));
     }
 
     fn flush(&self) {}
@@ -127,11 +133,11 @@ mod tests {
     }
 
     #[test]
-    fn typed_records_respect_both_ceilings_and_context() {
+    fn typed_records_respect_native_severity_name_and_context() {
         let memory = MemorySink::new();
         let emitter = Emitter::builder()
             .resource("service", "api")
-            .logs(Level::Warn, Reentrant(memory.clone()))
+            .sink_if(|name| name == "db.pool", Reentrant(memory.clone()))
             .build();
         let entries = [
             ("n", kv::Value::from(7)),
@@ -148,13 +154,22 @@ mod tests {
             .key_values(&entries)
             .args(format_args!("fallback"))
             .build();
-        let bridge = LogBridge::new();
+        let bridge = LogBridge::new().with_max_level(LevelFilter::Warn);
         assert!(!bridge.enabled(record.metadata()));
         emitter.context().with("request_id", "req-42").run(|| {
             assert!(bridge.enabled(record.metadata()));
             bridge.log(&record);
-            bridge.with_max_level(Level::Error).log(&record);
-            let info = log::Record::builder().level(log::Level::Info).build();
+            bridge.with_max_level(LevelFilter::Error).log(&record);
+            let ignored = log::Record::builder()
+                .target("db::query")
+                .level(Level::Error)
+                .build();
+            assert!(!bridge.enabled(ignored.metadata()));
+            bridge.log(&ignored);
+            let info = log::Record::builder()
+                .target("db::pool")
+                .level(Level::Info)
+                .build();
             assert!(!bridge.enabled(info.metadata()));
             bridge.log(&info);
         });
@@ -162,7 +177,7 @@ mod tests {
         assert_eq!(events.len(), 1);
         let event = &events[0];
         assert_eq!(event.name, "db.pool");
-        assert_eq!(event.level, Some(Level::Warn));
+        assert_eq!(event.body["level"], "warn");
         assert_eq!(event.context.get("request_id"), Some("req-42"));
         assert_eq!(event.resource.get("service"), Some("api"));
         assert_eq!(event.body["n"], 42);
@@ -171,5 +186,45 @@ mod tests {
         assert_eq!(event.body["details"][1], 3);
         assert_eq!(event.body["callsite"]["file"], "pool.rs");
         assert_eq!(event.body["callsite"]["line"], 7);
+    }
+
+    #[test]
+    fn native_trace_and_user_level_are_preserved() {
+        let memory = MemorySink::new();
+        let bridge = LogBridge::new().with_max_level(LevelFilter::Trace);
+        Emitter::builder()
+            .sink(memory.clone())
+            .build()
+            .context()
+            .run(|| {
+                for level in [
+                    Level::Error,
+                    Level::Warn,
+                    Level::Info,
+                    Level::Debug,
+                    Level::Trace,
+                ] {
+                    bridge.log(&log::Record::builder().level(level).build());
+                }
+                let entries = [("level", kv::Value::from(42))];
+                bridge.log(
+                    &log::Record::builder()
+                        .level(Level::Warn)
+                        .key_values(&entries)
+                        .build(),
+                );
+                bridge
+                    .with_max_level(LevelFilter::Debug)
+                    .log(&log::Record::builder().level(Level::Trace).build());
+            });
+        let events = memory.take();
+        assert_eq!(events.len(), 6);
+        for (event, expected) in events
+            .iter()
+            .zip(["error", "warn", "info", "debug", "trace"])
+        {
+            assert_eq!(event.body["level"], expected);
+        }
+        assert_eq!(events[5].body["level"], 42);
     }
 }

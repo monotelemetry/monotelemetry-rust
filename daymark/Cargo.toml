@@ -2,7 +2,7 @@
 name = "daymark"
 version = "0.1.0"
 
-description = "Structured events, diagnostics, and scoped context for Rust."
+description = "Structured events with scoped context for Rust."
 keywords = ["observability", "logging", "telemetry", "events"]
 
 categories.workspace = true

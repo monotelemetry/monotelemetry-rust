@@ -11,26 +11,6 @@ use serde::ser::SerializeMap as _;
 use crate::Timestamp;
 use crate::Value;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Level {
-    Error,
-    Warn,
-    Info,
-    Debug,
-}
-
-impl fmt::Display for Level {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Error => "error",
-            Self::Warn => "warn",
-            Self::Info => "info",
-            Self::Debug => "debug",
-        })
-    }
-}
-
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Attributes(Arc<BTreeMap<Arc<str>, Arc<str>>>);
@@ -58,13 +38,13 @@ impl Attributes {
 
     pub(crate) fn child(&mut self, id: impl fmt::Display) {
         let fields = Arc::make_mut(&mut self.0);
-        match fields.insert("op_id".into(), id.to_string().into()) {
-            Some(parent) => {
-                fields.insert("parent_id".into(), parent);
-            }
-            None => {
-                fields.remove("parent_id");
-            }
+        let id = id.to_string().into();
+        if let Some(current) = fields.get_mut("op_id") {
+            let parent = std::mem::replace(current, id);
+            fields.insert("parent_id".into(), parent);
+        } else {
+            fields.insert("op_id".into(), id);
+            fields.remove("parent_id");
         }
     }
 }
@@ -136,7 +116,6 @@ impl Serialize for Fields<'_> {
 pub struct Event<'a> {
     pub ts: Timestamp,
     pub name: &'a str,
-    pub level: Option<Level>,
     pub resource: &'a Attributes,
     pub context: &'a Attributes,
     pub body: Fields<'a>,
@@ -151,7 +130,6 @@ impl Event<'_> {
         OwnedEvent {
             ts: self.ts,
             name: self.name.to_owned(),
-            level: self.level,
             resource: self.resource.clone(),
             context: self.context.clone(),
             body,
@@ -163,7 +141,6 @@ impl Event<'_> {
 pub struct OwnedEvent {
     pub ts: Timestamp,
     pub name: String,
-    pub level: Option<Level>,
     pub resource: Attributes,
     pub context: Attributes,
     pub body: serde_json::Map<String, serde_json::Value>,

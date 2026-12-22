@@ -374,7 +374,7 @@ mod tests {
         let emitter = Emitter::builder()
             .resource("service", "cache")
             .resource("instance_id", "api-0")
-            .events(mem.clone())
+            .sink(mem.clone())
             .build();
 
         let hits = Arc::new(Counter::new());
@@ -410,7 +410,7 @@ mod tests {
             assert_eq!(ev.resource.get("service"), Some("cache"));
             assert_eq!(ev.resource.get("instance_id"), Some("api-0"));
             assert!(ev.context.is_empty());
-            assert_eq!(ev.level, None);
+            assert!(ev.body.get("level").is_none());
             assert_eq!(ev.body["seq"], (idx + 1) as u64);
             assert!(ev.body["elapsed_s"].as_f64().unwrap() > 0.0);
         }
@@ -429,7 +429,7 @@ mod tests {
         let mem = MemorySink::new();
         let emitter = Emitter::builder()
             .resource("service", "storage")
-            .events(mem.clone())
+            .sink(mem.clone())
             .build();
         let scheduler =
             SnapshotScheduler::spawn(emitter.clone(), Duration::from_millis(15)).unwrap();

@@ -3,7 +3,6 @@ use std::time::Instant;
 use daymark::Context;
 use daymark::Emitter;
 use daymark::JsonSink;
-use daymark::Level;
 use daymark::MemorySink;
 use daymark_w3c::Propagator;
 
@@ -12,12 +11,11 @@ async fn main() {
     let output = MemorySink::new();
     let gateway = Emitter::builder()
         .resource("service", "gateway")
-        .events((JsonSink::stdout(), output.clone()))
-        .logs(Level::Warn, JsonSink::stderr())
+        .sink((JsonSink::stdout(), output.clone()))
         .build();
     let worker = Emitter::builder()
         .resource("service", "worker")
-        .events((JsonSink::stdout(), output.clone()))
+        .sink((JsonSink::stdout(), output.clone()))
         .build();
 
     let request = gateway

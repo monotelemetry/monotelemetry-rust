@@ -11,6 +11,7 @@ use serde::ser;
 use crate::encode;
 use crate::encode::CODE_FILE_KEY;
 use crate::encode::CODE_LINE_KEY;
+use crate::encode::Severity;
 use crate::proto;
 
 const POOL_MAX_BUFFERS: usize = 64;
@@ -90,7 +91,7 @@ pub(crate) fn capture_event_frame(
     res_len: usize,
     max_single_event_bytes: usize,
     max_batch_bytes: usize,
-) -> Result<usize, CaptureError> {
+) -> Result<(usize, Option<Severity>), CaptureError> {
     buf.clear();
     let check = |len| {
         if len > max_single_event_bytes
@@ -106,10 +107,6 @@ pub(crate) fn capture_event_frame(
     } else {
         0
     };
-    if event.level.is_some() {
-        let (_, severity) = encode::otlp_severity(event.level);
-        size += 2 + proto::ld_field_len(3, severity.len());
-    }
     if !event.name.is_empty() {
         size += proto::ld_field_len(12, event.name.len());
     }
@@ -136,7 +133,9 @@ pub(crate) fn capture_event_frame(
     };
     writer.text(event.name)?;
     let mut promoted_callsite = false;
+    let mut severity = None;
     for (key, value) in event.body.unique() {
+        let field_start = writer.buf.len();
         writer.text(key)?;
         let start = writer.buf.len();
         match value.visit(&mut writer) {
@@ -150,7 +149,16 @@ pub(crate) fn capture_event_frame(
         }
         let len = writer.size.bytes;
         let tag = writer.buf[start];
-        let field_len = if key == "message" && tag == TAG_STR {
+        let field_len = if key == "level"
+            && tag == TAG_STR
+            && let Some(parsed) = FrameReader::new(&writer.buf[start + 1..])
+                .text()
+                .and_then(Severity::parse)
+        {
+            severity = Some(parsed);
+            writer.buf.truncate(field_start);
+            2 + proto::ld_field_len(3, parsed.text().len())
+        } else if key == "message" && tag == TAG_STR {
             proto::ld_field_len(5, len)
         } else if key == "callsite"
             && tag == TAG_MAP_START
@@ -184,7 +192,7 @@ pub(crate) fn capture_event_frame(
             check(size)?;
         }
     }
-    Ok(size)
+    Ok((size, severity))
 }
 
 #[inline]

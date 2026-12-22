@@ -8,12 +8,13 @@ pub use self::context::Context;
 mod emitter;
 pub use self::emitter::Emitter;
 pub use self::emitter::EmitterBuilder;
+pub use self::emitter::PendingEvent;
+pub use self::emitter::SetGlobalEmitterError;
 
 mod event;
 pub use self::event::Attributes;
 pub use self::event::Event;
 pub use self::event::Fields;
-pub use self::event::Level;
 pub use self::event::OwnedEvent;
 
 mod json;

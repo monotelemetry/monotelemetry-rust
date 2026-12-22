@@ -9,11 +9,29 @@ use std::task::Poll;
 use crate::Attributes;
 use crate::Emitter;
 use crate::Fields;
-use crate::Level;
+use crate::PendingEvent;
+use crate::emitter::GLOBAL;
 
 thread_local! {
     static CURRENT: RefCell<Option<Context>> = const { RefCell::new(None) };
     static EMITTING: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(crate) struct Emitting;
+
+impl Emitting {
+    pub fn enter() -> Option<Self> {
+        if EMITTING.replace(true) {
+            return None;
+        }
+        Some(Self)
+    }
+}
+
+impl Drop for Emitting {
+    fn drop(&mut self) {
+        EMITTING.set(false);
+    }
 }
 
 #[derive(Clone, Default)]
@@ -31,22 +49,22 @@ impl Context {
     }
 
     pub fn current() -> Self {
-        CURRENT
-            .try_with(|slot| slot.borrow().clone())
-            .ok()
-            .flatten()
-            .unwrap_or_default()
+        Self::current_if(|_| true).unwrap_or_default()
     }
 
-    pub fn current_if_enabled(level: Option<Level>) -> Option<Self> {
+    pub fn current_if_enabled() -> Option<Self> {
         if EMITTING.get() {
             return None;
         }
+        Self::current_if(Emitter::enabled)
+    }
+
+    fn current_if(enabled: impl FnOnce(&Emitter) -> bool) -> Option<Self> {
         CURRENT
             .try_with(|slot| {
                 let active = slot.borrow();
-                let ctx = active.as_ref()?;
-                ctx.emitter.enabled(level).then(|| ctx.clone())
+                let ctx = active.as_ref().or_else(|| GLOBAL.get())?;
+                enabled(&ctx.emitter).then(|| ctx.clone())
             })
             .ok()
             .flatten()
@@ -88,20 +106,14 @@ impl Context {
         }
     }
 
-    pub fn emit(&self, name: &str, level: Option<Level>, body: Fields<'_>) {
-        struct Reset;
+    pub fn prepare<'a>(&'a self, name: &'a str) -> Option<PendingEvent<'a>> {
+        self.emitter.prepare(&self.attributes, name)
+    }
 
-        impl Drop for Reset {
-            fn drop(&mut self) {
-                EMITTING.set(false);
-            }
+    pub fn emit(&self, name: &str, body: Fields<'_>) {
+        if let Some(pending) = self.prepare(name) {
+            pending.emit(body);
         }
-
-        if EMITTING.replace(true) {
-            return;
-        }
-        let _reset = Reset;
-        self.emitter.emit(&self.attributes, name, level, body);
     }
 }
 

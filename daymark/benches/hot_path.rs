@@ -8,7 +8,6 @@ use daymark::Context;
 use daymark::Emitter;
 use daymark::Event;
 use daymark::JsonSink;
-use daymark::Level;
 use daymark::Sink;
 
 struct CountingSink(AtomicU64);
@@ -60,24 +59,28 @@ fn bench(name: &str, iters: u64, mut f: impl FnMut()) {
 }
 
 fn main() {
-    bench("unbound_debug", 2_000_000, || {
-        daymark::debug!("query.plan", plan = black_box(42));
+    bench("unbound_event", 2_000_000, || {
+        daymark::event!("query.plan", level = "debug", plan = black_box(42));
     });
 
     let emitter = Emitter::builder()
         .resource("service", "query")
-        .events(CountingSink(AtomicU64::new(0)))
-        .logs(Level::Info, CountingSink(AtomicU64::new(0)))
+        .sink_if(|name| name != "query.plan", CountingSink(AtomicU64::new(0)))
         .build();
     let query = emitter.context().with("query_id", "q42").child("root");
     query.run(|| {
-        bench("filtered_debug", 1_000_000, || {
-            daymark::debug!("query.plan", plan = format!("plan={}", black_box(42)));
+        bench("filtered_name", 1_000_000, || {
+            daymark::event!(
+                "query.plan",
+                level = "debug",
+                plan = format!("plan={}", black_box(42)),
+            );
         });
 
-        bench("enabled_info_4_scalars", 1_000_000, || {
-            daymark::info!(
+        bench("enabled_5_scalars", 1_000_000, || {
+            daymark::event!(
                 "query.detail",
+                level = "info",
                 status = black_box(200u64),
                 duration_s = black_box(0.018f64),
                 retries = black_box(0u64),
@@ -99,9 +102,21 @@ fn main() {
         });
     });
 
+    emitter.install().unwrap();
+    bench("global_filtered_name", 1_000_000, || {
+        daymark::event!("query.plan", level = "debug", plan = black_box(42));
+    });
+    bench("global_event", 1_000_000, || {
+        daymark::event!(
+            "partition.read",
+            rows = black_box(42u64),
+            read_bytes = black_box(4096)
+        );
+    });
+
     let json = Emitter::builder()
         .resource("service", "query")
-        .events(JsonSink::new(DiscardWriter))
+        .sink(JsonSink::new(DiscardWriter))
         .build();
     json.context().with("query_id", "q42").run(|| {
         bench("json_sink_ndjson", 200_000, || {

@@ -1,5 +1,4 @@
 use daymark::Attributes;
-use daymark::Level;
 use daymark::Timestamp;
 use prost::encoding::encode_varint;
 use prost::encoding::encoded_len_varint;
@@ -157,7 +156,7 @@ impl WireWriter<'_> {
 pub fn encode_captured(
     out: &mut Vec<u8>,
     ts: Timestamp,
-    level: Option<Level>,
+    severity: Option<Severity>,
     context: &Attributes,
     frame: &[u8],
     record_len: usize,
@@ -172,10 +171,9 @@ pub fn encode_captured(
         w.bytes(&[(1 << 3) | 1])?;
         w.bytes(&nanos.to_le_bytes())?;
     }
-    if level.is_some() {
-        let (number, text) = otlp_severity(level);
-        w.bytes(&[2 << 3, number])?;
-        w.bytes_field(3, text.as_bytes())?;
+    if let Some(severity) = severity {
+        w.bytes(&[2 << 3, severity as u8])?;
+        w.bytes_field(3, severity.text().as_bytes())?;
     }
     let (trace_id, span_id, flags) = promoted_trace_context(context);
     if let Some(flags) = flags
@@ -231,7 +229,7 @@ pub(crate) fn encode_event(
 ) -> Result<EncodedRecord, String> {
     let mut buf = Vec::new();
     let res_len = resource_len(event.resource, default_resource_attrs);
-    let predicted = crate::frame::capture_event_frame(
+    let (predicted, severity) = crate::frame::capture_event_frame(
         event,
         &mut buf,
         res_len,
@@ -248,7 +246,7 @@ pub(crate) fn encode_event(
     encode_captured(
         &mut record,
         event.ts,
-        event.level,
+        severity,
         event.context,
         &buf,
         predicted,
@@ -408,13 +406,35 @@ pub(crate) fn clamp_timestamp_nanos(ts: Timestamp) -> u64 {
     u64::try_from(raw_nanos).unwrap_or(if raw_nanos < 0 { 0 } else { u64::MAX })
 }
 
-pub(crate) const fn otlp_severity(level: Option<Level>) -> (u8, &'static str) {
-    match level {
-        None => (0, ""),
-        Some(Level::Error) => (17, "ERROR"),
-        Some(Level::Warn) => (13, "WARN"),
-        Some(Level::Info) => (9, "INFO"),
-        Some(Level::Debug) => (5, "DEBUG"),
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Severity {
+    Trace = 1,
+    Debug = 5,
+    Info = 9,
+    Warn = 13,
+    Error = 17,
+}
+
+impl Severity {
+    pub fn parse(level: &str) -> Option<Self> {
+        match level {
+            "trace" => Some(Self::Trace),
+            "debug" => Some(Self::Debug),
+            "info" => Some(Self::Info),
+            "warn" => Some(Self::Warn),
+            "error" => Some(Self::Error),
+            _ => None,
+        }
+    }
+
+    pub const fn text(self) -> &'static str {
+        match self {
+            Self::Trace => "TRACE",
+            Self::Debug => "DEBUG",
+            Self::Info => "INFO",
+            Self::Warn => "WARN",
+            Self::Error => "ERROR",
+        }
     }
 }
 
@@ -554,7 +574,6 @@ mod tests {
         let location = json!({"file":"a.rs", "line":123});
         let event = Event {
             ts: Timestamp::new(-1, 0).unwrap(),
-            level: None,
             name: "rpc.retry",
             resource: &alias,
             context: &context,
@@ -588,6 +607,76 @@ mod tests {
     }
 
     #[test]
+    fn only_conventional_body_levels_become_severity() {
+        let empty = Attributes::default();
+        let context: Attributes = serde_json::from_value(json!({"level": "tenant"})).unwrap();
+        let encode = |body: Fields<'_>| {
+            let event = Event {
+                ts: Timestamp::UNIX_EPOCH,
+                name: "query.finished",
+                resource: &empty,
+                context: &context,
+                body,
+            };
+            let encoded = encode_event(&event, &[], 256, 1024).unwrap();
+            LogRecord::decode(encoded.record.as_slice()).unwrap()
+        };
+
+        for (level, number, text) in [
+            ("trace", 1, "TRACE"),
+            ("debug", 5, "DEBUG"),
+            ("info", 9, "INFO"),
+            ("warn", 13, "WARN"),
+            ("error", 17, "ERROR"),
+        ] {
+            let record = encode(Fields(&[("level", level.into())]));
+            assert_eq!(record.severity_number, number);
+            assert_eq!(record.severity_text, text);
+            assert!(record.attributes.is_empty());
+        }
+        let record = encode(Fields(&[("level", Value::serde(&"warn"))]));
+        assert_eq!(record.severity_number, 13);
+        assert!(record.attributes.is_empty());
+        for (body, expected) in [
+            (Fields(&[]), any_value::Value::String("tenant".into())),
+            (
+                Fields(&[("level", "WARN".into())]),
+                any_value::Value::String("WARN".into()),
+            ),
+            (
+                Fields(&[("level", "audit".into())]),
+                any_value::Value::String("audit".into()),
+            ),
+            (
+                Fields(&[("level", "error".into()), ("level", 42.into())]),
+                any_value::Value::Int(42),
+            ),
+        ] {
+            let record = encode(body);
+            assert_eq!(record.severity_number, 0);
+            assert!(record.severity_text.is_empty());
+            assert_eq!(record.attributes.len(), 1);
+            assert_eq!(record.attributes[0].key, "level");
+            assert_eq!(
+                record.attributes[0].value.as_ref().unwrap().value,
+                Some(expected)
+            );
+        }
+        let record = encode(Fields(&[(
+            "level",
+            Value::Object(&[("name", "warn".into())]),
+        )]));
+        assert_eq!(record.severity_number, 0);
+        assert_eq!(record.attributes[0].key, "level");
+        let Some(any_value::Value::Kvlist(object)) =
+            &record.attributes[0].value.as_ref().unwrap().value
+        else {
+            panic!()
+        };
+        assert_eq!(object.values[0].value, Some(AnyValue::string("warn")));
+    }
+
+    #[test]
     fn oversized_display_stops_on_the_first_chunk() {
         struct Huge(Cell<u32>);
 
@@ -606,7 +695,6 @@ mod tests {
         let empty = Attributes::default();
         let event = Event {
             ts: Timestamp::now(),
-            level: None,
             name: "oversize",
             resource: &empty,
             context: &empty,
@@ -634,7 +722,6 @@ mod tests {
         let empty = Attributes::default();
         let event = Event {
             ts: Timestamp::now(),
-            level: None,
             name: "query.finished",
             resource: &empty,
             context: &empty,
@@ -681,11 +768,11 @@ mod tests {
         let callsite = json!({"file":"src/main.rs","line":126});
         let event = Event {
             ts: Timestamp::now(),
-            level: Some(Level::Error),
             name: "rpc.failed",
             resource: &empty,
             context: &empty,
             body: Fields(&[
+                ("level", "error".into()),
                 ("error", Value::serde(&error)),
                 ("callsite", Value::serde(&callsite)),
             ]),
@@ -698,6 +785,7 @@ mod tests {
             let stats = json!({"abcdefghij": [null, true, {}, -3, 128], "": 0});
             let event = Event {
                 body: Fields(&[
+                    ("level", "error".into()),
                     ("message", Value::Fmt(format_args!("{text}"))),
                     ("stats", Value::serde(&stats)),
                     ("variants", Value::serde(&variants)),
@@ -710,7 +798,7 @@ mod tests {
             let mut buf = Vec::new();
             assert_eq!(
                 capture_event_frame(&event, &mut buf, 0, limit, batch),
-                Ok(limit)
+                Ok((limit, Some(Severity::Error)))
             );
             assert!(capture_event_frame(&event, &mut buf, 0, limit - 1, batch).is_err());
             assert!(capture_event_frame(&event, &mut buf, 0, limit, batch - 1).is_err());

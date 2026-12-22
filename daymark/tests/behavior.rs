@@ -10,7 +10,6 @@ use daymark::Context;
 use daymark::Emitter;
 use daymark::Event;
 use daymark::JsonSink;
-use daymark::Level;
 use daymark::MemorySink;
 use daymark::OwnedEvent;
 use daymark::Sink;
@@ -30,17 +29,64 @@ impl Sink for Capture {
 }
 
 #[test]
+fn level_is_an_ordinary_body_field() {
+    let memory = MemorySink::new();
+    let output = Output::default();
+    let emitter = Emitter::builder()
+        .sink(memory.clone())
+        .sink(JsonSink::new(output.clone()))
+        .build();
+    let level = 42;
+    emitter.context().run(|| {
+        daymark::event!("player.advanced", level);
+        daymark::event!("db.retry", attempt = 2, level = "warn");
+        daymark::event!("account.changed", level = "enterprise");
+        daymark::event!("plan.changed", level = { old: 2, new: 3 });
+        daymark::event!("order.paid");
+    });
+    let events = memory.take();
+    assert_eq!(events.len(), 5);
+    assert_eq!(events[0].body["level"], 42);
+    assert_eq!(events[1].body["level"], "warn");
+    assert_eq!(events[2].body["level"], "enterprise");
+    assert_eq!(
+        events[3].body["level"],
+        serde_json::json!({"old":2, "new":3})
+    );
+    assert!(!events[4].body.contains_key("level"));
+
+    let bytes = output.0.lock().unwrap();
+    let lines: Vec<_> = serde_json::Deserializer::from_slice(&bytes)
+        .into_iter::<Value>()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(lines.len(), events.len());
+    for (event, line) in events.iter().zip(lines) {
+        assert!(line.get("level").is_none());
+        assert_eq!(serde_json::to_value(event).unwrap(), line);
+        assert_eq!(serde_json::from_value::<OwnedEvent>(line).unwrap(), *event);
+    }
+}
+
+#[test]
 fn filtering_and_fanout() {
     const FINISHED: &str = "query.finished";
 
-    let facts = Arc::new(Capture::default());
-    let warnings = Arc::new(Capture::default());
+    let finished = Arc::new(Capture::default());
+    let storage = Arc::new(Capture::default());
     let all = Arc::new(Capture::default());
+    let checks = Arc::new(Mutex::new(Vec::new()));
+    let seen = checks.clone();
     let emitter = Emitter::builder()
-        .events(facts.clone())
-        .events(all.clone())
-        .logs(Level::Warn, warnings.clone())
-        .logs(Level::Info, all.clone())
+        .sink_if(|name| name == FINISHED, finished.clone())
+        .sink_if(
+            move |name| {
+                seen.lock().unwrap().push(name.to_owned());
+                name.starts_with("storage.")
+            },
+            storage.clone(),
+        )
+        .sink_if(|name| name != "query.plan", all.clone())
         .build();
 
     let count = Cell::new(0);
@@ -49,16 +95,8 @@ fn filtering_and_fanout() {
         count.get()
     };
     daymark::event!("no.context", n = evaluate());
-    let log_only = Emitter::builder().logs(Level::Debug, all.clone()).build();
-    log_only
-        .context()
-        .run(|| daymark::event!("disabled", n = evaluate()));
-    let facts_only = Emitter::builder().events(facts.clone()).build();
-    facts_only
-        .context()
-        .run(|| daymark::error!("disabled", n = evaluate()));
     emitter.context().run(|| {
-        daymark::debug!("plan.detail", n = evaluate());
+        daymark::event!("query.plan", level = evaluate(), n = evaluate());
         assert_eq!(count.get(), 0);
         let outcome = String::from("failed");
         let stats = serde_json::json!({"rows": 7, "buckets": [2, 5]});
@@ -70,21 +108,63 @@ fn filtering_and_fanout() {
             route = "/query/{id}"
         );
         assert_eq!(count.get(), 1);
-        daymark::info!("query.explain", message = format!("outcome={outcome}"));
-        daymark::warn!("storage.retry", n = evaluate());
+        daymark::event!("query.explain", message = format!("outcome={outcome}"));
+        daymark::event!("storage.retry", level = "warn", n = evaluate());
         assert_eq!(count.get(), 2);
     });
-    let facts = facts.0.lock().unwrap();
-    let warnings = warnings.0.lock().unwrap();
+    assert_eq!(
+        *checks.lock().unwrap(),
+        ["query.plan", FINISHED, "query.explain", "storage.retry"]
+    );
+    let finished = finished.0.lock().unwrap();
+    let storage = storage.0.lock().unwrap();
     let all = all.0.lock().unwrap();
-    assert_eq!((facts.len(), warnings.len(), all.len()), (1, 1, 3));
-    assert_eq!(facts[0], all[0]);
-    assert_eq!(warnings[0], all[2]);
-    assert!(facts[0]["level"].is_null());
-    assert_eq!(facts[0]["body"]["route"], "/query/{id}");
-    assert_eq!(facts[0]["body"]["stats"]["buckets"][1], 5);
-    assert_eq!(warnings[0]["level"], "warn");
+    assert_eq!((finished.len(), storage.len(), all.len()), (1, 1, 3));
+    assert_eq!(finished[0], all[0]);
+    assert_eq!(storage[0], all[2]);
+    assert!(finished[0].get("level").is_none());
+    assert_eq!(finished[0]["body"]["route"], "/query/{id}");
+    assert_eq!(finished[0]["body"]["stats"]["buckets"][1], 5);
+    assert_eq!(storage[0]["body"]["level"], "warn");
     assert_eq!(all[1]["body"]["message"], "outcome=failed");
+}
+
+#[test]
+fn name_filters_are_reentrant_safe_and_unwind_cleanly() {
+    let memory = MemorySink::new();
+    let emitter = Emitter::builder()
+        .sink_if(
+            |name| {
+                Context::current().run(|| daymark::event!("recursive"));
+                assert_ne!(name, "panic");
+                name.starts_with("db.")
+            },
+            memory.clone(),
+        )
+        .build();
+    emitter.context().run(|| {
+        let result = catch_unwind(AssertUnwindSafe(|| daymark::event!("panic")));
+        assert!(result.is_err());
+        let ctx = Context::current();
+        ctx.emit("ignored", daymark::Fields::default());
+        ctx.emit("db.read", daymark::Fields::default());
+    });
+    let events = memory.take();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].name, "db.read");
+}
+
+#[test]
+fn nested_contexts_keep_only_the_immediate_parent() {
+    let root = Context::default().with("parent_id", "stale").child("query");
+    let scan = root.child("scan");
+    let read = scan.child("read");
+    assert_eq!(root.get("parent_id"), None);
+    assert_eq!(root.get("op_id"), Some("query"));
+    assert_eq!(scan.get("parent_id"), Some("query"));
+    assert_eq!(scan.get("op_id"), Some("scan"));
+    assert_eq!(read.get("parent_id"), Some("scan"));
+    assert_eq!(read.get("op_id"), Some("read"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -92,7 +172,7 @@ async fn children_keep_the_right_parent() {
     let sink = Arc::new(Capture::default());
     let emitter = Emitter::builder()
         .resource("instance_id", "worker-3")
-        .events(sink.clone())
+        .sink(sink.clone())
         .build();
     let query = emitter.context().with("query_id", "q42").child("root");
     query
@@ -149,7 +229,7 @@ async fn cancellation_runs_cleanup_in_the_original_context() {
         }
     }
     let sink = Arc::new(Capture::default());
-    let emitter = Emitter::builder().events(sink.clone()).build();
+    let emitter = Emitter::builder().sink(sink.clone()).build();
     let outer = emitter.context().with("query_id", "outer");
     let inner = emitter.context().with("query_id", "inner");
     outer
@@ -194,7 +274,7 @@ fn nested_scopes_survive_unwinding_and_sink_reentry() {
 
     let memory = MemorySink::new();
     let outer = Emitter::builder()
-        .events((Recursive, memory.clone()))
+        .sink((Recursive, memory.clone()))
         .build()
         .context()
         .with("id", "outer");
@@ -249,8 +329,8 @@ fn json_and_memory_share_one_typed_record() {
     let output = Output::default();
     let emitter = Emitter::builder()
         .resource("service", "local")
-        .events(JsonSink::new(output.clone()))
-        .events(memory.clone())
+        .sink(JsonSink::new(output.clone()))
+        .sink(memory.clone())
         .build();
     emitter.context().with("service", "peer").run(|| {
         let stats = Stats {
@@ -323,13 +403,13 @@ fn borrowed_fields_preserve_types_and_source_order() {
     };
     let mem = MemorySink::new();
     let ctx = Emitter::builder()
-        .events((Inspect, mem.clone()))
+        .sink_if(|name| name != "disabled", (Inspect, mem.clone()))
         .build()
         .context();
     let stats = Stats { rows: 42 };
     let name = String::from("orders");
     ctx.run(|| {
-        daymark::debug!("disabled", detail = { id: step() });
+        daymark::event!("disabled", level = "debug", detail = { id: step() });
         daymark::event!(
             "checkout.finished",
             http.status = 200 + step(),
@@ -361,7 +441,7 @@ fn borrowed_fields_preserve_types_and_source_order() {
 #[tokio::test]
 async fn nested_fields_keep_rust_expressions_and_send_futures() {
     let mem = MemorySink::new();
-    let ctx = Emitter::builder().events(mem.clone()).build().context();
+    let ctx = Emitter::builder().sink(mem.clone()).build().context();
     tokio::spawn(ctx.bind(async {
         let name = String::from("outer");
         let a = 4;
@@ -418,7 +498,7 @@ fn bad_fields_do_not_restart_the_record_or_damage_adjacent_values() {
     let output = Output::default();
     let n = Cell::new(0);
     Emitter::builder()
-        .events(JsonSink::new(output.clone()))
+        .sink(JsonSink::new(output.clone()))
         .build()
         .context()
         .run(|| {
@@ -455,7 +535,6 @@ fn nested_and_duplicate_fields_have_one_json_representation() {
     let event = Event {
         ts: daymark::Timestamp::UNIX_EPOCH,
         name: "test\n\"event",
-        level: None,
         resource: &attrs,
         context: &attrs,
         body: Fields(&fields),
@@ -511,7 +590,7 @@ fn bounded_traversal_preserves_the_rest_of_the_event() {
     let mem = MemorySink::new();
     let out = Output::default();
     let ctx = Emitter::builder()
-        .events((JsonSink::new(out.clone()), mem.clone()))
+        .sink((JsonSink::new(out.clone()), mem.clone()))
         .build()
         .context();
     ctx.run(|| daymark::event!("nested", tree = { items: [Nested(1000)] }, tail = 11));
@@ -538,8 +617,8 @@ fn json_writer_can_reenter_without_relocking_or_mixing_buffers() {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
             let sink = self.nested.upgrade().unwrap();
             let ctx = Emitter::builder()
-                .events(sink)
-                .events(JsonSink::new(self.output.clone()))
+                .sink(sink)
+                .sink(JsonSink::new(self.output.clone()))
                 .build()
                 .context();
             ctx.run(|| daymark::event!("inside", ok = true));
@@ -560,7 +639,6 @@ fn json_writer_can_reenter_without_relocking_or_mixing_buffers() {
     sink.emit(&Event {
         ts: daymark::Timestamp::UNIX_EPOCH,
         name: "outside",
-        level: None,
         resource: &attrs,
         context: &attrs,
         body: Default::default(),
