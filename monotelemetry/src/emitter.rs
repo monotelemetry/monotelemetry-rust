@@ -26,7 +26,7 @@ impl fmt::Display for SetGlobalEmitterError {
 impl std::error::Error for SetGlobalEmitterError {}
 
 struct Inner {
-    resource: StaticFields<2>,
+    source: StaticFields<2>,
     sinks: Vec<Box<dyn Sink>>,
 }
 
@@ -66,7 +66,7 @@ impl Emitter {
         let first = sinks.find(|sink| sink.enabled(name))?;
         Some(PendingEvent {
             name,
-            resource: &self.0.resource,
+            source: &self.0.source,
             context,
             first: first.as_ref(),
             rest: sinks.as_slice(),
@@ -76,7 +76,7 @@ impl Emitter {
 
 pub struct PendingEvent<'a> {
     name: &'static str,
-    resource: &'a StaticFields<2>,
+    source: &'a StaticFields<2>,
     context: &'a Baggage,
     first: &'a dyn Sink,
     rest: &'a [Box<dyn Sink>],
@@ -84,18 +84,18 @@ pub struct PendingEvent<'a> {
 
 impl PendingEvent<'_> {
     pub fn emit(self, body: Fields<'_>) {
-        let resource = self.resource.base();
-        self.dispatch(resource, body);
+        let source = self.source.base();
+        self.dispatch(source, body);
     }
 
-    fn dispatch(self, resource: &Baggage, body: Fields<'_>) {
+    fn dispatch(self, source: &Baggage, body: Fields<'_>) {
         let Some(_guard) = Emitting::enter() else {
             return;
         };
         let event = Event {
             time: Timestamp::now(),
             name: self.name,
-            resource,
+            source,
             context: self.context,
             body,
         };
@@ -114,8 +114,8 @@ pub fn emit_static(
     values: &'static [&'static str; 2],
     body: Fields<'_>,
 ) {
-    let resource = pending.resource.bind(values);
-    pending.dispatch(&resource, body);
+    let source = pending.source.bind(values);
+    pending.dispatch(&source, body);
 }
 
 pub fn emit_record(
@@ -126,44 +126,44 @@ pub fn emit_record(
     line: Option<u32>,
     body: Fields<'_>,
 ) {
-    let source = if target.is_empty() {
+    let component = if target.is_empty() {
         module.unwrap_or_default()
     } else {
         target
     };
     let file = file.unwrap_or_default();
-    let base = pending.resource.base();
-    let resource = match line {
+    let base = pending.source.base();
+    let source = match line {
         Some(line) => base.with_many(
             [
-                (!source.is_empty()).then_some(("source", format_args!("{source}"))),
+                (!component.is_empty()).then_some(("component", format_args!("{component}"))),
                 Some(("location", format_args!("{file}:{line}"))),
             ]
             .into_iter()
             .flatten(),
         ),
         None => base.with_many(
-            [("source", source), ("location", file)]
+            [("component", component), ("location", file)]
                 .into_iter()
                 .filter(|(_, value)| !value.is_empty()),
         ),
     };
-    pending.dispatch(&resource, body);
+    pending.dispatch(&source, body);
 }
 
 #[derive(Default)]
 pub struct EmitterBuilder {
-    resource: Baggage,
+    source: Baggage,
     sinks: Vec<Box<dyn Sink>>,
 }
 
 impl EmitterBuilder {
-    pub fn resources(&self) -> &Baggage {
-        &self.resource
+    pub fn source_fields(&self) -> &Baggage {
+        &self.source
     }
 
-    pub fn resource(mut self, key: impl AsRef<str>, value: impl fmt::Display) -> Self {
-        self.resource = self.resource.with(key, value);
+    pub fn source(mut self, key: impl AsRef<str>, value: impl fmt::Display) -> Self {
+        self.source = self.source.with(key, value);
         self
     }
 
@@ -174,7 +174,7 @@ impl EmitterBuilder {
 
     pub fn build(self) -> Emitter {
         Emitter(Arc::new(Inner {
-            resource: StaticFields::new(self.resource, ["source", "location"]),
+            source: StaticFields::new(self.source, ["component", "location"]),
             sinks: self.sinks,
         }))
     }

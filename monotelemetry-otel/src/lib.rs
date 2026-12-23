@@ -32,24 +32,24 @@ impl OtelSink {
     }
 }
 
-pub fn resource(baggage: &Baggage) -> Resource {
-    let attributes = baggage
+pub fn resource(source: &Baggage) -> Resource {
+    let attributes = source
         .iter()
-        .filter(|(key, _)| !matches!(*key, "source" | "location"))
+        .filter(|(key, _)| !matches!(*key, "component" | "location"))
         .map(|(key, value)| {
             let key = match key {
-                "service" if baggage.get("service.name").is_none() => "service.name",
-                "version" if baggage.get("service.version").is_none() => "service.version",
-                "instance_id" if baggage.get("service.instance.id").is_none() => {
+                "service" if source.get("service.name").is_none() => "service.name",
+                "version" if source.get("service.version").is_none() => "service.version",
+                "instance_id" if source.get("service.instance.id").is_none() => {
                     "service.instance.id"
                 }
                 "env"
-                    if baggage.get("deployment.environment.name").is_none()
-                        && baggage.get("deployment.environment").is_none() =>
+                    if source.get("deployment.environment.name").is_none()
+                        && source.get("deployment.environment").is_none() =>
                 {
                     "deployment.environment.name"
                 }
-                "region" if baggage.get("cloud.region").is_none() => "cloud.region",
+                "region" if source.get("cloud.region").is_none() => "cloud.region",
                 key => key,
             };
             KeyValue::new(key.to_owned(), value.to_owned())
@@ -105,8 +105,8 @@ impl Sink for OtelSink {
             }
             record.add_attribute(key.to_owned(), any_value(value, MAX_DEPTH));
         }
-        let source = event.resource.get("source");
-        let (file, line) = match event.resource.get("location") {
+        let component = event.source.get("component");
+        let (file, line) = match event.source.get("location") {
             Some(location) => {
                 if let Some((file, suffix)) = location.rsplit_once(':')
                     && let Ok(line) = suffix.parse::<u32>()
@@ -118,10 +118,10 @@ impl Sink for OtelSink {
             }
             None => (None, None),
         };
-        if let Some(source) = source
-            && event.body.get("source").is_none()
+        if let Some(component) = component
+            && event.body.get("component").is_none()
         {
-            record.add_attribute("source", source.to_owned());
+            record.add_attribute("component", component.to_owned());
         }
         if let Some(file) = file
             && event.body.get("code.file.path").is_none()
@@ -140,7 +140,7 @@ impl Sink for OtelSink {
             match key {
                 "trace_id" if trace != TraceId::INVALID => {}
                 "trace_flags" if flags.is_some() => {}
-                "source" if source.is_some() => {}
+                "component" if component.is_some() => {}
                 "code.file.path" if file.is_some() => {}
                 "code.line.number" if line.is_some() => {}
                 _ => record.add_attribute(key.to_owned(), value.to_owned()),

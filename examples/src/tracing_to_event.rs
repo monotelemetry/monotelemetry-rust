@@ -13,7 +13,7 @@ fn acquire() {
 fn main() {
     Translator::new().install().unwrap();
     let emitter = Emitter::builder()
-        .resource("service", "gateway")
+        .source("service", "gateway")
         .sink(TerminalSink::new().filter(|event| {
             !matches!(event.body.get("level"), Some(Value::Str("debug" | "trace")))
         }))

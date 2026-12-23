@@ -115,10 +115,10 @@ fn main() {
         .with_batch_config(config)
         .build();
     let emitter = Emitter::builder()
-        .resource("service", "bench")
-        .resource("instance_id", "bench-0");
+        .source("service", "bench")
+        .source("instance_id", "bench-0");
     let provider = SdkLoggerProvider::builder()
-        .with_resource(monotelemetry_otel::resource(emitter.resources()))
+        .with_resource(monotelemetry_otel::resource(emitter.source_fields()))
         .with_log_processor(processor)
         .build();
     let scope = InstrumentationScope::builder("bench").build();

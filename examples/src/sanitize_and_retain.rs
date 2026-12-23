@@ -33,7 +33,7 @@ fn main() {
     let all = MemorySink::new();
     let audit = MemorySink::new();
     let emitter = Emitter::builder()
-        .resource("service", "billing")
+        .source("service", "billing")
         .sink(Redact(all.clone()))
         .sink(Redact(
             audit.clone().filter_name(|name| name == "payment.finished"),

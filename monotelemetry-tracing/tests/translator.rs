@@ -47,7 +47,7 @@ fn sinks_can_exclude_specific_levels_without_losing_unleveled_events() {
         assert_eq!(event.body["level"], level);
     }
     assert_eq!(events[5].name, "failed");
-    assert_eq!(events[5].resource.get("source"), Some("game"));
+    assert_eq!(events[5].source.get("component"), Some("game"));
     assert_eq!(events[5].body["level"], "warn");
     assert_eq!(events[5].body["message"], "no moves");
     assert_eq!(events[6].name, "order.paid");
@@ -95,7 +95,7 @@ fn the_translator_does_not_filter_sibling_layers() {
                 .clone()
                 .filter_name(|name| name == "log.record")
                 .filter(|event| {
-                    event.resource.get("source") == Some("db::pool")
+                    event.source.get("component") == Some("db::pool")
                         && matches!(event.body.get("level"), Some(Value::Str("info")))
                 }),
         )
@@ -123,7 +123,7 @@ fn the_translator_does_not_filter_sibling_layers() {
         let events = memory.take();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].name, "log.record");
-        assert_eq!(events[0].resource.get("source"), Some("db::pool"));
+        assert_eq!(events[0].source.get("component"), Some("db::pool"));
         assert_eq!(events[0].body["user_id"], 42);
         assert!(!events[0].body.contains_key("request_id"));
     };
@@ -165,13 +165,13 @@ fn explicit_names_and_raw_targets_are_independent() {
     assert!(
         events[..4]
             .iter()
-            .all(|e| e.resource.get("source") == Some("sqlx::pool"))
+            .all(|e| e.source.get("component") == Some("sqlx::pool"))
     );
-    assert_eq!(events[4].resource.get("source"), Some("unrelated"));
+    assert_eq!(events[4].source.get("component"), Some("unrelated"));
     assert_eq!(events[1].body["duration_ms"], 12);
     assert!(
         events[0]
-            .resource
+            .source
             .get("location")
             .unwrap()
             .starts_with(concat!(file!(), ":"))
@@ -259,7 +259,7 @@ fn suppressed_span_updates_clear_stale_values_without_formatting() {
     let events = memory.take();
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].name, "log.record");
-    assert_eq!(events[0].resource.get("source"), Some("shop::orders"));
+    assert_eq!(events[0].source.get("component"), Some("shop::orders"));
     assert_eq!(events[0].body["keep"], "yes");
     assert!(!events[0].body.contains_key("order"));
 }

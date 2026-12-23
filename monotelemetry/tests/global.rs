@@ -9,7 +9,7 @@ async fn global_emitter_is_only_used_outside_explicit_scopes() {
     assert!(Scope::current_if_enabled().is_none());
     let global = MemorySink::new();
     let app = Emitter::builder()
-        .resource("service", "api")
+        .source("service", "api")
         .sink(global.clone())
         .build();
     let local = MemorySink::new();
@@ -54,7 +54,7 @@ async fn global_emitter_is_only_used_outside_explicit_scopes() {
             .zip(["startup", "background", "thread", "request", "shutdown"])
     {
         assert_eq!(event.name, name);
-        assert_eq!(event.resource.get("service"), Some("api"));
+        assert_eq!(event.source.get("service"), Some("api"));
         assert_eq!(
             event.context.get("request_id"),
             (name == "request").then_some("q42")

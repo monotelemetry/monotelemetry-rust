@@ -20,8 +20,8 @@ struct Cache {
 async fn main() {
     let output = MemorySink::new();
     let emitter = Emitter::builder()
-        .resource("service", "orders")
-        .resource("instance_id", "api-0")
+        .source("service", "orders")
+        .source("instance_id", "api-0")
         .sink((JsonSink::stdout(), output.clone()))
         .build();
     let cache = Arc::new(Cache::default());

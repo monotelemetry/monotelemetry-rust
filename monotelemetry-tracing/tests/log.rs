@@ -39,20 +39,20 @@ fn log_records_have_the_same_name_and_fields_through_either_route() {
     });
     let events = memory.take();
     assert_eq!(events.len(), 3);
-    assert_eq!(events[2].resource.get("source"), Some("http"));
+    assert_eq!(events[2].source.get("component"), Some("http"));
     assert_eq!(events[2].body["level"], "trace");
     assert_eq!(events[0].name, "log.record");
-    assert_eq!(events[0].resource.get("source"), Some("sqlx::pool"));
+    assert_eq!(events[0].source.get("component"), Some("sqlx::pool"));
     assert_eq!(events[1].name, events[0].name);
     assert_eq!(events[1].context.get("request"), Some("req-1"));
     assert_eq!(events[1].body, events[0].body);
     assert_eq!(events[1].body["message"], "connection lost");
-    assert_eq!(events[1].resource, events[0].resource);
-    assert_eq!(events[1].resource.get("location"), Some("pool.rs:27"));
+    assert_eq!(events[1].source, events[0].source);
+    assert_eq!(events[1].source.get("location"), Some("pool.rs:27"));
 }
 
 #[test]
-fn resource_and_body_fields_are_independent_across_translators() {
+fn source_and_body_fields_are_independent_across_translators() {
     let memory = MemorySink::new();
     let ctx = Emitter::builder().sink(memory.clone()).build().scope();
     let subscriber = tracing_subscriber::registry().with(Translator::new().layer());
@@ -62,6 +62,7 @@ fn resource_and_body_fields_are_independent_across_translators() {
                 target: "db::pool",
                 target = "orders",
                 source = "customer",
+                component = "cart",
                 location = "east",
                 level = 42,
                 message = "shadowed",
@@ -75,6 +76,7 @@ fn resource_and_body_fields_are_independent_across_translators() {
             let fields = [
                 ("target", log::kv::Value::from("orders")),
                 ("source", log::kv::Value::from("customer")),
+                ("component", log::kv::Value::from("cart")),
                 ("location", log::kv::Value::from("east")),
                 ("level", log::kv::Value::from(42)),
                 ("message", log::kv::Value::from("shadowed")),
@@ -98,16 +100,17 @@ fn resource_and_body_fields_are_independent_across_translators() {
     assert_eq!(events[0].body["code.line.number"], 0);
     assert!(
         events[0]
-            .resource
+            .source
             .get("location")
             .unwrap()
             .starts_with(concat!(file!(), ":"))
     );
     for event in events {
         assert_eq!(event.name, "log.record");
-        assert_eq!(event.resource.get("source"), Some("db::pool"));
+        assert_eq!(event.source.get("component"), Some("db::pool"));
         assert_eq!(event.body["target"], "orders");
         assert_eq!(event.body["source"], "customer");
+        assert_eq!(event.body["component"], "cart");
         assert_eq!(event.body["location"], "east");
         assert_eq!(event.body["level"], "info");
         assert_eq!(event.body["message"], "read 12");
@@ -175,12 +178,12 @@ fn a_custom_sink_reads_the_same_scalar_types_from_all_three_sources() {
     impl monotelemetry::Sink for Check {
         fn emit(&self, event: &monotelemetry::Event<'_>) {
             assert_eq!(event.name, "log.record");
-            let source = if self.0.load(Ordering::Relaxed) == 0 {
+            let component = if self.0.load(Ordering::Relaxed) == 0 {
                 module_path!()
             } else {
                 "db::query"
             };
-            assert_eq!(event.resource.get("source"), Some(source));
+            assert_eq!(event.source.get("component"), Some(component));
             assert!(event.body.get("target").is_none());
             assert_eq!(event.body.get("rows").unwrap().as_u64(), Some(7));
             assert_eq!(event.body.get("cached").unwrap().as_bool(), Some(true));

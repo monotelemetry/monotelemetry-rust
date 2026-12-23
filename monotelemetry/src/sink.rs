@@ -246,7 +246,7 @@ impl Sink for MemorySink {
 #[derive(Debug, Clone)]
 pub struct TerminalSink {
     color: bool,
-    show_resource: bool,
+    show_source: bool,
 }
 
 impl Default for TerminalSink {
@@ -259,7 +259,7 @@ impl TerminalSink {
     pub fn new() -> Self {
         Self {
             color: io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none(),
-            show_resource: false,
+            show_source: false,
         }
     }
 
@@ -268,8 +268,8 @@ impl TerminalSink {
         self
     }
 
-    pub const fn show_resource(mut self, show: bool) -> Self {
-        self.show_resource = show;
+    pub const fn show_source(mut self, show: bool) -> Self {
+        self.show_source = show;
         self
     }
 
@@ -298,8 +298,8 @@ impl TerminalSink {
             let _ = write!(line, "{label:5}");
         }
         write_label(line, event.name);
-        for (key, value) in event.resource.iter() {
-            if self.show_resource || matches!(key, "source" | "location") {
+        for (key, value) in event.source.iter() {
+            if self.show_source || matches!(key, "component" | "location") {
                 write_label(line, key);
                 let _ = write!(line, "={value:?}");
             }

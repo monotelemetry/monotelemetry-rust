@@ -71,12 +71,12 @@ async fn collect(listener: TcpListener) -> Vec<LogRecord> {
 }
 
 fn exportable(event: &Event<'_>) -> bool {
-    let source = event
-        .resource
-        .get("source")
+    let component = event
+        .source
+        .get("component")
         .and_then(|s| s.split("::").next());
     !matches!(
-        source,
+        component,
         Some("reqwest" | "hyper" | "hyper_util" | "tonic" | "h2" | "tower" | "rustls")
     )
 }
@@ -96,10 +96,10 @@ async fn main() {
         .build()
         .unwrap();
     let emitter = Emitter::builder()
-        .resource("source", module_path!())
-        .resource("service", "ingest");
+        .source("component", module_path!())
+        .source("service", "ingest");
     let provider = SdkLoggerProvider::builder()
-        .with_resource(monotelemetry_otel::resource(emitter.resources()))
+        .with_resource(monotelemetry_otel::resource(emitter.source_fields()))
         .with_batch_exporter(exporter)
         .build();
     let scope = InstrumentationScope::builder("monotelemetry").build();
@@ -146,7 +146,7 @@ async fn main() {
         .unwrap();
     let events = memory.take();
     let (connection, events) = events.split_first().unwrap();
-    assert_eq!(connection.resource.get("source"), Some("reqwest::connect"));
+    assert_eq!(connection.source.get("component"), Some("reqwest::connect"));
     assert_eq!(connection.body["level"], "debug");
     let expected = [
         ("ingest.started", "INFO"),
@@ -190,18 +190,18 @@ async fn main() {
                 .iter()
                 .all(|attr| attr.key != "event.name")
         );
-        let source = if matches!(name, "log.record" | "retry") {
+        let component = if matches!(name, "log.record" | "retry") {
             "db::pool"
         } else {
             module_path!()
         };
-        assert_eq!(events[i].resource.get("source"), Some(source));
+        assert_eq!(events[i].source.get("component"), Some(component));
         assert_eq!(
-            attribute(&record.attributes, "source"),
-            &Value::StringValue(source.into())
+            attribute(&record.attributes, "component"),
+            &Value::StringValue(component.into())
         );
         let line = events[i]
-            .resource
+            .source
             .get("location")
             .unwrap()
             .strip_prefix(concat!(file!(), ":"))
@@ -221,7 +221,7 @@ async fn main() {
         assert_eq!(events[i].context, events[0].context);
         assert!(record.span_id.iter().all(|byte| *byte == 0));
         assert_eq!(events[i].name, name);
-        assert_eq!(events[i].resource.get("service"), Some("ingest"));
+        assert_eq!(events[i].source.get("service"), Some("ingest"));
         println!("{record:?}");
     }
 }

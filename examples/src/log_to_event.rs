@@ -12,8 +12,8 @@ fn query() {
 fn main() {
     Translator::new().install().unwrap();
     let emitter = Emitter::builder()
-        .resource("service", "api")
-        .sink(TerminalSink::new().filter(|event| event.resource.get("source") != Some("db::wire")))
+        .source("service", "api")
+        .sink(TerminalSink::new().filter(|event| event.source.get("component") != Some("db::wire")))
         .build();
     emitter.scope().with("request_id", "req-1").run(|| {
         query();
