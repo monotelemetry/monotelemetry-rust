@@ -14,7 +14,7 @@ async fn global_emitter_is_only_used_outside_explicit_scopes() {
         .build();
     let local = MemorySink::new();
     let scoped = Emitter::builder()
-        .sink(local.clone().filter(|name| name == "setup"))
+        .sink(local.clone().filter_name(|name| name == "setup"))
         .build();
     scoped.scope().with("request_id", "setup").run(|| {
         app.install().unwrap();

@@ -1,28 +1,29 @@
 use monotelemetry::Emitter;
 use monotelemetry::MemorySink;
 use monotelemetry::Sink;
-use monotelemetry_tracing::Level;
+use monotelemetry::Value;
 use monotelemetry_tracing::Translator;
 use tracing_log::LogTracer;
 
 #[test]
-fn standalone_translation_filters_before_evaluation_and_accepts_forwarded_logs_once() {
+fn only_name_filters_skip_evaluation_and_forwarded_logs_arrive_once() {
     LogTracer::init().unwrap();
-    Translator::new()
-        .filter(|target, level| {
-            matches!(target, "storage" | "storage::retry")
-                && matches!(level, Level::INFO | Level::WARN)
-        })
-        .with_span_fields()
-        .install()
-        .unwrap();
+    Translator::new().install().unwrap();
     let memory = MemorySink::new();
     let emitter = Emitter::builder()
         .resource("service", "api")
         .sink(
             memory
                 .clone()
-                .filter(|name| matches!(name, "retry" | "log.record")),
+                .filter_name(|name| matches!(name, "retry" | "log.record"))
+                .filter(|event| {
+                    let _span = tracing::info_span!("filter").entered();
+                    tracing::warn!(target: "storage", "filtering");
+                    matches!(
+                        event.resource.get("source"),
+                        Some("storage" | "storage::retry")
+                    ) && matches!(event.body.get("level"), Some(Value::Str("warn")))
+                }),
         )
         .build();
     emitter.scope().with("request_id", "req-42").run(|| {
@@ -31,11 +32,12 @@ fn standalone_translation_filters_before_evaluation_and_accepts_forwarded_logs_o
         span.record("phase", "commit");
         let mut evaluations = 0;
         tracing::info!(name: "read", target: "storage", n = { evaluations += 1; evaluations });
+        assert_eq!(evaluations, 0);
         tracing::debug!(name: "retry", target: "storage", n = { evaluations += 1; evaluations });
         tracing::warn!(name: "retry", target: "other", n = { evaluations += 1; evaluations });
         tracing::warn!(name: "retry", target: "storage", attempt = 2, "retry");
-        assert_eq!(evaluations, 0);
-        assert!(!log::log_enabled!(target: "other", log::Level::Warn));
+        assert_eq!(evaluations, 2);
+        assert!(log::log_enabled!(target: "other", log::Level::Trace));
         assert!(log::log_enabled!(target: "storage", log::Level::Warn));
         assert!(log::log_enabled!(target: "storage::retry", log::Level::Warn));
         log::warn!(target: "storage::retry", "reconnect");

@@ -40,10 +40,21 @@ pub trait Sink: Send + Sync + 'static {
 
     fn emit(&self, event: &Event<'_>);
 
-    fn filter<F>(self, accepts: F) -> Filtered<Self, F>
+    fn filter_name<F>(self, accepts: F) -> NameFiltered<Self, F>
     where
         Self: Sized,
         F: Fn(&str) -> bool + Send + Sync + 'static,
+    {
+        NameFiltered {
+            sink: self,
+            accepts,
+        }
+    }
+
+    fn filter<F>(self, accepts: F) -> Filtered<Self, F>
+    where
+        Self: Sized,
+        F: Fn(&Event<'_>) -> bool + Send + Sync + 'static,
     {
         Filtered {
             sink: self,
@@ -102,18 +113,36 @@ impl<A: Sink, B: Sink> Sink for (A, B) {
 }
 
 #[derive(Clone)]
-pub struct Filtered<S, F> {
+pub struct NameFiltered<S, F> {
     sink: S,
     accepts: F,
 }
 
-impl<S: Sink, F: Fn(&str) -> bool + Send + Sync + 'static> Sink for Filtered<S, F> {
+impl<S: Sink, F: Fn(&str) -> bool + Send + Sync + 'static> Sink for NameFiltered<S, F> {
     fn enabled(&self, name: &str) -> bool {
         (self.accepts)(name) && self.sink.enabled(name)
     }
 
     fn emit(&self, event: &Event<'_>) {
         if (self.accepts)(event.name) {
+            self.sink.emit(event);
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Filtered<S, F> {
+    sink: S,
+    accepts: F,
+}
+
+impl<S: Sink, F: Fn(&Event<'_>) -> bool + Send + Sync + 'static> Sink for Filtered<S, F> {
+    fn enabled(&self, name: &str) -> bool {
+        self.sink.enabled(name)
+    }
+
+    fn emit(&self, event: &Event<'_>) {
+        if (self.accepts)(event) {
             self.sink.emit(event);
         }
     }

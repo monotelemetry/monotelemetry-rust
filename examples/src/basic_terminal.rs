@@ -19,7 +19,7 @@ fn main() {
         .sink(
             TerminalSink::new()
                 .show_resource(true)
-                .filter(|name| name != "query.plan"),
+                .filter_name(|name| name != "query.plan"),
         )
         .build()
         .install()

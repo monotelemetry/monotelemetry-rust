@@ -2,8 +2,8 @@ use log::Log as _;
 use monotelemetry::Emitter;
 use monotelemetry::MemorySink;
 use monotelemetry::Sink;
-use monotelemetry_tracing::Level;
 use monotelemetry_tracing::Translator;
+use tracing::Level;
 use tracing_log::LogTracer;
 use tracing_subscriber::layer::SubscriberExt as _;
 
@@ -11,11 +11,9 @@ use tracing_subscriber::layer::SubscriberExt as _;
 fn log_records_have_the_same_name_and_fields_through_either_route() {
     let memory = MemorySink::new();
     let emitter = Emitter::builder()
-        .sink(memory.clone().filter(|name| name == "log.record"))
+        .sink(memory.clone().filter_name(|name| name == "log.record"))
         .build();
-    let translator =
-        Translator::new().filter(|target, level| target == "sqlx::pool" && level == Level::WARN);
-    let subscriber = tracing_subscriber::registry().with(translator.layer());
+    let subscriber = tracing_subscriber::registry().with(Translator::new().layer());
     let direct = monotelemetry_log::Translator::new();
     let forwarded = LogTracer::new();
     let record = log::Record::builder()
@@ -32,14 +30,17 @@ fn log_records_have_the_same_name_and_fields_through_either_route() {
             assert!(forwarded.enabled(record.metadata()));
             forwarded.log(&record);
             let other = log::Record::builder()
-                .level(log::Level::Warn)
+                .level(log::Level::Trace)
                 .target("http")
                 .build();
+            assert!(forwarded.enabled(other.metadata()));
             forwarded.log(&other);
         });
     });
     let events = memory.take();
-    assert_eq!(events.len(), 2);
+    assert_eq!(events.len(), 3);
+    assert_eq!(events[2].resource.get("source"), Some("http"));
+    assert_eq!(events[2].body["level"], "trace");
     assert_eq!(events[0].name, "log.record");
     assert_eq!(events[0].resource.get("source"), Some("sqlx::pool"));
     assert_eq!(events[1].name, events[0].name);
@@ -117,22 +118,9 @@ fn resource_and_body_fields_are_independent_across_translators() {
 }
 
 #[test]
-fn probes_and_sink_order_do_not_change_stateful_sampling() {
+fn probes_and_sink_order_do_not_change_event_filtering() {
     use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering;
-
-    struct EveryOther {
-        index: AtomicUsize,
-        kept: MemorySink,
-    }
-
-    impl Sink for EveryOther {
-        fn emit(&self, event: &monotelemetry::Event<'_>) {
-            if self.index.fetch_add(1, Ordering::Relaxed).is_multiple_of(2) {
-                self.kept.emit(event);
-            }
-        }
-    }
 
     let translator = monotelemetry_log::Translator::new();
     let subscriber = tracing_subscriber::registry().with(Translator::new().layer());
@@ -140,11 +128,11 @@ fn probes_and_sink_order_do_not_change_stateful_sampling() {
         for first in [true, false] {
             let kept = MemorySink::new();
             let all = MemorySink::new();
-            let sampled = EveryOther {
-                index: AtomicUsize::new(0),
-                kept: kept.clone(),
-            }
-            .filter(|name| name == "log.record");
+            let index = AtomicUsize::new(0);
+            let sampled = kept
+                .clone()
+                .filter_name(|name| name == "log.record")
+                .filter(move |_| index.fetch_add(1, Ordering::Relaxed).is_multiple_of(2));
             let builder = Emitter::builder();
             let emitter = if first {
                 builder.sink(sampled).sink(all.clone())

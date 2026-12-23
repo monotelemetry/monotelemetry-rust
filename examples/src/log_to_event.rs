@@ -1,6 +1,6 @@
 use monotelemetry::Emitter;
+use monotelemetry::Sink;
 use monotelemetry::TerminalSink;
-use monotelemetry_log::Level;
 use monotelemetry_log::Translator;
 
 fn query() {
@@ -10,17 +10,10 @@ fn query() {
 }
 
 fn main() {
-    Translator::new()
-        .filter(|target, level| match target {
-            "db::pool" => matches!(level, Level::Debug | Level::Warn),
-            "db::query" => level == Level::Info,
-            _ => false,
-        })
-        .install()
-        .unwrap();
+    Translator::new().install().unwrap();
     let emitter = Emitter::builder()
         .resource("service", "api")
-        .sink(TerminalSink::new())
+        .sink(TerminalSink::new().filter(|event| event.resource.get("source") != Some("db::wire")))
         .build();
     emitter.scope().with("request_id", "req-1").run(|| {
         query();

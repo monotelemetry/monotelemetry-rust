@@ -76,9 +76,13 @@ fn filtering_and_fanout() {
     let storage = Arc::new(Capture::default());
     let all = Arc::new(Capture::default());
     let emitter = Emitter::builder()
-        .sink(finished.clone().filter(|name| name == FINISHED))
-        .sink(storage.clone().filter(|name| name.starts_with("storage.")))
-        .sink(all.clone().filter(|name| name != "query.plan"))
+        .sink(finished.clone().filter_name(|name| name == FINISHED))
+        .sink(
+            storage
+                .clone()
+                .filter_name(|name| name.starts_with("storage.")),
+        )
+        .sink(all.clone().filter_name(|name| name != "query.plan"))
         .build();
 
     let count = Cell::new(0);
@@ -118,22 +122,77 @@ fn filtering_and_fanout() {
 }
 
 #[test]
-fn a_filtered_sink_also_filters_direct_emissions() {
-    let memory = MemorySink::new();
-    let sink = memory.clone().filter(|name| name == "included");
+fn event_filters_run_once_after_name_selection() {
+    let inspected = MemorySink::new();
+    let kept = MemorySink::new();
+    let seen = inspected.clone();
+    let scope = Emitter::builder()
+        .resource("service", "db")
+        .sink(
+            kept.clone()
+                .filter_name(|name| name == "query")
+                .filter(move |event| {
+                    seen.emit(event);
+                    event.resource.get("service") == Some("db")
+                        && event.context.get("tenant") == Some("acme")
+                        && matches!(
+                            event.body.get("status"),
+                            Some(monotelemetry::Value::Str("slow"))
+                        )
+                }),
+        )
+        .build()
+        .scope();
+    let mut evaluated = false;
+    scope.with("tenant", "acme").run(|| {
+        assert!(scope.prepare("query").is_some());
+        monotelemetry::event!(
+            "plan",
+            value = {
+                evaluated = true;
+                1
+            }
+        );
+        monotelemetry::event!("query", status = "slow");
+        monotelemetry::event!("query", status = "fast");
+    });
+    scope.run(|| monotelemetry::event!("query", status = "slow"));
+    assert!(!evaluated);
+    let events = inspected.take();
+    assert_eq!(events.len(), 3);
+    assert_eq!(kept.take(), events[..1]);
+}
+
+#[test]
+fn both_filters_apply_to_direct_emissions() {
+    let left = MemorySink::new();
+    let right = MemorySink::new();
+    let included = |name: &str| name == "included";
+    let acme_request = |event: &Event<'_>| event.context.get("tenant") == Some("acme");
+    let a = left.clone().filter(acme_request).filter_name(included);
+    let b = right.clone().filter_name(included).filter(acme_request);
     let baggage = Baggage::new();
-    for name in ["ignored", "included"] {
-        sink.emit(&Event {
+    let acme = baggage.with("tenant", "acme");
+    for (name, context) in [
+        ("ignored", &acme),
+        ("included", &baggage),
+        ("included", &acme),
+    ] {
+        let event = Event {
             time: monotelemetry::Timestamp::now(),
             name,
             resource: &baggage,
-            context: &baggage,
+            context,
             body: monotelemetry::Fields::default(),
-        });
+        };
+        a.emit(&event);
+        b.emit(&event);
     }
-    let events = memory.take();
+    let events = left.take();
+    assert_eq!(events, right.take());
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].name, "included");
+    assert_eq!(events[0].context, acme);
 }
 
 #[test]
@@ -141,11 +200,16 @@ fn sink_combinators_preserve_early_filtering_and_independent_routes() {
     let left = MemorySink::new();
     let right = MemorySink::new();
     let never = MemorySink::new();
-    let left_route: Arc<dyn Sink> = Arc::new(left.clone().filter(|name| name == "left"));
-    let right_route: Box<dyn Sink> = Box::new(right.clone().filter(|name| name == "right"));
+    let left_route: Arc<dyn Sink> = Arc::new(left.clone().filter_name(|name| name == "left"));
+    let right_route: Box<dyn Sink> = Box::new(right.clone().filter_name(|name| name == "right"));
     let ctx = Emitter::builder()
         .sink((left_route, right_route).sample(1.0))
-        .sink(never.clone().sample(0.0))
+        .sink(
+            never
+                .clone()
+                .sample(0.0)
+                .filter(|_| panic!("disabled sink was called")),
+        )
         .build()
         .scope();
     let mut evaluations = 0;
@@ -178,8 +242,9 @@ fn sampling_only_draws_for_delivered_events_and_applies_to_the_whole_group() {
     let ctx = Emitter::builder()
         .sink(
             (left.clone(), right.clone())
-                .filter(|name| name == "read")
-                .sample(0.5),
+                .filter_name(|name| name == "read")
+                .sample(0.5)
+                .filter(|event| event.body.get("id").is_some()),
         )
         .build()
         .scope();
@@ -190,6 +255,7 @@ fn sampling_only_draws_for_delivered_events_and_applies_to_the_whole_group() {
                 if probe {
                     assert!(ctx.prepare("read").is_some());
                     monotelemetry::event!("ignored", id);
+                    monotelemetry::event!("read");
                 }
                 monotelemetry::event!("read", id);
             }
@@ -237,7 +303,7 @@ fn suppression_keeps_context_and_restores_emission_after_nested_calls() {
 fn name_filters_suppress_recursive_events() {
     let memory = MemorySink::new();
     let emitter = Emitter::builder()
-        .sink(memory.clone().filter(|name| {
+        .sink(memory.clone().filter_name(|name| {
             Scope::current().run(|| monotelemetry::event!("recursive"));
             name.starts_with("db.")
         }))
@@ -616,7 +682,7 @@ fn borrowed_fields_preserve_types_and_source_order() {
     };
     let mem = MemorySink::new();
     let ctx = Emitter::builder()
-        .sink((Inspect, mem.clone()).filter(|name| name != "disabled"))
+        .sink((Inspect, mem.clone()).filter_name(|name| name != "disabled"))
         .build()
         .scope();
     let stats = Stats { rows: 42 };

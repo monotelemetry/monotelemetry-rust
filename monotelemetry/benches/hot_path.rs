@@ -65,7 +65,7 @@ fn main() {
 
     let emitter = Emitter::builder()
         .resource("service", "query")
-        .sink(CountingSink(AtomicU64::new(0)).filter(|name| name != "query.plan"))
+        .sink(CountingSink(AtomicU64::new(0)).filter_name(|name| name != "query.plan"))
         .build();
     let query = emitter.scope().with("query_id", "q42");
     query.run(|| {

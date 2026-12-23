@@ -1,13 +1,12 @@
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::Arc;
 
 use monotelemetry::Fields;
 use monotelemetry::Scope;
 use monotelemetry::Value;
 use serde_json::Value as JsonValue;
 use tracing_core::Dispatch;
-pub use tracing_core::Level;
+use tracing_core::Level;
 use tracing_core::Metadata;
 use tracing_core::Subscriber;
 use tracing_core::dispatcher::SetGlobalDefaultError;
@@ -23,61 +22,34 @@ use tracing_subscriber::layer;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::registry::LookupSpan;
 
-type Filter = dyn Fn(&str, Level) -> bool + Send + Sync;
-
-#[derive(Clone, Default)]
-pub struct Translator {
-    filter: Option<Arc<Filter>>,
-    span_fields: bool,
-}
+#[derive(Clone, Copy, Default)]
+pub struct Translator;
 
 impl Translator {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn filter(mut self, accept: impl Fn(&str, Level) -> bool + Send + Sync + 'static) -> Self {
-        self.filter = Some(Arc::new(accept));
-        self
-    }
-
-    pub fn with_span_fields(mut self) -> Self {
-        self.span_fields = true;
-        self
+    pub const fn new() -> Self {
+        Self
     }
 
     pub fn layer<S>(self) -> impl Layer<S>
     where
         S: Subscriber + for<'a> LookupSpan<'a> + 'static,
     {
-        let layer = TranslationLayer(self.clone());
-        layer.with_filter(dynamic_filter_fn(move |meta, _| self.enabled(meta)))
+        TranslationLayer.with_filter(dynamic_filter_fn(enabled))
     }
 
     pub fn install(self) -> Result<(), SetGlobalDefaultError> {
-        let layer = TranslationLayer(self.clone());
-        let filter = dynamic_filter_fn(move |meta, _| self.enabled(meta));
-        let subscriber = tracing_subscriber::registry().with(layer).with(filter);
+        let subscriber = tracing_subscriber::registry()
+            .with(TranslationLayer)
+            .with(dynamic_filter_fn(enabled));
         tracing_core::dispatcher::set_global_default(Dispatch::new(subscriber))
     }
+}
 
-    fn enabled(&self, meta: &Metadata<'_>) -> bool {
-        let Some(scope) = Scope::current_if_enabled() else {
-            return false;
-        };
-        if meta.is_span() {
-            return self.span_fields;
-        }
-        self.accepts(meta) && scope.prepare(event_name(meta)).is_some()
-    }
-
-    fn accepts(&self, meta: &Metadata<'_>) -> bool {
-        let level = *meta.level();
-        match &self.filter {
-            Some(accept) => Scope::suppress(|| accept(meta.target(), level)),
-            None => matches!(level, Level::INFO | Level::WARN | Level::ERROR),
-        }
-    }
+fn enabled<S>(meta: &Metadata<'_>, _: &layer::Context<'_, S>) -> bool {
+    let Some(scope) = Scope::current_if_enabled() else {
+        return false;
+    };
+    meta.is_span() || scope.prepare(event_name(meta)).is_some()
 }
 
 #[derive(Default)]
@@ -145,14 +117,14 @@ impl Visit for Keys {
     }
 }
 
-struct TranslationLayer(Translator);
+struct TranslationLayer;
 
 impl<S> Layer<S> for TranslationLayer
 where
     S: Subscriber + for<'a> LookupSpan<'a>,
 {
     fn on_new_span(&self, attrs: &span::Attributes<'_>, id: &span::Id, ctx: layer::Context<'_, S>) {
-        if !self.0.span_fields || Scope::current_if_enabled().is_none() {
+        if Scope::current_if_enabled().is_none() {
             return;
         }
         let Some(span) = ctx.span(id) else {
@@ -167,9 +139,6 @@ where
     }
 
     fn on_record(&self, id: &span::Id, values: &span::Record<'_>, ctx: layer::Context<'_, S>) {
-        if !self.0.span_fields {
-            return;
-        }
         let Some(span) = ctx.span(id) else {
             return;
         };
@@ -199,9 +168,6 @@ where
         };
         let normalized = event.normalized_metadata();
         let meta = normalized.as_ref().unwrap_or_else(|| event.metadata());
-        if !self.0.accepts(meta) {
-            return;
-        }
         let Some(pending) = scope.prepare(event_name(meta)) else {
             return;
         };
@@ -210,9 +176,7 @@ where
         if normalized.is_some() {
             fields.0.retain(|key, _| !key.starts_with("log."));
         }
-        if self.0.span_fields
-            && let Some(scope) = ctx.event_scope(event)
-        {
+        if let Some(scope) = ctx.event_scope(event) {
             for span in scope {
                 let extensions = span.extensions();
                 let Some(parent) = extensions.get::<Recorded>() else {
