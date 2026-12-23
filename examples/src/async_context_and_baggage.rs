@@ -1,9 +1,9 @@
 use std::time::Instant;
 
-use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::JsonSink;
 use monotelemetry::MemorySink;
+use monotelemetry::Scope;
 use monotelemetry_w3c::Propagator;
 
 #[tokio::main(flavor = "current_thread")]
@@ -19,7 +19,7 @@ async fn main() {
         .build();
 
     let request = gateway
-        .context()
+        .scope()
         .with("query_id", "q42")
         .with("session_id", "local");
     request.bind(execute(worker)).await;
@@ -39,13 +39,14 @@ async fn execute(worker: Emitter) {
     let start = Instant::now();
     monotelemetry::event!("query.started");
     let propagation = Propagator::new(["query_id"]);
-    let headers = propagation.inject(&Context::current());
+    let headers = propagation.inject(Scope::current().context());
+    let worker = worker.scope();
     let remote = propagation.extract(
-        &worker.context(),
+        worker.context(),
         headers.baggage.as_deref(),
         headers.traceparent.as_deref(),
     );
-    let scan = remote.with("partition_id", "scan-7");
+    let scan = worker.with_context(remote).with("partition_id", "scan-7");
     let result = tokio::spawn(scan.bind(read_partition())).await;
     let outcome = if result.is_ok() { "ok" } else { "failed" };
     monotelemetry::event!(

@@ -8,10 +8,9 @@ const INLINE_CAP: usize = 3 * size_of::<usize>() - 2;
 
 const STACK_FMT_CAP: usize = 256;
 
-type BaggageEntries = Arc<[(SharedStr, SharedStr)]>;
-
 #[derive(Clone)]
 enum SharedStr {
+    Static(&'static str),
     Inline { len: u8, buf: [u8; INLINE_CAP] },
     Shared(Arc<str>),
 }
@@ -40,6 +39,7 @@ impl SharedStr {
     fn as_bytes(&self) -> &[u8] {
         match self {
             Self::Inline { len, buf } => &buf[..usize::from(*len)],
+            Self::Static(s) => s.as_bytes(),
             Self::Shared(s) => s.as_bytes(),
         }
     }
@@ -48,6 +48,7 @@ impl SharedStr {
         match self {
             Self::Inline { len, buf } => std::str::from_utf8(&buf[..usize::from(*len)])
                 .expect("inline SharedStr contains valid UTF-8"),
+            Self::Static(s) => s,
             Self::Shared(s) => s,
         }
     }
@@ -144,26 +145,97 @@ impl fmt::Write for StackFmt {
     }
 }
 
-#[derive(Clone, Default)]
-pub struct Baggage {
-    entries: Option<BaggageEntries>,
+type Entry = (SharedStr, SharedStr);
+type BaggageEntries = Arc<[Entry]>;
+
+const MAX_CHANGES: usize = 2;
+type Changes = [Option<Change>; MAX_CHANGES];
+
+#[derive(Clone)]
+struct Change {
+    index: usize,
+    entry: Entry,
 }
+
+struct Delta {
+    base: BaggageEntries,
+    changes: Changes,
+    len: usize,
+}
+
+struct Slot {
+    key: &'static str,
+    index: usize,
+    value: usize,
+}
+
+struct Layout {
+    base: Baggage,
+    slots: Vec<Slot>,
+    len: usize,
+}
+
+pub struct StaticFields<const N: usize>(Arc<Layout>);
+
+impl<const N: usize> StaticFields<N> {
+    pub fn new(mut base: Baggage, keys: [&'static str; N]) -> Self {
+        if !matches!(base.0, Storage::Empty | Storage::Flat(_)) {
+            base = Baggage::flat((0..base.len()).map(|i| base.owned_at(i)));
+        }
+        let mut len = base.len();
+        let mut slots: Vec<Slot> = Vec::with_capacity(N.min(Baggage::MAX_ENTRIES));
+        for (value, key) in keys.into_iter().enumerate() {
+            if key.is_empty() {
+                continue;
+            }
+            if let Some(slot) = slots.iter_mut().find(|s| s.key == key) {
+                slot.value = value;
+                continue;
+            }
+            let index = base
+                .entries_slice()
+                .iter()
+                .position(|(k, _)| k.as_bytes() == key.as_bytes())
+                .unwrap_or(len);
+            if index < Baggage::MAX_ENTRIES {
+                slots.push(Slot { key, index, value });
+                len = len.max(index + 1);
+            }
+        }
+        Self(Arc::new(Layout { base, slots, len }))
+    }
+
+    pub fn base(&self) -> &Baggage {
+        &self.0.base
+    }
+
+    #[inline]
+    pub fn bind(&self, values: &'static [&'static str; N]) -> Baggage {
+        Baggage(Storage::Static(self.0.clone(), values))
+    }
+}
+
+#[derive(Clone, Default)]
+enum Storage {
+    #[default]
+    Empty,
+    Flat(BaggageEntries),
+    Static(Arc<Layout>, &'static [&'static str]),
+    Dynamic(Arc<Delta>),
+}
+
+#[derive(Clone, Default)]
+pub struct Baggage(Storage);
 
 impl PartialEq for Baggage {
     fn eq(&self, other: &Self) -> bool {
-        if let (Some(a), Some(b)) = (&self.entries, &other.entries)
-            && Arc::ptr_eq(a, b)
-        {
+        if self.shares_storage(other) {
             return true;
         }
-        let a = self.entries_slice();
-        let b = other.entries_slice();
-        a.len() == b.len()
-            && a.iter().all(|(k, v)| {
-                b.iter()
-                    .find(|(ok, _)| ok.as_bytes() == k.as_bytes())
-                    .is_some_and(|(_, ov)| ov.as_bytes() == v.as_bytes())
-            })
+        self.len() == other.len()
+            && self
+                .iter()
+                .all(|(key, value)| other.get(key) == Some(value))
     }
 }
 
@@ -171,11 +243,7 @@ impl Eq for Baggage {}
 
 impl fmt::Debug for Baggage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut map = f.debug_map();
-        for (key, value) in self.entries_slice() {
-            map.entry(&key.as_str(), &value.as_str());
-        }
-        map.finish()
+        f.debug_map().entries(self.iter()).finish()
     }
 }
 
@@ -187,82 +255,150 @@ impl Baggage {
     pub const MAX_BYTES: usize = wire::MAX_BAGGAGE_BYTES;
 
     pub const fn new() -> Self {
-        Self { entries: None }
+        Self(Storage::Empty)
+    }
+
+    fn flat(entries: impl ExactSizeIterator<Item = Entry>) -> Self {
+        if entries.len() == 0 {
+            return Self::new();
+        }
+        Self(Storage::Flat(entries.collect()))
     }
 
     pub(crate) fn from_unique_pairs<'a>(pairs: Vec<(&'a str, Cow<'a, str>)>) -> Self {
-        if pairs.is_empty() {
-            return Self::new();
-        }
-        let entries: BaggageEntries = pairs
-            .into_iter()
-            .map(|(key, value)| (SharedStr::from_str(key), SharedStr::from_str(&value)))
-            .collect();
-        Self {
-            entries: Some(entries),
+        Self::flat(
+            pairs
+                .into_iter()
+                .map(|(key, value)| (SharedStr::from_str(key), SharedStr::from_str(&value))),
+        )
+    }
+
+    fn shares_storage(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (Storage::Empty, Storage::Empty) => true,
+            (Storage::Flat(a), Storage::Flat(b)) => Arc::ptr_eq(a, b),
+            (Storage::Dynamic(a), Storage::Dynamic(b)) => Arc::ptr_eq(a, b),
+            (Storage::Static(a, left), Storage::Static(b, right)) => {
+                Arc::ptr_eq(a, b) && left == right
+            }
+            _ => false,
         }
     }
 
-    fn entries_slice(&self) -> &[(SharedStr, SharedStr)] {
-        self.entries.as_deref().unwrap_or(&[])
+    fn entries_slice(&self) -> &[Entry] {
+        match &self.0 {
+            Storage::Empty => &[],
+            Storage::Flat(entries) => entries,
+            Storage::Static(layout, _) => layout.base.entries_slice(),
+            Storage::Dynamic(delta) => &delta.base,
+        }
+    }
+
+    fn owned_at(&self, index: usize) -> Entry {
+        match &self.0 {
+            Storage::Static(layout, values) => {
+                if let Some(slot) = layout.slots.iter().find(|s| s.index == index) {
+                    return (
+                        SharedStr::Static(slot.key),
+                        SharedStr::Static(values[slot.value]),
+                    );
+                }
+            }
+            Storage::Dynamic(delta) => {
+                if let Some(change) = delta.changes.iter().flatten().find(|c| c.index == index) {
+                    return change.entry.clone();
+                }
+            }
+            _ => {}
+        }
+        self.entries_slice()[index].clone()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries_slice().is_empty()
+        self.len() == 0
     }
 
     pub fn len(&self) -> usize {
-        self.entries_slice().len()
+        match &self.0 {
+            Storage::Empty => 0,
+            Storage::Flat(entries) => entries.len(),
+            Storage::Static(layout, _) => layout.len,
+            Storage::Dynamic(delta) => delta.len,
+        }
     }
 
     pub fn get(&self, key: &str) -> Option<&str> {
+        match &self.0 {
+            Storage::Static(layout, values) => {
+                if let Some(slot) = layout.slots.iter().find(|s| s.key == key) {
+                    return Some(values[slot.value]);
+                }
+            }
+            Storage::Dynamic(delta) => {
+                for change in delta.changes.iter().flatten() {
+                    if change.entry.0.as_bytes() == key.as_bytes() {
+                        return Some(change.entry.1.as_str());
+                    }
+                }
+            }
+            _ => {}
+        }
         self.entries_slice()
             .iter()
-            .find(|(entry_key, _)| entry_key.as_bytes() == key.as_bytes())
-            .map(|(_, value)| value.as_str())
+            .find(|(k, _)| k.as_bytes() == key.as_bytes())
+            .map(|(_, v)| v.as_str())
     }
 
     pub fn iter(&self) -> impl ExactSizeIterator<Item = (&str, &str)> {
-        self.entries_slice()
-            .iter()
-            .map(|(key, value)| (key.as_str(), value.as_str()))
+        let base = self.entries_slice();
+        (0..self.len()).map(move |i| {
+            match &self.0 {
+                Storage::Static(layout, values) => {
+                    if let Some(slot) = layout.slots.iter().find(|s| s.index == i) {
+                        return (slot.key, values[slot.value]);
+                    }
+                }
+                Storage::Dynamic(delta) => {
+                    if let Some(change) = delta.changes.iter().flatten().find(|c| c.index == i) {
+                        return (change.entry.0.as_str(), change.entry.1.as_str());
+                    }
+                }
+                _ => {}
+            }
+            let (key, value) = &base[i];
+            (key.as_str(), value.as_str())
+        })
     }
 
+    #[inline]
     pub fn with(&self, key: impl AsRef<str>, value: impl fmt::Display) -> Self {
         let key = key.as_ref();
         if key.is_empty() {
             return self.clone();
         }
-        let existing = self.entries_slice();
-        if let Some(pos) = existing
+        let entries = match &self.0 {
+            Storage::Empty => &[][..],
+            Storage::Flat(entries) if entries.len() <= MAX_CHANGES => entries.as_ref(),
+            _ => return self.with_many([(key, value)]),
+        };
+        let value = SharedStr::from_display(&value);
+        let updated = match entries
             .iter()
             .position(|(k, _)| k.as_bytes() == key.as_bytes())
         {
-            let value = SharedStr::from_display(&value);
-            let stored_key = existing[pos].0.clone();
-            let entries: BaggageEntries = existing[..pos]
+            Some(index) => entries[..index]
                 .iter()
                 .cloned()
-                .chain(std::iter::once((stored_key, value)))
-                .chain(existing[pos + 1..].iter().cloned())
-                .collect();
-            Self {
-                entries: Some(entries),
-            }
-        } else if existing.len() < wire::MAX_BAGGAGE_ENTRIES {
-            let key = SharedStr::from_str(key);
-            let value = SharedStr::from_display(&value);
-            let entries: BaggageEntries = existing
+                .chain(std::iter::once((entries[index].0.clone(), value)))
+                .chain(entries[index + 1..].iter().cloned())
+                .collect(),
+            None => entries
                 .iter()
                 .cloned()
-                .chain(std::iter::once((key, value)))
-                .collect();
-            Self {
-                entries: Some(entries),
-            }
-        } else {
-            self.clone()
-        }
+                .chain(std::iter::once((SharedStr::from_str(key), value)))
+                .collect(),
+        };
+        Self(Storage::Flat(updated))
     }
 
     pub fn with_many<K, V, I>(&self, kvs: I) -> Self
@@ -271,100 +407,132 @@ impl Baggage {
         V: fmt::Display,
         I: IntoIterator<Item = (K, V)>,
     {
-        let iter = kvs.into_iter();
-        let extra_hint = iter.size_hint().0;
-        let existing_entries = self.entries_slice();
-        let capacity = existing_entries
-            .len()
-            .saturating_add(extra_hint.max(1))
-            .min(wire::MAX_BAGGAGE_ENTRIES);
-        let init_entries = || {
-            let mut vec = Vec::with_capacity(capacity);
-            vec.extend(existing_entries.iter().cloned());
-            vec
+        self.update(kvs.into_iter(), |key, value| {
+            (SharedStr::from_str(key), SharedStr::from_display(&value))
+        })
+    }
+
+    fn updated_entries(
+        &self,
+        len: usize,
+        mut changes: Changes,
+    ) -> impl ExactSizeIterator<Item = Entry> {
+        (0..len).map(move |index| {
+            for slot in &mut changes {
+                if slot.as_ref().is_some_and(|c| c.index == index) {
+                    return slot.take().unwrap().entry;
+                }
+            }
+            self.owned_at(index)
+        })
+    }
+
+    fn update<K: AsRef<str>, V>(
+        &self,
+        mut items: impl Iterator<Item = (K, V)>,
+        capture: impl Fn(&str, V) -> Entry,
+    ) -> Self {
+        let base = self.entries_slice();
+        let mut changes = match &self.0 {
+            Storage::Dynamic(delta) => delta.changes.clone(),
+            _ => [const { None }; MAX_CHANGES],
         };
-        let mut entries: Option<Vec<(SharedStr, SharedStr)>> = None;
-        for (key, value) in iter {
-            let key = key.as_ref();
-            if key.is_empty() {
+        let mut len = self.len();
+        let mut changed = false;
+        let mut remaining = None;
+        for (key, value) in items.by_ref() {
+            let name = key.as_ref();
+            if name.is_empty() {
                 continue;
             }
-            let current = entries.as_deref().unwrap_or(existing_entries);
-            if let Some(pos) = current
-                .iter()
-                .position(|(k, _)| k.as_bytes() == key.as_bytes())
-            {
-                let value = SharedStr::from_display(&value);
-                entries.get_or_insert_with(init_entries)[pos].1 = value;
-            } else if current.len() < wire::MAX_BAGGAGE_ENTRIES {
-                let key = SharedStr::from_str(key);
-                let value = SharedStr::from_display(&value);
-                entries.get_or_insert_with(init_entries).push((key, value));
+            if matches!(self.0, Storage::Static(..)) {
+                remaining = Some((key, value));
+                break;
             }
+            if let Some(change) = changes
+                .iter_mut()
+                .flatten()
+                .find(|c| c.entry.0.as_bytes() == name.as_bytes())
+            {
+                change.entry = capture(name, value);
+                changed = true;
+                continue;
+            }
+            let index = base
+                .iter()
+                .position(|(k, _)| k.as_bytes() == name.as_bytes())
+                .unwrap_or(len);
+            if index == Self::MAX_ENTRIES {
+                continue;
+            }
+            let Some(slot) = changes.iter_mut().find(|c| c.is_none()) else {
+                remaining = Some((key, value));
+                break;
+            };
+            *slot = Some(Change {
+                index,
+                entry: capture(name, value),
+            });
+            len = len.max(index + 1);
+            changed = true;
         }
-        match entries {
-            Some(entries) => Self {
-                entries: Some(Arc::from(entries)),
-            },
-            None => self.clone(),
+
+        if let Some(next) = remaining {
+            let mut entries = Vec::with_capacity(
+                (len + 1)
+                    .saturating_add(items.size_hint().0)
+                    .min(Self::MAX_ENTRIES),
+            );
+            entries.extend(self.updated_entries(len, changes));
+            for (key, value) in std::iter::once(next).chain(items) {
+                let name = key.as_ref();
+                if name.is_empty() {
+                    continue;
+                }
+                if let Some(current) = entries
+                    .iter_mut()
+                    .find(|(k, _)| k.as_bytes() == name.as_bytes())
+                {
+                    *current = capture(name, value);
+                } else if entries.len() < Self::MAX_ENTRIES {
+                    entries.push(capture(name, value));
+                }
+            }
+            return Self::flat(entries.into_iter());
         }
+        if !changed {
+            return self.clone();
+        }
+        let base = match &self.0 {
+            Storage::Flat(entries) if entries.len() > MAX_CHANGES => entries,
+            Storage::Dynamic(delta) => &delta.base,
+            _ => return Self::flat(self.updated_entries(len, changes)),
+        };
+        Self(Storage::Dynamic(Arc::new(Delta {
+            base: base.clone(),
+            changes,
+            len,
+        })))
     }
 
     pub fn merge_from(&self, overlay: &Self) -> Self {
-        let overlay_entries = overlay.entries_slice();
-        if overlay_entries.is_empty() {
+        if overlay.is_empty() || self.shares_storage(overlay) {
             return self.clone();
         }
-        let base_entries = self.entries_slice();
-        if base_entries.is_empty() {
+        if self.is_empty() {
             return overlay.clone();
         }
-        if let (Some(a), Some(b)) = (&self.entries, &overlay.entries)
-            && Arc::ptr_eq(a, b)
-        {
-            return self.clone();
-        }
-        let mut entries = Vec::with_capacity(
-            base_entries
-                .len()
-                .saturating_add(overlay_entries.len())
-                .min(wire::MAX_BAGGAGE_ENTRIES),
-        );
-        entries.extend(base_entries.iter().cloned());
-        for (key, value) in overlay_entries {
-            if let Some(existing) = entries
-                .iter_mut()
-                .find(|(k, _)| k.as_bytes() == key.as_bytes())
-            {
-                existing.1 = value.clone();
-            } else if entries.len() < wire::MAX_BAGGAGE_ENTRIES {
-                entries.push((key.clone(), value.clone()));
-            }
-        }
-        Self {
-            entries: Some(Arc::from(entries)),
-        }
+        self.update(
+            overlay.iter().enumerate().map(|(i, (key, _))| (key, i)),
+            |_, i| overlay.owned_at(i),
+        )
     }
 
     pub fn without(&self, key: &str) -> Self {
-        let existing = self.entries_slice();
-        let Some(pos) = existing
-            .iter()
-            .position(|(k, _)| k.as_bytes() == key.as_bytes())
-        else {
+        let Some(pos) = self.iter().position(|(k, _)| k == key) else {
             return self.clone();
         };
-        if existing.len() == 1 {
-            return Self::new();
-        }
-        let entries: BaggageEntries = existing[..pos]
-            .iter()
-            .cloned()
-            .chain(existing[pos + 1..].iter().cloned())
-            .collect();
-        Self {
-            entries: Some(entries),
-        }
+        Self::flat((0..self.len() - 1).map(|i| self.owned_at(if i < pos { i } else { i + 1 })))
     }
 
     pub fn encode_baggage(&self) -> Option<String> {
@@ -381,10 +549,9 @@ impl serde::Serialize for Baggage {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap as _;
 
-        let entries = self.entries_slice();
-        let mut map = serializer.serialize_map(Some(entries.len()))?;
-        for (key, value) in entries {
-            map.serialize_entry(key.as_str(), value.as_str())?;
+        let mut map = serializer.serialize_map(Some(self.len()))?;
+        for (key, value) in self.iter() {
+            map.serialize_entry(key, value)?;
         }
         map.end()
     }
@@ -470,9 +637,7 @@ impl<'de> serde::Deserialize<'de> for Baggage {
                         let _ = map.next_value::<ValidateStr>()?;
                     }
                 }
-                Ok(Baggage {
-                    entries: (!entries.is_empty()).then(|| Arc::from(entries)),
-                })
+                Ok(Baggage::flat(entries.into_iter()))
             }
         }
 

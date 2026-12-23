@@ -27,7 +27,7 @@ fn log_records_have_the_same_name_and_fields_through_either_route() {
         .args(format_args!("connection lost"))
         .build();
     tracing::subscriber::with_default(subscriber, || {
-        emitter.context().with("request", "req-1").run(|| {
+        emitter.scope().with("request", "req-1").run(|| {
             direct.log(&record);
             assert!(forwarded.enabled(record.metadata()));
             forwarded.log(&record);
@@ -41,25 +41,27 @@ fn log_records_have_the_same_name_and_fields_through_either_route() {
     let events = memory.take();
     assert_eq!(events.len(), 2);
     assert_eq!(events[0].name, "log.record");
-    assert_eq!(events[0].body["target"], "sqlx::pool");
+    assert_eq!(events[0].resource.get("source"), Some("sqlx::pool"));
     assert_eq!(events[1].name, events[0].name);
     assert_eq!(events[1].context.get("request"), Some("req-1"));
     assert_eq!(events[1].body, events[0].body);
     assert_eq!(events[1].body["message"], "connection lost");
-    assert_eq!(events[1].body["code.file.path"], "pool.rs");
-    assert_eq!(events[1].body["code.line.number"], 27);
+    assert_eq!(events[1].resource, events[0].resource);
+    assert_eq!(events[1].resource.get("location"), Some("pool.rs:27"));
 }
 
 #[test]
-fn source_metadata_wins_collisions_and_business_fields_stay_flat() {
+fn resource_and_body_fields_are_independent_across_translators() {
     let memory = MemorySink::new();
-    let ctx = Emitter::builder().sink(memory.clone()).build().context();
+    let ctx = Emitter::builder().sink(memory.clone()).build().scope();
     let subscriber = tracing_subscriber::registry().with(Translator::new().layer());
     tracing::subscriber::with_default(subscriber, || {
         ctx.run(|| {
             tracing::info!(
                 target: "db::pool",
                 target = "orders",
+                source = "customer",
+                location = "east",
                 level = 42,
                 message = "shadowed",
                 "code.file.path" = "shadowed.rs",
@@ -71,6 +73,8 @@ fn source_metadata_wins_collisions_and_business_fields_stay_flat() {
             );
             let fields = [
                 ("target", log::kv::Value::from("orders")),
+                ("source", log::kv::Value::from("customer")),
+                ("location", log::kv::Value::from("east")),
                 ("level", log::kv::Value::from(42)),
                 ("message", log::kv::Value::from("shadowed")),
                 ("fields", log::kv::Value::from(7)),
@@ -89,11 +93,21 @@ fn source_metadata_wins_collisions_and_business_fields_stay_flat() {
     });
     let events = memory.take();
     assert_eq!(events.len(), 2);
-    assert_eq!(events[0].body["code.file.path"], file!());
-    assert_ne!(events[0].body["code.line.number"], 0);
+    assert_eq!(events[0].body["code.file.path"], "shadowed.rs");
+    assert_eq!(events[0].body["code.line.number"], 0);
+    assert!(
+        events[0]
+            .resource
+            .get("location")
+            .unwrap()
+            .starts_with(concat!(file!(), ":"))
+    );
     for event in events {
         assert_eq!(event.name, "log.record");
-        assert_eq!(event.body["target"], "db::pool");
+        assert_eq!(event.resource.get("source"), Some("db::pool"));
+        assert_eq!(event.body["target"], "orders");
+        assert_eq!(event.body["source"], "customer");
+        assert_eq!(event.body["location"], "east");
         assert_eq!(event.body["level"], "info");
         assert_eq!(event.body["message"], "read 12");
         assert_eq!(event.body["fields"], 7);
@@ -138,7 +152,7 @@ fn probes_and_sink_order_do_not_change_stateful_sampling() {
                 builder.sink(all.clone()).sink(sampled)
             }
             .build();
-            emitter.context().run(|| {
+            emitter.scope().run(|| {
                 for _ in 0..10 {
                     monotelemetry::event!("log.record");
                 }
@@ -173,10 +187,13 @@ fn a_custom_sink_reads_the_same_scalar_types_from_all_three_sources() {
     impl monotelemetry::Sink for Check {
         fn emit(&self, event: &monotelemetry::Event<'_>) {
             assert_eq!(event.name, "log.record");
-            assert_eq!(
-                event.body.get("target").unwrap().as_str(),
-                Some("db::query")
-            );
+            let source = if self.0.load(Ordering::Relaxed) == 0 {
+                module_path!()
+            } else {
+                "db::query"
+            };
+            assert_eq!(event.resource.get("source"), Some(source));
+            assert!(event.body.get("target").is_none());
             assert_eq!(event.body.get("rows").unwrap().as_u64(), Some(7));
             assert_eq!(event.body.get("cached").unwrap().as_bool(), Some(true));
             assert_eq!(event.body.get("cost").unwrap().as_f64(), Some(0.125));
@@ -189,8 +206,8 @@ fn a_custom_sink_reads_the_same_scalar_types_from_all_three_sources() {
     let emitter = Emitter::builder().sink(Check(count.clone())).build();
     let subscriber = tracing_subscriber::registry().with(Translator::new().layer());
     tracing::subscriber::with_default(subscriber, || {
-        emitter.context().run(|| {
-            monotelemetry::event!("log.record", target = "db::query", rows = 7u64, cached = true, cost = 0.125, status = "ok");
+        emitter.scope().run(|| {
+            monotelemetry::event!("log.record", rows = 7u64, cached = true, cost = 0.125, status = "ok");
             tracing::info!(target: "db::query", rows = 7u64, cached = true, cost = 0.125, status = "ok");
             let entries = [
                 ("rows", log::kv::Value::from(7u64)),

@@ -25,7 +25,7 @@ fn standalone_translation_filters_before_evaluation_and_accepts_forwarded_logs_o
                 .filter(|name| matches!(name, "retry" | "log.record")),
         )
         .build();
-    emitter.context().with("request_id", "req-42").run(|| {
+    emitter.scope().with("request_id", "req-42").run(|| {
         let span = tracing::info_span!("session", tenant = "acme", phase = tracing::field::Empty);
         let _enter = span.enter();
         span.record("phase", "commit");
@@ -48,14 +48,22 @@ fn standalone_translation_filters_before_evaluation_and_accepts_forwarded_logs_o
         assert_eq!(event.body["level"], "warn");
         assert_eq!(event.body["tenant"], "acme");
         assert_eq!(event.body["phase"], "commit");
-        assert_eq!(event.body["code.file.path"], file!());
-        assert!(event.body["code.line.number"].is_u64());
+        let line = event
+            .resource
+            .get("location")
+            .unwrap()
+            .strip_prefix(concat!(file!(), ":"))
+            .unwrap();
+        assert!(line.parse::<u32>().is_ok());
+        assert!(!event.body.contains_key("code.file.path"));
+        assert!(!event.body.contains_key("code.line.number"));
+        assert!(!event.body.contains_key("target"));
         assert!(!event.body.contains_key("callsite"));
     }
     assert_eq!(events[0].name, "retry");
-    assert_eq!(events[0].body["target"], "storage");
+    assert_eq!(events[0].resource.get("source"), Some("storage"));
     assert_eq!(events[1].name, "log.record");
-    assert_eq!(events[1].body["target"], "storage::retry");
+    assert_eq!(events[1].resource.get("source"), Some("storage::retry"));
     assert_eq!(events[0].body["attempt"], 2);
     assert_eq!(events[0].body["message"], "retry");
     assert_eq!(events[1].body["message"], "reconnect");

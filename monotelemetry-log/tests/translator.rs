@@ -46,7 +46,7 @@ fn typed_records_respect_native_severity_name_and_context() {
         .unwrap();
     let translator = log::logger();
     assert!(!translator.enabled(record.metadata()));
-    emitter.context().with("request_id", "req-42").run(|| {
+    emitter.scope().with("request_id", "req-42").run(|| {
         assert!(translator.enabled(record.metadata()));
         translator.log(&record);
         let ignored = log::Record::builder()
@@ -62,7 +62,7 @@ fn typed_records_respect_native_severity_name_and_context() {
     assert_eq!(events.len(), 1);
     let event = &events[0];
     assert_eq!(event.name, "log.record");
-    assert_eq!(event.body["target"], "db::pool");
+    assert_eq!(event.resource.get("source"), Some("db::pool"));
     assert_eq!(event.body["level"], "warn");
     assert_eq!(event.context.get("request_id"), Some("req-42"));
     assert_eq!(event.resource.get("service"), Some("api"));
@@ -70,27 +70,34 @@ fn typed_records_respect_native_severity_name_and_context() {
     assert_eq!(event.body["message"], "query failed");
     assert_eq!(event.body["ok"], false);
     assert_eq!(event.body["details"][1], 3);
-    assert_eq!(event.body["code.file.path"], "pool.rs");
-    assert_eq!(event.body["code.line.number"], 7);
+    assert_eq!(event.resource.get("location"), Some("pool.rs:7"));
+    assert!(!event.body.contains_key("target"));
+    assert_eq!(event.body["code.file.path"], "shadowed.rs");
+    assert_eq!(event.body["code.line.number"], 90);
     assert!(!event.body.contains_key("callsite"));
 }
 
 #[test]
 fn file_and_line_are_independent() {
     let memory = MemorySink::new();
-    let ctx = Emitter::builder().sink(memory.clone()).build().context();
+    let ctx = Emitter::builder().sink(memory.clone()).build().scope();
     let translator = Translator::new();
     ctx.run(|| {
         translator.log(&log::Record::builder().file(Some("pool.rs")).build());
         translator.log(&log::Record::builder().line(Some(7)).build());
         let fields = [("code.file.path", kv::Value::from("driver.rs"))];
         translator.log(&log::Record::builder().key_values(&fields).build());
+        translator.log(
+            &log::Record::builder()
+                .module_path(Some("worker::pool"))
+                .build(),
+        );
     });
     let events = memory.take();
-    assert_eq!(events[0].body["code.file.path"], "pool.rs");
-    assert!(!events[0].body.contains_key("code.line.number"));
-    assert_eq!(events[1].body["code.line.number"], 7);
-    assert!(!events[1].body.contains_key("code.file.path"));
+    assert_eq!(events[0].resource.get("location"), Some("pool.rs"));
+    assert_eq!(events[1].resource.get("location"), Some(":7"));
+    assert!(events[2].resource.is_empty());
+    assert_eq!(events[3].resource.get("source"), Some("worker::pool"));
     assert_eq!(events[2].body["code.file.path"], "driver.rs");
 }
 
@@ -102,7 +109,7 @@ fn only_selected_source_levels_are_forwarded() {
     Emitter::builder()
         .sink(memory.clone())
         .build()
-        .context()
+        .scope()
         .run(|| {
             for level in [
                 Level::Error,
@@ -129,7 +136,7 @@ fn source_levels_override_conflicting_fields() {
     Emitter::builder()
         .sink(memory.clone())
         .build()
-        .context()
+        .scope()
         .run(|| {
             for level in [
                 Level::Error,
@@ -181,7 +188,7 @@ fn filtering_and_formatting_cannot_emit_additional_events() {
         monotelemetry::event!("filtering");
         target == "db::pool"
     });
-    emitter.context().run(|| {
+    emitter.scope().run(|| {
         let entries = [("status", kv::Value::from_display(&probe))];
         for target in ["ignored", "db::pool"] {
             translator.log(
@@ -199,7 +206,7 @@ fn filtering_and_formatting_cannot_emit_additional_events() {
     assert_eq!(events.len(), 2);
     assert_eq!(probe.0.get(), 2);
     assert_eq!(events[0].name, "log.record");
-    assert_eq!(events[0].body["target"], "db::pool");
+    assert_eq!(events[0].resource.get("source"), Some("db::pool"));
     assert_eq!(events[0].body["message"], "pool ready");
     assert_eq!(events[0].body["status"], "ready");
     assert_eq!(events[1].name, "done");

@@ -1,9 +1,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::MemorySink;
+use monotelemetry::Scope;
 use monotelemetry_snapshot::Counter;
 use monotelemetry_snapshot::Delta;
 use monotelemetry_snapshot::Gauge;
@@ -29,7 +29,7 @@ async fn snapshots_use_the_emitter_scope_and_include_a_final_delta() {
     hits.add(5);
     let entries = Arc::new(Gauge::new(10));
     let mut delta = Delta::from_counter(&hits);
-    let request = emitter.context().with("request_id", "req-99");
+    let request = emitter.scope().with("request_id", "req-99");
     request
         .bind(async {
             let total = hits.clone();
@@ -51,7 +51,7 @@ async fn snapshots_use_the_emitter_scope_and_include_a_final_delta() {
             hits.inc();
             entries.set(12);
             task.shutdown().await.unwrap();
-            assert_eq!(Context::current().get("request_id"), Some("req-99"));
+            assert_eq!(Scope::current().get("request_id"), Some("req-99"));
         })
         .await;
 

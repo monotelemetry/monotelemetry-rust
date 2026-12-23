@@ -1,5 +1,4 @@
-pub use monotelemetry::Baggage;
-use monotelemetry::Context;
+pub use monotelemetry_baggage::Baggage;
 
 mod traceparent;
 
@@ -37,7 +36,7 @@ impl Propagator {
         self
     }
 
-    pub fn inject(&self, context: &Context) -> Headers {
+    pub fn inject(&self, context: &Baggage) -> Headers {
         let selected = self
             .keys
             .iter()
@@ -65,28 +64,30 @@ impl Propagator {
 
     pub fn extract<'a>(
         &self,
-        local: &Context,
+        local: &Baggage,
         baggage: impl IntoIterator<Item = &'a str>,
         traceparent: Option<&str>,
-    ) -> Context {
-        let mut context = local.clone();
-        if !self.keys.is_empty() {
+    ) -> Baggage {
+        let mut context = if self.keys.is_empty() {
+            local.clone()
+        } else {
             let incoming = Baggage::decode_baggage(baggage);
-            for &key in &self.keys {
-                if context.get(key).is_none()
-                    && let Some(value) = incoming.get(key)
-                {
-                    context = context.with(key, value);
+            let selected = self.keys.iter().filter_map(|&key| {
+                if local.get(key).is_some() {
+                    return None;
                 }
-            }
-        }
+                incoming.get(key).map(|value| (key, value))
+            });
+            local.with_many(selected)
+        };
         if self.trace_context
             && context.get("trace_id").is_none()
             && let Some(parent) = traceparent.and_then(TraceParent::parse)
         {
-            context = context
-                .with("trace_id", parent.trace_id())
-                .with("trace_flags", parent.flags_hex());
+            context = context.with_many([
+                ("trace_id", parent.trace_id()),
+                ("trace_flags", parent.flags_hex()),
+            ]);
         }
         context
     }

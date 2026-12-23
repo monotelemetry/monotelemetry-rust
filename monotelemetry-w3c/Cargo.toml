@@ -16,6 +16,9 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
+monotelemetry-baggage = { workspace = true }
+
+[dev-dependencies]
 monotelemetry = { workspace = true }
 
 [lints]

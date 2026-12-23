@@ -3,9 +3,9 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
-use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::MemorySink;
+use monotelemetry::Scope;
 use monotelemetry::Sink;
 use monotelemetry_tracing::Level;
 use monotelemetry_tracing::Translator;
@@ -26,7 +26,7 @@ fn only_selected_source_levels_are_forwarded() {
             .layer(),
     );
     with_default(subscriber, || {
-        emitter.context().run(|| {
+        emitter.scope().run(|| {
             tracing::trace!("trace");
             tracing::debug!("debug");
             tracing::info!("info");
@@ -41,7 +41,7 @@ fn only_selected_source_levels_are_forwarded() {
     assert_eq!(events[0].body["level"], "trace");
     assert_eq!(events[1].body["level"], "warn");
     assert_eq!(events[2].name, "failed");
-    assert_eq!(events[2].body["target"], "game");
+    assert_eq!(events[2].resource.get("source"), Some("game"));
     assert_eq!(events[2].body["level"], "warn");
     assert_eq!(events[2].body["message"], "no moves");
     assert_eq!(events[3].name, "order.paid");
@@ -69,7 +69,7 @@ fn the_translator_does_not_filter_sibling_layers() {
     let emit = || {
         let record = || tracing::info!(target: "db::pool", "connected");
         record();
-        emitter.context().run(|| {
+        emitter.scope().run(|| {
             let _span = tracing::info_span!("session", user_id = 42).entered();
             record();
             tracing::debug!(target: "db::pool", "debug");
@@ -79,7 +79,7 @@ fn the_translator_does_not_filter_sibling_layers() {
         let events = memory.take();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].name, "log.record");
-        assert_eq!(events[0].body["target"], "db::pool");
+        assert_eq!(events[0].resource.get("source"), Some("db::pool"));
         assert!(!events[0].body.contains_key("user_id"));
     };
     with_default(
@@ -102,7 +102,7 @@ fn explicit_names_and_raw_targets_are_independent() {
         Translator::new().filter(|target, level| target == "sqlx::pool" && level == Level::INFO);
     let subscriber = registry().with(translator.layer());
     with_default(subscriber, || {
-        emitter.context().run(|| {
+        emitter.scope().run(|| {
             tracing::info!(target: "sqlx::pool", "ready");
             tracing::info!(name: "acquire", target: "sqlx::pool", duration_ms = 12);
             tracing::info!(name: "sqlx::pool::release", target: "sqlx::pool", "released");
@@ -116,9 +116,19 @@ fn explicit_names_and_raw_targets_are_independent() {
         events.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
         ["log.record", "acquire", "sqlx::pool::release", "sqlx.pool"]
     );
-    assert!(events.iter().all(|e| e.body["target"] == "sqlx::pool"));
+    assert!(
+        events
+            .iter()
+            .all(|e| e.resource.get("source") == Some("sqlx::pool"))
+    );
     assert_eq!(events[1].body["duration_ms"], 12);
-    assert_eq!(events[0].body["code.file.path"], file!());
+    assert!(
+        events[0]
+            .resource
+            .get("location")
+            .unwrap()
+            .starts_with(concat!(file!(), ":"))
+    );
 }
 
 #[test]
@@ -129,7 +139,7 @@ fn span_fields_are_opt_in_and_never_override_event_fields() {
         Translator::new().filter(|target, level| target == "db" && level == Level::WARN);
     let subscriber = registry().with(translator.with_span_fields().layer());
     with_default(subscriber, || {
-        emitter.context().run(|| {
+        emitter.scope().run(|| {
             let _request =
                 tracing::info_span!("request", order = 1, tenant = "root", level = "info")
                     .entered();
@@ -163,10 +173,10 @@ fn suppressed_span_updates_clear_stale_values_without_formatting() {
     let emitter = Emitter::builder().sink(memory.clone()).build();
     let subscriber = registry().with(Translator::new().with_span_fields().layer());
     with_default(subscriber, || {
-        emitter.context().run(|| {
+        emitter.scope().run(|| {
             let span = tracing::info_span!("checkout", order = "A", keep = "yes");
             let _enter = span.enter();
-            Context::default().run(|| {
+            Scope::default().run(|| {
                 span.record("order", tracing::field::debug(Suppressed));
             });
             tracing::info!(target: "shop::orders", "finished");
@@ -175,7 +185,7 @@ fn suppressed_span_updates_clear_stale_values_without_formatting() {
     let events = memory.take();
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].name, "log.record");
-    assert_eq!(events[0].body["target"], "shop::orders");
+    assert_eq!(events[0].resource.get("source"), Some("shop::orders"));
     assert_eq!(events[0].body["keep"], "yes");
     assert!(!events[0].body.contains_key("order"));
 }

@@ -4,10 +4,10 @@ use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
-use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::Event;
 use monotelemetry::JsonSink;
+use monotelemetry::Scope;
 use monotelemetry::Sink;
 
 struct CountingSink(AtomicU64);
@@ -67,7 +67,7 @@ fn main() {
         .resource("service", "query")
         .sink(CountingSink(AtomicU64::new(0)).filter(|name| name != "query.plan"))
         .build();
-    let query = emitter.context().with("query_id", "q42");
+    let query = emitter.scope().with("query_id", "q42");
     query.run(|| {
         bench("filtered_name", 1_000_000, || {
             monotelemetry::event!(
@@ -94,11 +94,28 @@ fn main() {
         });
 
         bench("current_context", 1_000_000, || {
-            black_box(Context::current());
+            black_box(Scope::current());
         });
 
         bench("context_with_field", 100_000, || {
             black_box(query.with("fragment_id", black_box(42)));
+        });
+    });
+
+    let mut worker = Emitter::builder().sink(CountingSink(AtomicU64::new(0)));
+    for i in 0..32 {
+        worker = worker.resource(format!("field_{i}"), i);
+    }
+    let mut request = worker.build().scope();
+    for i in 0..16 {
+        request = request.with(format!("field_{i}"), i);
+    }
+    request.run(|| {
+        bench("event_with_large_resource", 500_000, || {
+            monotelemetry::event!("partition.read", rows = black_box(42u64));
+        });
+        bench("extend_large_context", 100_000, || {
+            black_box(request.with("fragment_id", black_box(42)));
         });
     });
 
@@ -118,7 +135,7 @@ fn main() {
         .resource("service", "query")
         .sink(JsonSink::new(DiscardWriter))
         .build();
-    json.context().with("query_id", "q42").run(|| {
+    json.scope().with("query_id", "q42").run(|| {
         bench("json_sink_ndjson", 200_000, || {
             monotelemetry::event!(
                 "query.finished",

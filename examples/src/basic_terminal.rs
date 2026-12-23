@@ -25,7 +25,7 @@ fn main() {
         .install()
         .unwrap();
 
-    let query = monotelemetry::Context::current()
+    let query = monotelemetry::Scope::current()
         .with("tenant_id", "acme")
         .with("query_id", "q42");
     query.run(|| {

@@ -13,7 +13,7 @@ use crate::PendingEvent;
 use crate::emitter::GLOBAL;
 
 thread_local! {
-    static CURRENT: RefCell<Option<Context>> = const { RefCell::new(None) };
+    static CURRENT: RefCell<Option<Scope>> = const { RefCell::new(None) };
     static EMITTING: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -35,16 +35,16 @@ impl Drop for Emitting {
 }
 
 #[derive(Clone, Default)]
-pub struct Context {
+pub struct Scope {
     emitter: Emitter,
-    baggage: Baggage,
+    context: Baggage,
 }
 
-impl Context {
+impl Scope {
     pub(crate) fn new(emitter: Emitter) -> Self {
         Self {
             emitter,
-            baggage: Baggage::default(),
+            context: Baggage::default(),
         }
     }
 
@@ -68,26 +68,41 @@ impl Context {
         CURRENT
             .try_with(|slot| {
                 let active = slot.borrow();
-                let ctx = active.as_ref().or_else(|| GLOBAL.get())?;
-                enabled(&ctx.emitter).then(|| ctx.clone())
+                let scope = active.as_ref().or_else(|| GLOBAL.get())?;
+                enabled(&scope.emitter).then(|| scope.clone())
             })
             .ok()
             .flatten()
     }
 
-    pub fn with(&self, key: impl AsRef<str>, value: impl fmt::Display) -> Self {
+    pub fn context(&self) -> &Baggage {
+        &self.context
+    }
+
+    pub fn with_context(&self, context: Baggage) -> Self {
         Self {
             emitter: self.emitter.clone(),
-            baggage: self.baggage.with(key, value),
+            context,
         }
     }
 
+    pub fn with_emitter(&self, emitter: &Emitter) -> Self {
+        Self {
+            emitter: emitter.clone(),
+            context: self.context.clone(),
+        }
+    }
+
+    pub fn with(&self, key: impl AsRef<str>, value: impl fmt::Display) -> Self {
+        self.with_context(self.context.with(key, value))
+    }
+
     pub fn get(&self, key: &str) -> Option<&str> {
-        self.baggage.get(key)
+        self.context.get(key)
     }
 
     pub fn run<R>(&self, f: impl FnOnce() -> R) -> R {
-        struct Restore(Option<Context>);
+        struct Restore(Option<Scope>);
 
         impl Drop for Restore {
             fn drop(&mut self) {
@@ -101,13 +116,13 @@ impl Context {
 
     pub fn bind<F: Future>(&self, future: F) -> impl Future<Output = F::Output> + use<F> {
         Bound {
-            context: self.clone(),
+            scope: self.clone(),
             future: Some(future),
         }
     }
 
     pub fn prepare(&self, name: &'static str) -> Option<PendingEvent<'_>> {
-        self.emitter.prepare(&self.baggage, name)
+        self.emitter.prepare(&self.context, name)
     }
 
     pub fn emit(&self, name: &'static str, body: Fields<'_>) {
@@ -119,7 +134,7 @@ impl Context {
 
 pin_project_lite::pin_project! {
     struct Bound<F> {
-        context: Context,
+        scope: Scope,
         #[pin]
         future: Option<F>,
     }
@@ -127,7 +142,7 @@ pin_project_lite::pin_project! {
     impl<F> PinnedDrop for Bound<F> {
         fn drop(this: Pin<&mut Self>) {
             let mut this = this.project();
-            this.context.run(|| this.future.set(None));
+            this.scope.run(|| this.future.set(None));
         }
     }
 }
@@ -137,7 +152,7 @@ impl<F: Future> Future for Bound<F> {
 
     fn poll(self: Pin<&mut Self>, cx: &mut task::Context<'_>) -> Poll<F::Output> {
         let this = self.project();
-        this.context
+        this.scope
             .run(|| this.future.as_pin_mut().unwrap().poll(cx))
     }
 }

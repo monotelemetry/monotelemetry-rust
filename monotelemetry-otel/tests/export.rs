@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
-use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::Fields;
+use monotelemetry::Scope;
 use monotelemetry::Value;
 use monotelemetry_otel::OtelSink;
 use opentelemetry::InstrumentationScope;
@@ -19,7 +19,7 @@ use opentelemetry_sdk::logs::SdkLogRecord;
 use opentelemetry_sdk::logs::SdkLoggerProvider;
 use opentelemetry_sdk::trace::SdkTracerProvider;
 
-fn capture(emit: impl FnOnce(&Context)) -> Vec<SdkLogRecord> {
+fn capture(emit: impl FnOnce(&Scope)) -> Vec<SdkLogRecord> {
     let exporter = InMemoryLogExporter::default();
     let provider = SdkLoggerProvider::builder()
         .with_simple_exporter(exporter.clone())
@@ -28,7 +28,7 @@ fn capture(emit: impl FnOnce(&Context)) -> Vec<SdkLogRecord> {
     let emitter = Emitter::builder()
         .sink(OtelSink::new(scope, provider))
         .build();
-    emit(&emitter.context());
+    emit(&emitter.scope());
     exporter
         .get_emitted_logs()
         .unwrap()
@@ -62,14 +62,14 @@ fn application_controls_a_shared_provider_across_scopes() {
     let shop = shop
         .sink(OtelSink::new(app.clone(), provider.clone()))
         .build();
-    shop.context()
+    shop.scope()
         .run(|| monotelemetry::event!("checkout.finished"));
     drop(shop);
     let emitter = Emitter::builder()
         .sink(OtelSink::new(audit.clone(), provider.clone()))
         .build();
     emitter
-        .context()
+        .scope()
         .run(|| monotelemetry::event!("audit.append"));
 
     provider.force_flush().unwrap();
@@ -91,6 +91,72 @@ fn application_controls_a_shared_provider_across_scopes() {
     }
     provider.shutdown().unwrap();
     assert!(exporter.is_shutdown_called());
+}
+
+#[test]
+fn callsites_are_per_record_and_explicit_body_attributes_take_precedence() {
+    let line = std::cell::Cell::new(0);
+    let records = capture(|scope| {
+        scope
+            .with("source", "outside")
+            .with("code.line.number", "shadowed")
+            .run(|| {
+                line.set(line!() + 1);
+                monotelemetry::event!("native");
+                monotelemetry::event!(
+                    "custom",
+                    source = "inside",
+                    "code.file.path" = "db.rs",
+                    "code.line.number" = 12
+                );
+            });
+    });
+    let attrs = attributes(&records[0]);
+    assert_eq!(attrs.len(), 3);
+    assert_eq!(attrs["source"], &AnyValue::from(module_path!()));
+    assert_eq!(attrs["code.file.path"], &AnyValue::from(file!()));
+    assert_eq!(
+        attrs["code.line.number"],
+        &AnyValue::Int(i64::from(line.get()))
+    );
+    let attrs = attributes(&records[1]);
+    assert_eq!(attrs.len(), 3);
+    assert_eq!(attrs["source"], &AnyValue::from("inside"));
+    assert_eq!(attrs["code.file.path"], &AnyValue::from("db.rs"));
+    assert_eq!(attrs["code.line.number"], &AnyValue::Int(12));
+}
+
+#[test]
+fn locations_preserve_drive_letters_and_partial_metadata() {
+    let exporter = InMemoryLogExporter::default();
+    let provider = SdkLoggerProvider::builder()
+        .with_simple_exporter(exporter.clone())
+        .build();
+    let sink = OtelSink::new(InstrumentationScope::builder("db").build(), provider);
+    for location in [r"C:\src\db.rs:42", "pool.rs", ":7"] {
+        let emitter = Emitter::builder()
+            .resource("source", "driver")
+            .resource("location", location);
+        let resource = monotelemetry_otel::resource(emitter.resources());
+        assert_eq!(resource.get(&Key::new("source")), None);
+        assert_eq!(resource.get(&Key::new("location")), None);
+        emitter
+            .sink(sink.clone())
+            .build()
+            .scope()
+            .emit("query", Fields::default());
+    }
+    let logs = exporter.get_emitted_logs().unwrap();
+    let attrs = attributes(&logs[0].record);
+    assert_eq!(attrs["source"], &AnyValue::from("driver"));
+    assert_eq!(attrs["code.file.path"], &AnyValue::from(r"C:\src\db.rs"));
+    assert_eq!(attrs["code.line.number"], &AnyValue::Int(42));
+    let attrs = attributes(&logs[1].record);
+    assert_eq!(attrs["code.file.path"], &AnyValue::from("pool.rs"));
+    assert!(!attrs.contains_key("code.line.number"));
+    let attrs = attributes(&logs[2].record);
+    assert!(!attrs.contains_key("code.file.path"));
+    assert_eq!(attrs["code.line.number"], &AnyValue::Int(7));
 }
 
 #[test]
@@ -137,7 +203,8 @@ fn typed_fields_and_trace_context_reach_the_exporter_without_duplicate_keys() {
         assert_eq!(trace.span_id, SpanId::INVALID);
         assert!(trace.trace_flags.unwrap().is_sampled());
         let attrs = attributes(&record);
-        assert_eq!(attrs.len(), 6);
+        assert_eq!(attrs.len(), 7);
+        assert_eq!(attrs["source"], &AnyValue::from(module_path!()));
         assert_eq!(attrs["span_id"], &AnyValue::from("22".repeat(8)));
         assert_eq!(attrs["parent_id"], &AnyValue::from("parent"));
         assert_eq!(attrs["tenant"], &AnyValue::from("inside"));
@@ -198,7 +265,7 @@ fn levels_are_optional_and_only_conventional_strings_set_severity() {
     ]) {
         assert_eq!(record.severity_number(), Some(level));
         assert_eq!(record.severity_text(), Some(level.name()));
-        assert!(attributes(record).is_empty());
+        assert!(!attributes(record).contains_key("level"));
     }
     for record in &records[5..] {
         assert_eq!(record.severity_number(), None);
@@ -206,7 +273,7 @@ fn levels_are_optional_and_only_conventional_strings_set_severity() {
     }
     assert_eq!(attributes(&records[5])["level"], &AnyValue::from("audit"));
     assert_eq!(attributes(&records[6])["level"], &AnyValue::Int(42));
-    assert!(attributes(&records[7]).is_empty());
+    assert!(!attributes(&records[7]).contains_key("level"));
 }
 
 #[test]

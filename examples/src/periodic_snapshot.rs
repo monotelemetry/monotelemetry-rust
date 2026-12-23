@@ -41,7 +41,7 @@ async fn main() {
     .unwrap();
 
     emitter
-        .context()
+        .scope()
         .with("request_id", "req-1")
         .bind(async {
             cache.misses.inc();

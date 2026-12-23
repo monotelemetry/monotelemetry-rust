@@ -179,7 +179,7 @@ pub fn every_on(
         ));
     };
     let (stop, mut shutdown) = oneshot::channel();
-    let join = handle.spawn(emitter.context().bind(async move {
+    let join = handle.spawn(emitter.scope().bind(async move {
         let mut last = started;
         let mut sequence = 0u64;
         let mut interval = tokio::time::interval_at(first, period);

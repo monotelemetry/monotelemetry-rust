@@ -124,7 +124,7 @@ fn main() {
     let scope = InstrumentationScope::builder("bench").build();
     let emitter = emitter.sink(OtelSink::new(scope, provider.clone())).build();
     let ctx = emitter
-        .context()
+        .scope()
         .with("tenant_id", "acme")
         .with("request_id", "req-bench-1")
         .with("trace_id", "4bf92f3577b34da6a3ce929d0e0e4736");

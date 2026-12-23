@@ -42,6 +42,47 @@ fn full_baggage_still_accepts_updates_to_existing_keys() {
 }
 
 #[test]
+fn successive_updates_preserve_key_order_across_branches_and_merges() {
+    let base = Baggage::new().with_many([
+        ("tenant", "acme"),
+        ("region", "us"),
+        ("request", "a-long-request-id-used-across-branches"),
+        ("query", "q1"),
+    ]);
+    let local = base.with("region", "eu").with("task", 1);
+    let retry = local.with_many([("task", "2"), ("attempt", "1"), ("region", "ap")]);
+    let other = base.with("region", "uk").with("step", "read");
+    let merged = retry.merge_from(&other);
+    assert_ne!(local, other);
+    assert_eq!(base.get("region"), Some("us"));
+    assert_eq!(local.get("task"), Some("1"));
+    assert_eq!(retry.get("region"), Some("ap"));
+    assert_eq!(merged.iter().len(), 7);
+    assert_eq!(
+        merged.iter().collect::<Vec<_>>(),
+        [
+            ("tenant", "acme"),
+            ("region", "uk"),
+            ("request", "a-long-request-id-used-across-branches"),
+            ("query", "q1"),
+            ("task", "2"),
+            ("attempt", "1"),
+            ("step", "read"),
+        ]
+    );
+    assert_eq!(local.without("task"), base.with("region", "eu"));
+    assert_eq!(merged.without("attempt").without("task"), other);
+    assert_eq!(local.merge_from(&base), base.with("task", 1));
+    let encoded = local.encode_baggage().unwrap();
+    assert_eq!(Baggage::decode_baggage([encoded.as_str()]), local);
+    #[cfg(feature = "serde")]
+    assert_eq!(
+        serde_json::from_value::<Baggage>(serde_json::to_value(&local).unwrap()).unwrap(),
+        local
+    );
+}
+
+#[test]
 fn header_round_trip_escapes_values_and_ignores_invalid_members() {
     assert_eq!(Baggage::new().encode_baggage(), None);
     let baggage = Baggage::new()

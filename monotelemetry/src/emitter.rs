@@ -2,15 +2,17 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::OnceLock;
 
+use monotelemetry_baggage::__private::StaticFields;
+
 use crate::Baggage;
-use crate::Context;
 use crate::Event;
 use crate::Fields;
+use crate::Scope;
 use crate::Sink;
 use crate::Timestamp;
-use crate::context::Emitting;
+use crate::scope::Emitting;
 
-pub(crate) static GLOBAL: OnceLock<Context> = OnceLock::new();
+pub(crate) static GLOBAL: OnceLock<Scope> = OnceLock::new();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SetGlobalEmitterError;
@@ -23,22 +25,31 @@ impl fmt::Display for SetGlobalEmitterError {
 
 impl std::error::Error for SetGlobalEmitterError {}
 
-#[derive(Clone, Default)]
-pub struct Emitter(Arc<EmitterBuilder>);
+struct Inner {
+    resource: StaticFields<2>,
+    sinks: Vec<Box<dyn Sink>>,
+}
+
+#[derive(Clone)]
+pub struct Emitter(Arc<Inner>);
+
+impl Default for Emitter {
+    fn default() -> Self {
+        Self::builder().build()
+    }
+}
 
 impl Emitter {
     pub fn builder() -> EmitterBuilder {
         EmitterBuilder::default()
     }
 
-    pub fn context(&self) -> Context {
-        Context::new(self.clone())
+    pub fn scope(&self) -> Scope {
+        Scope::new(self.clone())
     }
 
     pub fn install(&self) -> Result<(), SetGlobalEmitterError> {
-        GLOBAL
-            .set(self.context())
-            .map_err(|_| SetGlobalEmitterError)
+        GLOBAL.set(self.scope()).map_err(|_| SetGlobalEmitterError)
     }
 
     pub(crate) fn enabled(&self) -> bool {
@@ -65,7 +76,7 @@ impl Emitter {
 
 pub struct PendingEvent<'a> {
     name: &'static str,
-    resource: &'a Baggage,
+    resource: &'a StaticFields<2>,
     context: &'a Baggage,
     first: &'a dyn Sink,
     rest: &'a [Box<dyn Sink>],
@@ -73,13 +84,18 @@ pub struct PendingEvent<'a> {
 
 impl PendingEvent<'_> {
     pub fn emit(self, body: Fields<'_>) {
+        let resource = self.resource.base();
+        self.dispatch(resource, body);
+    }
+
+    fn dispatch(self, resource: &Baggage, body: Fields<'_>) {
         let Some(_guard) = Emitting::enter() else {
             return;
         };
         let event = Event {
             time: Timestamp::now(),
             name: self.name,
-            resource: self.resource,
+            resource,
             context: self.context,
             body,
         };
@@ -90,6 +106,49 @@ impl PendingEvent<'_> {
             }
         }
     }
+}
+
+#[inline]
+pub fn emit_static(
+    pending: PendingEvent<'_>,
+    values: &'static [&'static str; 2],
+    body: Fields<'_>,
+) {
+    let resource = pending.resource.bind(values);
+    pending.dispatch(&resource, body);
+}
+
+pub fn emit_record(
+    pending: PendingEvent<'_>,
+    target: &str,
+    module: Option<&str>,
+    file: Option<&str>,
+    line: Option<u32>,
+    body: Fields<'_>,
+) {
+    let source = if target.is_empty() {
+        module.unwrap_or_default()
+    } else {
+        target
+    };
+    let file = file.unwrap_or_default();
+    let base = pending.resource.base();
+    let resource = match line {
+        Some(line) => base.with_many(
+            [
+                (!source.is_empty()).then_some(("source", format_args!("{source}"))),
+                Some(("location", format_args!("{file}:{line}"))),
+            ]
+            .into_iter()
+            .flatten(),
+        ),
+        None => base.with_many(
+            [("source", source), ("location", file)]
+                .into_iter()
+                .filter(|(_, value)| !value.is_empty()),
+        ),
+    };
+    pending.dispatch(&resource, body);
 }
 
 #[derive(Default)]
@@ -114,6 +173,9 @@ impl EmitterBuilder {
     }
 
     pub fn build(self) -> Emitter {
-        Emitter(Arc::new(self))
+        Emitter(Arc::new(Inner {
+            resource: StaticFields::new(self.resource, ["source", "location"]),
+            sinks: self.sinks,
+        }))
     }
 }

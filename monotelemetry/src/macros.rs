@@ -13,9 +13,14 @@ macro_rules! __record {
     };
     (($pending:ident) [$(($arg:ident $expr:expr))*] { $($key:literal $value:tt)* }) => {
         match ($(&($expr),)*) {
-            ($($arg,)*) => $pending.emit($crate::Fields(&[
-                $(($key, $crate::__record!(@value $value))),*
-            ])),
+            ($($arg,)*) => $crate::__private::emit_static(
+                $pending,
+                &[
+                    ::core::module_path!(),
+                    ::core::concat!(::core::file!(), ":", ::core::line!()),
+                ],
+                $crate::Fields(&[$(($key, $crate::__record!(@value $value))),*]),
+            ),
         }
     };
 }
@@ -23,8 +28,8 @@ macro_rules! __record {
 #[macro_export]
 macro_rules! event {
     ($name:expr $(, $($fields:tt)*)?) => {{
-        if let ::core::option::Option::Some(ctx) = $crate::Context::current_if_enabled() {
-            if let ::core::option::Option::Some(pending) = ctx.prepare($name) {
+        if let ::core::option::Option::Some(scope) = $crate::Scope::current_if_enabled() {
+            if let ::core::option::Option::Some(pending) = scope.prepare($name) {
                 $crate::__private::__fields!(($crate::__record!) (pending) $($($fields)*)?);
             }
         }

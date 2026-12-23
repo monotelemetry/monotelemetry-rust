@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
-use monotelemetry::Context;
 use monotelemetry::Fields;
+use monotelemetry::Scope;
 use monotelemetry::Value;
 use serde_json::Value as JsonValue;
 use tracing_core::Dispatch;
@@ -62,19 +62,19 @@ impl Translator {
     }
 
     fn enabled(&self, meta: &Metadata<'_>) -> bool {
-        let Some(context) = Context::current_if_enabled() else {
+        let Some(scope) = Scope::current_if_enabled() else {
             return false;
         };
         if meta.is_span() {
             return self.span_fields;
         }
-        self.accepts(meta) && context.prepare(event_name(meta)).is_some()
+        self.accepts(meta) && scope.prepare(event_name(meta)).is_some()
     }
 
     fn accepts(&self, meta: &Metadata<'_>) -> bool {
         let level = *meta.level();
         match &self.filter {
-            Some(accept) => Context::suppress(|| accept(meta.target(), level)),
+            Some(accept) => Scope::suppress(|| accept(meta.target(), level)),
             None => matches!(level, Level::INFO | Level::WARN | Level::ERROR),
         }
     }
@@ -87,7 +87,7 @@ impl Recorded {
     fn insert(&mut self, field: &Field, value: impl FnOnce() -> JsonValue) {
         let key = field.name();
         match key {
-            "target" | "level" => return,
+            "level" => return,
             "message" if self.0.contains_key(key) => return,
             _ => {}
         }
@@ -152,7 +152,7 @@ where
     S: Subscriber + for<'a> LookupSpan<'a>,
 {
     fn on_new_span(&self, attrs: &span::Attributes<'_>, id: &span::Id, ctx: layer::Context<'_, S>) {
-        if !self.0.span_fields || Context::current_if_enabled().is_none() {
+        if !self.0.span_fields || Scope::current_if_enabled().is_none() {
             return;
         }
         let Some(span) = ctx.span(id) else {
@@ -162,7 +162,7 @@ where
             return;
         }
         let mut fields = Recorded::default();
-        Context::suppress(|| attrs.record(&mut fields));
+        Scope::suppress(|| attrs.record(&mut fields));
         span.extensions_mut().insert(fields);
     }
 
@@ -173,7 +173,7 @@ where
         let Some(span) = ctx.span(id) else {
             return;
         };
-        if Context::current_if_enabled().is_none() {
+        if Scope::current_if_enabled().is_none() {
             let mut keys = Keys(Vec::new());
             values.record(&mut keys);
             if let Some(fields) = span.extensions_mut().get_mut::<Recorded>() {
@@ -184,7 +184,7 @@ where
             return;
         }
         let mut delta = Recorded::default();
-        Context::suppress(|| values.record(&mut delta));
+        Scope::suppress(|| values.record(&mut delta));
         let mut extensions = span.extensions_mut();
         if let Some(fields) = extensions.get_mut::<Recorded>() {
             fields.0.append(&mut delta.0);
@@ -194,7 +194,7 @@ where
     }
 
     fn on_event(&self, event: &tracing_core::Event<'_>, ctx: layer::Context<'_, S>) {
-        let Some(context) = Context::current_if_enabled() else {
+        let Some(scope) = Scope::current_if_enabled() else {
             return;
         };
         let normalized = event.normalized_metadata();
@@ -202,11 +202,11 @@ where
         if !self.0.accepts(meta) {
             return;
         }
-        let Some(pending) = context.prepare(event_name(meta)) else {
+        let Some(pending) = scope.prepare(event_name(meta)) else {
             return;
         };
         let mut fields = Recorded::default();
-        Context::suppress(|| event.record(&mut fields));
+        Scope::suppress(|| event.record(&mut fields));
         if normalized.is_some() {
             fields.0.retain(|key, _| !key.starts_with("log."));
         }
@@ -219,21 +219,16 @@ where
                     continue;
                 };
                 for (&key, value) in &parent.0 {
-                    if !matches!(key, "message" | "code.file.path" | "code.line.number") {
+                    if key != "message" {
                         fields.0.entry(key).or_insert_with(|| value.clone());
                     }
                 }
             }
         }
-        let mut body = Vec::with_capacity(fields.0.len() + 4);
+        let mut body = Vec::with_capacity(fields.0.len() + 1);
         for (&key, value) in &fields.0 {
-            match key {
-                "code.file.path" if meta.file().is_some() => continue,
-                "code.line.number" if meta.line().is_some() => continue,
-                _ => body.push((key, Value::from(value))),
-            }
+            body.push((key, Value::from(value)));
         }
-        body.push(("target", Value::Str(meta.target())));
         let level = match *meta.level() {
             Level::ERROR => "error",
             Level::WARN => "warn",
@@ -242,13 +237,14 @@ where
             Level::TRACE => "trace",
         };
         body.push(("level", Value::Str(level)));
-        if let Some(file) = meta.file() {
-            body.push(("code.file.path", Value::Str(file)));
-        }
-        if let Some(line) = meta.line() {
-            body.push(("code.line.number", line.into()));
-        }
-        pending.emit(Fields(&body));
+        monotelemetry::__private::emit_record(
+            pending,
+            meta.target(),
+            meta.module_path(),
+            meta.file(),
+            meta.line(),
+            Fields(&body),
+        );
     }
 }
 

@@ -2,9 +2,9 @@ use std::io::Read as _;
 use std::time::Duration;
 
 use flate2::read::GzDecoder;
-use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::MemorySink;
+use monotelemetry::Scope;
 use monotelemetry_otel::OtelSink;
 use monotelemetry_otel::opentelemetry::InstrumentationScope;
 use monotelemetry_otel::opentelemetry_sdk::logs::SdkLoggerProvider;
@@ -102,16 +102,18 @@ async fn main() {
         .build()
         .install()
         .unwrap();
-    let request = Propagator::default().with_trace_context().extract(
-        &Context::current(),
+    let request = Scope::current();
+    let incoming = Propagator::default().with_trace_context().extract(
+        request.context(),
         [],
         Some("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"),
     );
     request
+        .with_context(incoming)
         .bind(async {
             monotelemetry::event!("ingest.started", level = "info");
             log::info!(target: "db::pool", rows = 1_000u64; "read batch");
-            tokio::spawn(Context::current().bind(async {
+            tokio::spawn(Scope::current().bind(async {
                 let _span = tracing::info_span!("refresh", pool = "ingest").entered();
                 tracing::warn!(name: "retry", target: "db::pool", attempt = 1u64);
                 tracing::warn!(target: "db::pool", "waiting for connection");
@@ -172,21 +174,32 @@ async fn main() {
                 .iter()
                 .all(|attr| attr.key != "event.name")
         );
-        if matches!(name, "log.record" | "retry") {
-            assert_eq!(events[i].body["target"], "db::pool");
-            assert_eq!(
-                attribute(&record.attributes, "target"),
-                &Value::StringValue("db::pool".into())
-            );
-            assert_eq!(
-                attribute(&record.attributes, "code.file.path"),
-                &Value::StringValue(file!().into())
-            );
-            assert_eq!(
-                attribute(&record.attributes, "code.line.number"),
-                &Value::IntValue(events[i].body["code.line.number"].as_i64().unwrap())
-            );
-        }
+        let source = if matches!(name, "log.record" | "retry") {
+            "db::pool"
+        } else {
+            module_path!()
+        };
+        assert_eq!(events[i].resource.get("source"), Some(source));
+        assert_eq!(
+            attribute(&record.attributes, "source"),
+            &Value::StringValue(source.into())
+        );
+        let line = events[i]
+            .resource
+            .get("location")
+            .unwrap()
+            .strip_prefix(concat!(file!(), ":"))
+            .unwrap()
+            .parse::<i64>()
+            .unwrap();
+        assert_eq!(
+            attribute(&record.attributes, "code.file.path"),
+            &Value::StringValue(file!().into())
+        );
+        assert_eq!(
+            attribute(&record.attributes, "code.line.number"),
+            &Value::IntValue(line)
+        );
         assert_eq!(record.severity_text, severity);
         assert_eq!(record.trace_id, records[0].trace_id);
         assert_eq!(events[i].context, events[0].context);

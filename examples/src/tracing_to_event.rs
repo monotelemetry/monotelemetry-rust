@@ -21,7 +21,7 @@ fn main() {
         .resource("service", "gateway")
         .sink(TerminalSink::new())
         .build();
-    emitter.context().with("request_id", "req-1").run(|| {
+    emitter.scope().with("request_id", "req-1").run(|| {
         acquire();
         monotelemetry::event!("order.started", order_id = 42);
     });

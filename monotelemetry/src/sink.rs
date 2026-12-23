@@ -269,8 +269,8 @@ impl TerminalSink {
             let _ = write!(line, "{label:5}");
         }
         write_label(line, event.name);
-        if self.show_resource {
-            for (key, value) in event.resource.iter() {
+        for (key, value) in event.resource.iter() {
+            if self.show_resource || matches!(key, "source" | "location") {
                 write_label(line, key);
                 let _ = write!(line, "={value:?}");
             }

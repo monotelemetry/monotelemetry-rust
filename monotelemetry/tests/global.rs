@@ -1,12 +1,12 @@
-use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::MemorySink;
+use monotelemetry::Scope;
 use monotelemetry::SetGlobalEmitterError;
 use monotelemetry::Sink;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn global_emitter_is_only_used_outside_explicit_scopes() {
-    assert!(Context::current_if_enabled().is_none());
+    assert!(Scope::current_if_enabled().is_none());
     let global = MemorySink::new();
     let app = Emitter::builder()
         .resource("service", "api")
@@ -16,7 +16,7 @@ async fn global_emitter_is_only_used_outside_explicit_scopes() {
     let scoped = Emitter::builder()
         .sink(local.clone().filter(|name| name == "setup"))
         .build();
-    scoped.context().with("request_id", "setup").run(|| {
+    scoped.scope().with("request_id", "setup").run(|| {
         app.install().unwrap();
         assert_eq!(scoped.install(), Err(SetGlobalEmitterError));
         monotelemetry::event!("excluded.by.local");
@@ -24,7 +24,7 @@ async fn global_emitter_is_only_used_outside_explicit_scopes() {
     });
 
     monotelemetry::event!("startup", level = "info");
-    let request = Context::current().with("request_id", "q42");
+    let request = Scope::current().with("request_id", "q42");
     request
         .bind(async {
             tokio::spawn(async { monotelemetry::event!("background", level = "info") })
@@ -33,8 +33,8 @@ async fn global_emitter_is_only_used_outside_explicit_scopes() {
             std::thread::spawn(|| monotelemetry::event!("thread"))
                 .join()
                 .unwrap();
-            Context::default().run(|| {
-                assert!(Context::current_if_enabled().is_none());
+            Scope::default().run(|| {
+                assert!(Scope::current_if_enabled().is_none());
                 monotelemetry::event!("suppressed", level = "error");
             });
             monotelemetry::event!("request");

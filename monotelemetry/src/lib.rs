@@ -3,8 +3,8 @@
 pub use jiff::Timestamp;
 pub use monotelemetry_baggage::Baggage;
 
-mod context;
-pub use self::context::Context;
+mod scope;
+pub use self::scope::Scope;
 
 mod emitter;
 pub use self::emitter::Emitter;
@@ -27,6 +27,8 @@ pub use self::value::display;
 pub mod __private {
     pub use monotelemetry_macros::__fields;
 
+    pub use crate::emitter::emit_record;
+    pub use crate::emitter::emit_static;
     pub use crate::value::ToValue;
     pub use crate::value::Wrap;
 }

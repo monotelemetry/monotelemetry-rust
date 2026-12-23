@@ -33,22 +33,27 @@ impl OtelSink {
 }
 
 pub fn resource(baggage: &Baggage) -> Resource {
-    let attributes = baggage.iter().map(|(key, value)| {
-        let key = match key {
-            "service" if baggage.get("service.name").is_none() => "service.name",
-            "version" if baggage.get("service.version").is_none() => "service.version",
-            "instance_id" if baggage.get("service.instance.id").is_none() => "service.instance.id",
-            "env"
-                if baggage.get("deployment.environment.name").is_none()
-                    && baggage.get("deployment.environment").is_none() =>
-            {
-                "deployment.environment.name"
-            }
-            "region" if baggage.get("cloud.region").is_none() => "cloud.region",
-            key => key,
-        };
-        KeyValue::new(key.to_owned(), value.to_owned())
-    });
+    let attributes = baggage
+        .iter()
+        .filter(|(key, _)| !matches!(*key, "source" | "location"))
+        .map(|(key, value)| {
+            let key = match key {
+                "service" if baggage.get("service.name").is_none() => "service.name",
+                "version" if baggage.get("service.version").is_none() => "service.version",
+                "instance_id" if baggage.get("service.instance.id").is_none() => {
+                    "service.instance.id"
+                }
+                "env"
+                    if baggage.get("deployment.environment.name").is_none()
+                        && baggage.get("deployment.environment").is_none() =>
+                {
+                    "deployment.environment.name"
+                }
+                "region" if baggage.get("cloud.region").is_none() => "cloud.region",
+                key => key,
+            };
+            KeyValue::new(key.to_owned(), value.to_owned())
+        });
     Resource::builder().with_attributes(attributes).build()
 }
 
@@ -100,6 +105,34 @@ impl Sink for OtelSink {
             }
             record.add_attribute(key.to_owned(), any_value(value, MAX_DEPTH));
         }
+        let source = event.resource.get("source");
+        let (file, line) = match event.resource.get("location") {
+            Some(location) => {
+                if let Some((file, suffix)) = location.rsplit_once(':')
+                    && let Ok(line) = suffix.parse::<u32>()
+                {
+                    ((!file.is_empty()).then_some(file), Some(line))
+                } else {
+                    (Some(location), None)
+                }
+            }
+            None => (None, None),
+        };
+        if let Some(source) = source
+            && event.body.get("source").is_none()
+        {
+            record.add_attribute("source", source.to_owned());
+        }
+        if let Some(file) = file
+            && event.body.get("code.file.path").is_none()
+        {
+            record.add_attribute("code.file.path", file.to_owned());
+        }
+        if let Some(line) = line
+            && event.body.get("code.line.number").is_none()
+        {
+            record.add_attribute("code.line.number", i64::from(line));
+        }
         for (key, value) in event.context.iter() {
             if event.body.get(key).is_some() {
                 continue;
@@ -107,6 +140,9 @@ impl Sink for OtelSink {
             match key {
                 "trace_id" if trace != TraceId::INVALID => {}
                 "trace_flags" if flags.is_some() => {}
+                "source" if source.is_some() => {}
+                "code.file.path" if file.is_some() => {}
+                "code.line.number" if line.is_some() => {}
                 _ => record.add_attribute(key.to_owned(), value.to_owned()),
             }
         }

@@ -22,7 +22,7 @@ fn main() {
         .resource("service", "api")
         .sink(TerminalSink::new())
         .build();
-    emitter.context().with("request_id", "req-1").run(|| {
+    emitter.scope().with("request_id", "req-1").run(|| {
         query();
         monotelemetry::event!("order.loaded", order_id = 42);
     });

@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 pub use log::Level;
 use log::kv;
-use monotelemetry::Context;
 use monotelemetry::Fields;
+use monotelemetry::Scope;
 use monotelemetry::Value;
 use serde_json::Value as JsonValue;
 
@@ -31,48 +31,42 @@ impl Translator {
         Ok(())
     }
 
-    fn select(&self, metadata: &log::Metadata<'_>) -> Option<Context> {
-        let context = Context::current_if_enabled()?;
+    fn select(&self, metadata: &log::Metadata<'_>) -> Option<Scope> {
+        let scope = Scope::current_if_enabled()?;
         let target = metadata.target();
         let level = metadata.level();
         let accepted = match &self.filter {
-            Some(accept) => Context::suppress(|| accept(target, level)),
+            Some(accept) => Scope::suppress(|| accept(target, level)),
             None => matches!(level, Level::Info | Level::Warn | Level::Error),
         };
-        accepted.then_some(context)
+        accepted.then_some(scope)
     }
 }
 
 impl log::Log for Translator {
     fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        let Some(context) = self.select(metadata) else {
+        let Some(scope) = self.select(metadata) else {
             return false;
         };
-        context.prepare("log.record").is_some()
+        scope.prepare("log.record").is_some()
     }
 
     fn log(&self, record: &log::Record<'_>) {
-        let Some(context) = self.select(record.metadata()) else {
+        let Some(scope) = self.select(record.metadata()) else {
             return;
         };
-        let Some(pending) = context.prepare("log.record") else {
+        let Some(pending) = scope.prepare("log.record") else {
             return;
         };
-        let fields = Context::suppress(|| {
+        let fields = Scope::suppress(|| {
             let mut entries = Entries::default();
             let _ = record.key_values().visit(&mut entries);
             entries.0
         });
-        let mut body = Vec::with_capacity(fields.len() + 5);
+        let mut body = Vec::with_capacity(fields.len() + 2);
         for (key, value) in &fields {
-            let key = key.as_str();
-            match key {
-                "code.file.path" if record.file().is_some() => continue,
-                "code.line.number" if record.line().is_some() => continue,
-                _ => body.push((key, Value::from(value))),
-            }
+            body.push((key.as_str(), Value::from(value)));
         }
-        body.push(("target", Value::Str(record.target())));
         let level = match record.level() {
             Level::Error => "error",
             Level::Warn => "warn",
@@ -85,18 +79,19 @@ impl log::Log for Translator {
         let value = match record.args().as_str() {
             Some(text) => Value::Str(text),
             None => {
-                message = Context::suppress(|| Value::Fmt(*record.args()).to_owned_value());
+                message = Scope::suppress(|| Value::Fmt(*record.args()).to_owned_value());
                 Value::from(&message)
             }
         };
         body.push(("message", value));
-        if let Some(file) = record.file() {
-            body.push(("code.file.path", Value::Str(file)));
-        }
-        if let Some(line) = record.line() {
-            body.push(("code.line.number", line.into()));
-        }
-        pending.emit(Fields(&body));
+        monotelemetry::__private::emit_record(
+            pending,
+            record.target(),
+            record.module_path(),
+            record.file(),
+            record.line(),
+            Fields(&body),
+        );
     }
 
     fn flush(&self) {}
@@ -107,7 +102,7 @@ struct Entries<'a>(BTreeMap<kv::Key<'a>, JsonValue>);
 
 impl<'a> kv::VisitSource<'a> for Entries<'a> {
     fn visit_pair(&mut self, key: kv::Key<'a>, value: kv::Value<'a>) -> Result<(), kv::Error> {
-        if matches!(key.as_str(), "target" | "level" | "message") {
+        if matches!(key.as_str(), "level" | "message") {
             return Ok(());
         }
         self.0.insert(key, Value::serde(&value).to_owned_value());
