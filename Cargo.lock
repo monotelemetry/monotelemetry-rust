@@ -231,6 +231,7 @@ dependencies = [
 name = "examples"
 version = "0.0.0"
 dependencies = [
+ "async-trait",
  "flate2",
  "log",
  "monotelemetry",
@@ -239,9 +240,11 @@ dependencies = [
  "monotelemetry-snapshot",
  "monotelemetry-tracing",
  "monotelemetry-w3c",
+ "opentelemetry-http",
  "opentelemetry-otlp",
  "opentelemetry-proto",
  "prost",
+ "reqwest",
  "serde",
  "serde_json",
  "tokio",

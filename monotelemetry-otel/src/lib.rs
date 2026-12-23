@@ -58,6 +58,10 @@ pub fn resource(source: &Baggage) -> Resource {
 }
 
 impl Sink for OtelSink {
+    fn enabled(&self, _name: &str) -> bool {
+        !opentelemetry::Context::is_current_telemetry_suppressed()
+    }
+
     fn emit(&self, event: &Event<'_>) {
         const MAX_DEPTH: u8 = 24;
 

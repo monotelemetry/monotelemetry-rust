@@ -1,16 +1,23 @@
+use std::cell::Cell;
 use std::io::Read as _;
 use std::time::Duration;
 
 use flate2::read::GzDecoder;
 use monotelemetry::Emitter;
-use monotelemetry::Event;
 use monotelemetry::MemorySink;
 use monotelemetry::Scope;
 use monotelemetry::Sink;
 use monotelemetry_otel::OtelSink;
+use monotelemetry_otel::opentelemetry::Context;
+use monotelemetry_otel::opentelemetry::ContextGuard;
 use monotelemetry_otel::opentelemetry::InstrumentationScope;
 use monotelemetry_otel::opentelemetry_sdk::logs::SdkLoggerProvider;
 use monotelemetry_w3c::Propagator;
+use opentelemetry_http::Bytes;
+use opentelemetry_http::HttpClient;
+use opentelemetry_http::HttpError;
+use opentelemetry_http::Request;
+use opentelemetry_http::Response;
 use opentelemetry_otlp::Compression;
 use opentelemetry_otlp::LogExporter;
 use opentelemetry_otlp::WithExportConfig as _;
@@ -25,6 +32,36 @@ use tokio::io::AsyncReadExt as _;
 use tokio::io::AsyncWriteExt as _;
 use tokio::io::BufReader;
 use tokio::net::TcpListener;
+use tokio::net::TcpStream;
+use tokio::runtime::Builder;
+use tokio::runtime::Handle;
+use tokio::sync::oneshot;
+
+const TIMEOUT: Duration = Duration::from_secs(3);
+
+#[derive(Debug)]
+struct OnRuntime {
+    client: reqwest::Client,
+    handle: Handle,
+}
+
+#[async_trait::async_trait]
+impl HttpClient for OnRuntime {
+    async fn send_bytes(&self, request: Request<Bytes>) -> Result<Response<Bytes>, HttpError> {
+        let client = self.client.clone();
+        self.handle
+            .spawn(async move { client.send_bytes(request).await })
+            .await?
+    }
+}
+
+fn http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .no_proxy()
+        .timeout(TIMEOUT)
+        .build()
+        .unwrap()
+}
 
 fn attribute<'a>(attributes: &'a [KeyValue], key: &str) -> &'a Value {
     attributes
@@ -34,12 +71,12 @@ fn attribute<'a>(attributes: &'a [KeyValue], key: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("missing attribute {key}"))
 }
 
-async fn collect(listener: TcpListener) -> Vec<LogRecord> {
-    let (stream, _) = listener.accept().await.unwrap();
+async fn receive(stream: TcpStream, records: &mut Vec<LogRecord>) {
     let mut io = BufReader::new(stream);
     let mut line = String::new();
     io.read_line(&mut line).await.unwrap();
-    assert!(line.starts_with("POST /v1/logs "));
+    let health = line.starts_with("GET /health ");
+    assert!(health || line.starts_with("POST /v1/logs "));
     let mut size = None;
     loop {
         line.clear();
@@ -51,6 +88,13 @@ async fn collect(listener: TcpListener) -> Vec<LogRecord> {
             size = Some(value.trim().parse::<usize>().unwrap());
         }
     }
+    if health {
+        io.get_mut()
+            .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        return;
+    }
     let mut compressed = vec![0; size.unwrap()];
     io.read_exact(&mut compressed).await.unwrap();
     let mut raw = Vec::new();
@@ -58,7 +102,6 @@ async fn collect(listener: TcpListener) -> Vec<LogRecord> {
         .read_to_end(&mut raw)
         .unwrap();
     let mut request = ExportLogsServiceRequest::decode(raw.as_slice()).unwrap();
-    io.get_mut().write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/x-protobuf\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
     let group = &mut request.resource_logs[0];
     let resource = group.resource.as_ref().unwrap();
     assert_eq!(
@@ -67,32 +110,58 @@ async fn collect(listener: TcpListener) -> Vec<LogRecord> {
     );
     let logs = &mut group.scope_logs[0];
     assert_eq!(logs.scope.as_ref().unwrap().name, "monotelemetry");
-    std::mem::take(&mut logs.log_records)
+    records.append(&mut logs.log_records);
+    let response = b"HTTP/1.1 200 OK\r\n\
+                     Content-Type: application/x-protobuf\r\n\
+                     Content-Length: 0\r\n\
+                     Connection: close\r\n\r\n";
+    io.get_mut().write_all(response).await.unwrap();
 }
 
-fn exportable(event: &Event<'_>) -> bool {
-    let component = event
-        .source
-        .get("component")
-        .and_then(|s| s.split("::").next());
-    !matches!(
-        component,
-        Some("reqwest" | "hyper" | "hyper_util" | "tonic" | "h2" | "tower" | "rustls")
-    )
+fn main() {
+    thread_local! {
+        static SUPPRESSION: Cell<Option<ContextGuard>> = const { Cell::new(None) };
+    }
+
+    let export = Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .on_thread_start(|| SUPPRESSION.set(Some(Context::enter_telemetry_suppressed_scope())))
+        .on_thread_stop(|| drop(SUPPRESSION.take()))
+        .build()
+        .unwrap();
+    let http = {
+        let _entered = export.enter();
+        OnRuntime {
+            client: http_client(),
+            handle: export.handle().clone(),
+        }
+    };
+    let app = Builder::new_current_thread().enable_all().build().unwrap();
+    app.block_on(run(http));
 }
 
-#[tokio::main(flavor = "current_thread")]
-async fn main() {
+async fn run(http: OnRuntime) {
     monotelemetry_log::Translator::new().install().unwrap();
     monotelemetry_tracing::Translator::new().install().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let collector = tokio::spawn(collect(listener));
+    let (stop, mut stopped) = oneshot::channel();
+    let collector = tokio::spawn(async move {
+        let mut records = Vec::new();
+        loop {
+            tokio::select! {
+                connection = listener.accept() => receive(connection.unwrap().0, &mut records).await,
+                _ = &mut stopped => return records,
+            }
+        }
+    });
     let exporter = LogExporter::builder()
         .with_http()
+        .with_http_client(http)
         .with_endpoint(format!("http://{addr}/v1/logs"))
         .with_compression(Compression::Gzip)
-        .with_timeout(Duration::from_secs(3))
+        .with_timeout(TIMEOUT)
         .build()
         .unwrap();
     let emitter = Emitter::builder()
@@ -105,15 +174,24 @@ async fn main() {
     let scope = InstrumentationScope::builder("monotelemetry").build();
     let memory = MemorySink::new();
     emitter
-        .sink(OtelSink::new(scope, provider.clone()).filter(exportable))
+        .sink(OtelSink::new(scope, provider.clone()))
         .sink(
             memory
                 .clone()
-                .filter(|event| event.context.get("trace_id").is_some()),
+                .filter(|_| !Context::is_current_telemetry_suppressed()),
         )
         .build()
         .install()
         .unwrap();
+
+    http_client()
+        .get(format!("http://{addr}/health"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+
     let request = Scope::current();
     let incoming = Propagator::default().with_trace_context().extract(
         request.context(),
@@ -123,7 +201,6 @@ async fn main() {
     request
         .with_context(incoming)
         .bind(async {
-            log::debug!(target: "reqwest::connect", "connecting to upstream");
             monotelemetry::event!("ingest.started", level = "info");
             log::info!(target: "db::pool", rows = 1_000u64; "read batch");
             tokio::spawn(Scope::current().bind(async {
@@ -136,18 +213,40 @@ async fn main() {
             monotelemetry::event!("ingest.finished", outcome = "ok", rows = 1_000u64);
         })
         .await;
-    tokio::task::spawn_blocking(move || provider.shutdown())
+
+    let mut events = memory.take();
+    tokio::task::spawn_blocking(move || {
+        let _guard = Context::enter_telemetry_suppressed_scope();
+        provider.force_flush().unwrap();
+        provider.shutdown().unwrap();
+    })
+    .await
+    .unwrap();
+    stop.send(()).unwrap();
+    let mut records = tokio::time::timeout(TIMEOUT, collector)
         .await
         .unwrap()
         .unwrap();
-    let records = tokio::time::timeout(Duration::from_secs(3), collector)
-        .await
-        .unwrap()
-        .unwrap();
-    let events = memory.take();
-    let (connection, events) = events.split_first().unwrap();
-    assert_eq!(connection.source.get("component"), Some("reqwest::connect"));
-    assert_eq!(connection.body["level"], "debug");
+    assert!(memory.take().is_empty());
+    assert_eq!(records.len(), events.len());
+    let mut saw_reqwest = false;
+    for (event, record) in events.iter().zip(&records) {
+        let component = event.source.get("component").unwrap();
+        saw_reqwest |= component.starts_with("reqwest::");
+        assert_eq!(record.event_name, event.name);
+        assert_eq!(
+            i128::from(record.time_unix_nano),
+            event.time.as_nanosecond()
+        );
+        assert_eq!(
+            attribute(&record.attributes, "component"),
+            &Value::StringValue(component.into())
+        );
+    }
+    assert!(saw_reqwest);
+
+    records.retain(|record| !record.trace_id.is_empty());
+    events.retain(|event| event.context.get("trace_id").is_some());
     let expected = [
         ("ingest.started", "INFO"),
         ("log.record", "INFO"),
@@ -179,11 +278,6 @@ async fn main() {
     assert_eq!(records[0].trace_id.len(), 16);
     for (i, (name, severity)) in expected.into_iter().enumerate() {
         let record = &records[i];
-        assert_eq!(record.event_name, name);
-        assert_eq!(
-            i128::from(record.time_unix_nano),
-            events[i].time.as_nanosecond()
-        );
         assert!(
             record
                 .attributes
@@ -196,10 +290,6 @@ async fn main() {
             module_path!()
         };
         assert_eq!(events[i].source.get("component"), Some(component));
-        assert_eq!(
-            attribute(&record.attributes, "component"),
-            &Value::StringValue(component.into())
-        );
         let line = events[i]
             .source
             .get("location")

@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use monotelemetry::Emitter;
 use monotelemetry::Fields;
+use monotelemetry::MemorySink;
 use monotelemetry::Scope;
 use monotelemetry::Value;
 use monotelemetry_otel::OtelSink;
@@ -43,6 +44,42 @@ fn attributes(record: &SdkLogRecord) -> HashMap<&str, &AnyValue> {
         assert!(attrs.insert(key.as_str(), value).is_none(), "{key}");
     }
     attrs
+}
+
+#[test]
+fn otel_suppression_skips_field_evaluation_without_silencing_other_sinks() {
+    let exporter = InMemoryLogExporter::default();
+    let provider = SdkLoggerProvider::builder()
+        .with_simple_exporter(exporter.clone())
+        .build();
+    let otel = OtelSink::new(InstrumentationScope::builder("app").build(), provider);
+    let only_otel = Emitter::builder().sink(otel.clone()).build();
+    let memory = MemorySink::new();
+    let both = Emitter::builder().sink(otel).sink(memory.clone()).build();
+
+    {
+        let _guard = opentelemetry::Context::enter_telemetry_suppressed_scope();
+        let mut evaluated = false;
+        only_otel.scope().run(|| {
+            monotelemetry::event!(
+                "export",
+                bytes = {
+                    evaluated = true;
+                    42
+                }
+            );
+        });
+        assert!(!evaluated);
+        both.scope().run(|| monotelemetry::event!("transport"));
+    }
+    only_otel.scope().run(|| monotelemetry::event!("business"));
+
+    let events = memory.take();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].name, "transport");
+    let logs = exporter.get_emitted_logs().unwrap();
+    assert_eq!(logs.len(), 1);
+    assert_eq!(logs[0].record.event_name(), Some("business"));
 }
 
 #[test]

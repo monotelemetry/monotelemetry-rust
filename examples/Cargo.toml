@@ -7,6 +7,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+async-trait = { workspace = true }
 flate2 = { workspace = true }
 log = { workspace = true, features = ["kv", "std"] }
 monotelemetry = { workspace = true }
@@ -15,16 +16,19 @@ monotelemetry-otel = { workspace = true }
 monotelemetry-snapshot = { workspace = true }
 monotelemetry-tracing = { workspace = true }
 monotelemetry-w3c = { workspace = true }
+opentelemetry-http = { workspace = true, features = ["reqwest"] }
 opentelemetry-otlp = { workspace = true, features = ["gzip-http"] }
 opentelemetry-proto = { workspace = true }
 prost = { workspace = true }
+reqwest = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = [
   "io-util",
   "macros",
   "net",
-  "rt",
+  "rt-multi-thread",
+  "sync",
   "time",
 ] }
 tracing = { workspace = true }
