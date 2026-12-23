@@ -76,7 +76,7 @@ impl Serialize for Fields<'_> {
 pub struct Event<'a> {
     pub time: Timestamp,
     pub name: &'static str,
-    pub resource: &'a Baggage,
+    pub source: &'a Baggage,
     pub context: &'a Baggage,
     pub body: Fields<'a>,
 }
@@ -90,7 +90,7 @@ impl Event<'_> {
         OwnedEvent {
             time: self.time,
             name: self.name.to_owned(),
-            resource: self.resource.clone(),
+            source: self.source.clone(),
             context: self.context.clone(),
             body,
         }
@@ -101,7 +101,7 @@ impl Event<'_> {
 pub struct OwnedEvent {
     pub time: Timestamp,
     pub name: String,
-    pub resource: Baggage,
+    pub source: Baggage,
     pub context: Baggage,
     pub body: serde_json::Map<String, serde_json::Value>,
 }

@@ -64,8 +64,8 @@ fn main() {
     });
 
     let emitter = Emitter::builder()
-        .resource("service", "query")
-        .sink(CountingSink(AtomicU64::new(0)).filter(|name| name != "query.plan"))
+        .source("service", "query")
+        .sink(CountingSink(AtomicU64::new(0)).filter_name(|name| name != "query.plan"))
         .build();
     let query = emitter.scope().with("query_id", "q42");
     query.run(|| {
@@ -104,14 +104,14 @@ fn main() {
 
     let mut worker = Emitter::builder().sink(CountingSink(AtomicU64::new(0)));
     for i in 0..32 {
-        worker = worker.resource(format!("field_{i}"), i);
+        worker = worker.source(format!("field_{i}"), i);
     }
     let mut request = worker.build().scope();
     for i in 0..16 {
         request = request.with(format!("field_{i}"), i);
     }
     request.run(|| {
-        bench("event_with_large_resource", 500_000, || {
+        bench("event_with_large_source", 500_000, || {
             monotelemetry::event!("partition.read", rows = black_box(42u64));
         });
         bench("extend_large_context", 100_000, || {
@@ -132,7 +132,7 @@ fn main() {
     });
 
     let json = Emitter::builder()
-        .resource("service", "query")
+        .source("service", "query")
         .sink(JsonSink::new(DiscardWriter))
         .build();
     json.scope().with("query_id", "q42").run(|| {

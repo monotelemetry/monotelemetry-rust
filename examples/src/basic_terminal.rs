@@ -14,12 +14,12 @@ struct Stats {
 
 fn main() {
     Emitter::builder()
-        .resource("service", "query")
-        .resource("instance_id", "api-0")
+        .source("service", "query")
+        .source("instance_id", "api-0")
         .sink(
             TerminalSink::new()
-                .show_resource(true)
-                .filter(|name| name != "query.plan"),
+                .show_source(true)
+                .filter_name(|name| name != "query.plan"),
         )
         .build()
         .install()

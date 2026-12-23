@@ -2,8 +2,8 @@ use log::Log as _;
 use monotelemetry::Emitter;
 use monotelemetry::MemorySink;
 use monotelemetry::Sink;
-use monotelemetry_tracing::Level;
 use monotelemetry_tracing::Translator;
+use tracing::Level;
 use tracing_log::LogTracer;
 use tracing_subscriber::layer::SubscriberExt as _;
 
@@ -11,11 +11,9 @@ use tracing_subscriber::layer::SubscriberExt as _;
 fn log_records_have_the_same_name_and_fields_through_either_route() {
     let memory = MemorySink::new();
     let emitter = Emitter::builder()
-        .sink(memory.clone().filter(|name| name == "log.record"))
+        .sink(memory.clone().filter_name(|name| name == "log.record"))
         .build();
-    let translator =
-        Translator::new().filter(|target, level| target == "sqlx::pool" && level == Level::WARN);
-    let subscriber = tracing_subscriber::registry().with(translator.layer());
+    let subscriber = tracing_subscriber::registry().with(Translator::new().layer());
     let direct = monotelemetry_log::Translator::new();
     let forwarded = LogTracer::new();
     let record = log::Record::builder()
@@ -32,26 +30,29 @@ fn log_records_have_the_same_name_and_fields_through_either_route() {
             assert!(forwarded.enabled(record.metadata()));
             forwarded.log(&record);
             let other = log::Record::builder()
-                .level(log::Level::Warn)
+                .level(log::Level::Trace)
                 .target("http")
                 .build();
+            assert!(forwarded.enabled(other.metadata()));
             forwarded.log(&other);
         });
     });
     let events = memory.take();
-    assert_eq!(events.len(), 2);
+    assert_eq!(events.len(), 3);
+    assert_eq!(events[2].source.get("component"), Some("http"));
+    assert_eq!(events[2].body["level"], "trace");
     assert_eq!(events[0].name, "log.record");
-    assert_eq!(events[0].resource.get("source"), Some("sqlx::pool"));
+    assert_eq!(events[0].source.get("component"), Some("sqlx::pool"));
     assert_eq!(events[1].name, events[0].name);
     assert_eq!(events[1].context.get("request"), Some("req-1"));
     assert_eq!(events[1].body, events[0].body);
     assert_eq!(events[1].body["message"], "connection lost");
-    assert_eq!(events[1].resource, events[0].resource);
-    assert_eq!(events[1].resource.get("location"), Some("pool.rs:27"));
+    assert_eq!(events[1].source, events[0].source);
+    assert_eq!(events[1].source.get("location"), Some("pool.rs:27"));
 }
 
 #[test]
-fn resource_and_body_fields_are_independent_across_translators() {
+fn source_and_body_fields_are_independent_across_translators() {
     let memory = MemorySink::new();
     let ctx = Emitter::builder().sink(memory.clone()).build().scope();
     let subscriber = tracing_subscriber::registry().with(Translator::new().layer());
@@ -61,6 +62,7 @@ fn resource_and_body_fields_are_independent_across_translators() {
                 target: "db::pool",
                 target = "orders",
                 source = "customer",
+                component = "cart",
                 location = "east",
                 level = 42,
                 message = "shadowed",
@@ -74,6 +76,7 @@ fn resource_and_body_fields_are_independent_across_translators() {
             let fields = [
                 ("target", log::kv::Value::from("orders")),
                 ("source", log::kv::Value::from("customer")),
+                ("component", log::kv::Value::from("cart")),
                 ("location", log::kv::Value::from("east")),
                 ("level", log::kv::Value::from(42)),
                 ("message", log::kv::Value::from("shadowed")),
@@ -97,16 +100,17 @@ fn resource_and_body_fields_are_independent_across_translators() {
     assert_eq!(events[0].body["code.line.number"], 0);
     assert!(
         events[0]
-            .resource
+            .source
             .get("location")
             .unwrap()
             .starts_with(concat!(file!(), ":"))
     );
     for event in events {
         assert_eq!(event.name, "log.record");
-        assert_eq!(event.resource.get("source"), Some("db::pool"));
+        assert_eq!(event.source.get("component"), Some("db::pool"));
         assert_eq!(event.body["target"], "orders");
         assert_eq!(event.body["source"], "customer");
+        assert_eq!(event.body["component"], "cart");
         assert_eq!(event.body["location"], "east");
         assert_eq!(event.body["level"], "info");
         assert_eq!(event.body["message"], "read 12");
@@ -117,22 +121,9 @@ fn resource_and_body_fields_are_independent_across_translators() {
 }
 
 #[test]
-fn probes_and_sink_order_do_not_change_stateful_sampling() {
+fn probes_and_sink_order_do_not_change_event_filtering() {
     use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering;
-
-    struct EveryOther {
-        index: AtomicUsize,
-        kept: MemorySink,
-    }
-
-    impl Sink for EveryOther {
-        fn emit(&self, event: &monotelemetry::Event<'_>) {
-            if self.index.fetch_add(1, Ordering::Relaxed).is_multiple_of(2) {
-                self.kept.emit(event);
-            }
-        }
-    }
 
     let translator = monotelemetry_log::Translator::new();
     let subscriber = tracing_subscriber::registry().with(Translator::new().layer());
@@ -140,11 +131,11 @@ fn probes_and_sink_order_do_not_change_stateful_sampling() {
         for first in [true, false] {
             let kept = MemorySink::new();
             let all = MemorySink::new();
-            let sampled = EveryOther {
-                index: AtomicUsize::new(0),
-                kept: kept.clone(),
-            }
-            .filter(|name| name == "log.record");
+            let index = AtomicUsize::new(0);
+            let sampled = kept
+                .clone()
+                .filter_name(|name| name == "log.record")
+                .filter(move |_| index.fetch_add(1, Ordering::Relaxed).is_multiple_of(2));
             let builder = Emitter::builder();
             let emitter = if first {
                 builder.sink(sampled).sink(all.clone())
@@ -187,12 +178,12 @@ fn a_custom_sink_reads_the_same_scalar_types_from_all_three_sources() {
     impl monotelemetry::Sink for Check {
         fn emit(&self, event: &monotelemetry::Event<'_>) {
             assert_eq!(event.name, "log.record");
-            let source = if self.0.load(Ordering::Relaxed) == 0 {
+            let component = if self.0.load(Ordering::Relaxed) == 0 {
                 module_path!()
             } else {
                 "db::query"
             };
-            assert_eq!(event.resource.get("source"), Some(source));
+            assert_eq!(event.source.get("component"), Some(component));
             assert!(event.body.get("target").is_none());
             assert_eq!(event.body.get("rows").unwrap().as_u64(), Some(7));
             assert_eq!(event.body.get("cached").unwrap().as_bool(), Some(true));

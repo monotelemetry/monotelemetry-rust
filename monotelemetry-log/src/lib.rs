@@ -1,28 +1,18 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
-pub use log::Level;
+use log::Level;
 use log::kv;
 use monotelemetry::Fields;
 use monotelemetry::Scope;
 use monotelemetry::Value;
 use serde_json::Value as JsonValue;
 
-type Filter = dyn Fn(&str, Level) -> bool + Send + Sync;
-
-#[derive(Clone, Default)]
-pub struct Translator {
-    filter: Option<Arc<Filter>>,
-}
+#[derive(Clone, Copy, Default)]
+pub struct Translator;
 
 impl Translator {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn filter(mut self, accept: impl Fn(&str, Level) -> bool + Send + Sync + 'static) -> Self {
-        self.filter = Some(Arc::new(accept));
-        self
+    pub const fn new() -> Self {
+        Self
     }
 
     pub fn install(self) -> Result<(), log::SetLoggerError> {
@@ -30,29 +20,18 @@ impl Translator {
         log::set_max_level(log::LevelFilter::Trace);
         Ok(())
     }
-
-    fn select(&self, metadata: &log::Metadata<'_>) -> Option<Scope> {
-        let scope = Scope::current_if_enabled()?;
-        let target = metadata.target();
-        let level = metadata.level();
-        let accepted = match &self.filter {
-            Some(accept) => Scope::suppress(|| accept(target, level)),
-            None => matches!(level, Level::Info | Level::Warn | Level::Error),
-        };
-        accepted.then_some(scope)
-    }
 }
 
 impl log::Log for Translator {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        let Some(scope) = self.select(metadata) else {
+    fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+        let Some(scope) = Scope::current_if_enabled() else {
             return false;
         };
         scope.prepare("log.record").is_some()
     }
 
     fn log(&self, record: &log::Record<'_>) {
-        let Some(scope) = self.select(record.metadata()) else {
+        let Some(scope) = Scope::current_if_enabled() else {
             return;
         };
         let Some(pending) = scope.prepare("log.record") else {

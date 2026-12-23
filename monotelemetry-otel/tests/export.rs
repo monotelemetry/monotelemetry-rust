@@ -49,11 +49,11 @@ fn attributes(record: &SdkLogRecord) -> HashMap<&str, &AnyValue> {
 fn application_controls_a_shared_provider_across_scopes() {
     let exporter = InMemoryLogExporter::default();
     let shop = Emitter::builder()
-        .resource("service", "checkout")
-        .resource("env", "prod");
+        .source("service", "checkout")
+        .source("env", "prod");
     let provider = SdkLoggerProvider::builder()
         .with_batch_exporter(exporter.clone())
-        .with_resource(monotelemetry_otel::resource(shop.resources()))
+        .with_resource(monotelemetry_otel::resource(shop.source_fields()))
         .build();
     let app = InstrumentationScope::builder("app")
         .with_version("1.0")
@@ -98,30 +98,34 @@ fn callsites_are_per_record_and_explicit_body_attributes_take_precedence() {
     let line = std::cell::Cell::new(0);
     let records = capture(|scope| {
         scope
-            .with("source", "outside")
+            .with("source", "upstream")
+            .with("component", "outside")
             .with("code.line.number", "shadowed")
             .run(|| {
                 line.set(line!() + 1);
                 monotelemetry::event!("native");
                 monotelemetry::event!(
                     "custom",
-                    source = "inside",
+                    source = "customer",
+                    component = "inside",
                     "code.file.path" = "db.rs",
                     "code.line.number" = 12
                 );
             });
     });
     let attrs = attributes(&records[0]);
-    assert_eq!(attrs.len(), 3);
-    assert_eq!(attrs["source"], &AnyValue::from(module_path!()));
+    assert_eq!(attrs.len(), 4);
+    assert_eq!(attrs["source"], &AnyValue::from("upstream"));
+    assert_eq!(attrs["component"], &AnyValue::from(module_path!()));
     assert_eq!(attrs["code.file.path"], &AnyValue::from(file!()));
     assert_eq!(
         attrs["code.line.number"],
         &AnyValue::Int(i64::from(line.get()))
     );
     let attrs = attributes(&records[1]);
-    assert_eq!(attrs.len(), 3);
-    assert_eq!(attrs["source"], &AnyValue::from("inside"));
+    assert_eq!(attrs.len(), 4);
+    assert_eq!(attrs["source"], &AnyValue::from("customer"));
+    assert_eq!(attrs["component"], &AnyValue::from("inside"));
     assert_eq!(attrs["code.file.path"], &AnyValue::from("db.rs"));
     assert_eq!(attrs["code.line.number"], &AnyValue::Int(12));
 }
@@ -135,10 +139,10 @@ fn locations_preserve_drive_letters_and_partial_metadata() {
     let sink = OtelSink::new(InstrumentationScope::builder("db").build(), provider);
     for location in [r"C:\src\db.rs:42", "pool.rs", ":7"] {
         let emitter = Emitter::builder()
-            .resource("source", "driver")
-            .resource("location", location);
-        let resource = monotelemetry_otel::resource(emitter.resources());
-        assert_eq!(resource.get(&Key::new("source")), None);
+            .source("component", "driver")
+            .source("location", location);
+        let resource = monotelemetry_otel::resource(emitter.source_fields());
+        assert_eq!(resource.get(&Key::new("component")), None);
         assert_eq!(resource.get(&Key::new("location")), None);
         emitter
             .sink(sink.clone())
@@ -148,7 +152,7 @@ fn locations_preserve_drive_letters_and_partial_metadata() {
     }
     let logs = exporter.get_emitted_logs().unwrap();
     let attrs = attributes(&logs[0].record);
-    assert_eq!(attrs["source"], &AnyValue::from("driver"));
+    assert_eq!(attrs["component"], &AnyValue::from("driver"));
     assert_eq!(attrs["code.file.path"], &AnyValue::from(r"C:\src\db.rs"));
     assert_eq!(attrs["code.line.number"], &AnyValue::Int(42));
     let attrs = attributes(&logs[1].record);
@@ -204,7 +208,7 @@ fn typed_fields_and_trace_context_reach_the_exporter_without_duplicate_keys() {
         assert!(trace.trace_flags.unwrap().is_sampled());
         let attrs = attributes(&record);
         assert_eq!(attrs.len(), 7);
-        assert_eq!(attrs["source"], &AnyValue::from(module_path!()));
+        assert_eq!(attrs["component"], &AnyValue::from(module_path!()));
         assert_eq!(attrs["span_id"], &AnyValue::from("22".repeat(8)));
         assert_eq!(attrs["parent_id"], &AnyValue::from("parent"));
         assert_eq!(attrs["tenant"], &AnyValue::from("inside"));

@@ -3,8 +3,10 @@ use std::time::Duration;
 
 use flate2::read::GzDecoder;
 use monotelemetry::Emitter;
+use monotelemetry::Event;
 use monotelemetry::MemorySink;
 use monotelemetry::Scope;
+use monotelemetry::Sink;
 use monotelemetry_otel::OtelSink;
 use monotelemetry_otel::opentelemetry::InstrumentationScope;
 use monotelemetry_otel::opentelemetry_sdk::logs::SdkLoggerProvider;
@@ -68,17 +70,21 @@ async fn collect(listener: TcpListener) -> Vec<LogRecord> {
     std::mem::take(&mut logs.log_records)
 }
 
+fn exportable(event: &Event<'_>) -> bool {
+    let component = event
+        .source
+        .get("component")
+        .and_then(|s| s.split("::").next());
+    !matches!(
+        component,
+        Some("reqwest" | "hyper" | "hyper_util" | "tonic" | "h2" | "tower" | "rustls")
+    )
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
-    monotelemetry_log::Translator::new()
-        .filter(|target, level| target == "db::pool" && level == log::Level::Info)
-        .install()
-        .unwrap();
-    monotelemetry_tracing::Translator::new()
-        .filter(|target, level| target == "db::pool" && level == tracing::Level::WARN)
-        .with_span_fields()
-        .install()
-        .unwrap();
+    monotelemetry_log::Translator::new().install().unwrap();
+    monotelemetry_tracing::Translator::new().install().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let collector = tokio::spawn(collect(listener));
@@ -89,16 +95,22 @@ async fn main() {
         .with_timeout(Duration::from_secs(3))
         .build()
         .unwrap();
-    let emitter = Emitter::builder().resource("service", "ingest");
+    let emitter = Emitter::builder()
+        .source("component", module_path!())
+        .source("service", "ingest");
     let provider = SdkLoggerProvider::builder()
-        .with_resource(monotelemetry_otel::resource(emitter.resources()))
+        .with_resource(monotelemetry_otel::resource(emitter.source_fields()))
         .with_batch_exporter(exporter)
         .build();
     let scope = InstrumentationScope::builder("monotelemetry").build();
     let memory = MemorySink::new();
     emitter
-        .sink(OtelSink::new(scope, provider.clone()))
-        .sink(memory.clone())
+        .sink(OtelSink::new(scope, provider.clone()).filter(exportable))
+        .sink(
+            memory
+                .clone()
+                .filter(|event| event.context.get("trace_id").is_some()),
+        )
         .build()
         .install()
         .unwrap();
@@ -111,6 +123,7 @@ async fn main() {
     request
         .with_context(incoming)
         .bind(async {
+            log::debug!(target: "reqwest::connect", "connecting to upstream");
             monotelemetry::event!("ingest.started", level = "info");
             log::info!(target: "db::pool", rows = 1_000u64; "read batch");
             tokio::spawn(Scope::current().bind(async {
@@ -132,6 +145,9 @@ async fn main() {
         .unwrap()
         .unwrap();
     let events = memory.take();
+    let (connection, events) = events.split_first().unwrap();
+    assert_eq!(connection.source.get("component"), Some("reqwest::connect"));
+    assert_eq!(connection.body["level"], "debug");
     let expected = [
         ("ingest.started", "INFO"),
         ("log.record", "INFO"),
@@ -174,18 +190,18 @@ async fn main() {
                 .iter()
                 .all(|attr| attr.key != "event.name")
         );
-        let source = if matches!(name, "log.record" | "retry") {
+        let component = if matches!(name, "log.record" | "retry") {
             "db::pool"
         } else {
             module_path!()
         };
-        assert_eq!(events[i].resource.get("source"), Some(source));
+        assert_eq!(events[i].source.get("component"), Some(component));
         assert_eq!(
-            attribute(&record.attributes, "source"),
-            &Value::StringValue(source.into())
+            attribute(&record.attributes, "component"),
+            &Value::StringValue(component.into())
         );
         let line = events[i]
-            .resource
+            .source
             .get("location")
             .unwrap()
             .strip_prefix(concat!(file!(), ":"))
@@ -205,7 +221,7 @@ async fn main() {
         assert_eq!(events[i].context, events[0].context);
         assert!(record.span_id.iter().all(|byte| *byte == 0));
         assert_eq!(events[i].name, name);
-        assert_eq!(events[i].resource.get("service"), Some("ingest"));
+        assert_eq!(events[i].source.get("service"), Some("ingest"));
         println!("{record:?}");
     }
 }

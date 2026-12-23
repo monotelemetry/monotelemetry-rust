@@ -7,7 +7,7 @@ use monotelemetry::Emitter;
 use monotelemetry::MemorySink;
 use monotelemetry::Scope;
 use monotelemetry::Sink;
-use monotelemetry_tracing::Level;
+use monotelemetry::Value;
 use monotelemetry_tracing::Translator;
 use tracing::Subscriber;
 use tracing::subscriber::with_default;
@@ -17,14 +17,16 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::registry;
 
 #[test]
-fn only_selected_source_levels_are_forwarded() {
+fn sinks_can_exclude_specific_levels_without_losing_unleveled_events() {
     let memory = MemorySink::new();
-    let emitter = Emitter::builder().sink(memory.clone()).build();
-    let subscriber = registry().with(
-        Translator::new()
-            .filter(|_, level| matches!(level, Level::TRACE | Level::WARN))
-            .layer(),
-    );
+    let selected = MemorySink::new();
+    let emitter = Emitter::builder()
+        .sink(memory.clone())
+        .sink(selected.clone().filter(|event| {
+            !matches!(event.body.get("level"), Some(Value::Str("trace" | "debug")))
+        }))
+        .build();
+    let subscriber = registry().with(Translator::new().layer());
     with_default(subscriber, || {
         emitter.scope().run(|| {
             tracing::trace!("trace");
@@ -37,55 +39,96 @@ fn only_selected_source_levels_are_forwarded() {
         });
     });
     let events = memory.take();
-    assert_eq!(events.len(), 4);
-    assert_eq!(events[0].body["level"], "trace");
-    assert_eq!(events[1].body["level"], "warn");
-    assert_eq!(events[2].name, "failed");
-    assert_eq!(events[2].resource.get("source"), Some("game"));
-    assert_eq!(events[2].body["level"], "warn");
-    assert_eq!(events[2].body["message"], "no moves");
-    assert_eq!(events[3].name, "order.paid");
-    assert!(!events[3].body.contains_key("level"));
+    assert_eq!(events.len(), 7);
+    for (event, level) in events
+        .iter()
+        .zip(["trace", "debug", "info", "warn", "error"])
+    {
+        assert_eq!(event.body["level"], level);
+    }
+    assert_eq!(events[5].name, "failed");
+    assert_eq!(events[5].source.get("component"), Some("game"));
+    assert_eq!(events[5].body["level"], "warn");
+    assert_eq!(events[5].body["message"], "no moves");
+    assert_eq!(events[6].name, "order.paid");
+    assert!(!events[6].body.contains_key("level"));
+    assert_eq!(selected.take(), events[2..]);
 }
 
 #[test]
 fn the_translator_does_not_filter_sibling_layers() {
     #[derive(Clone, Default)]
-    struct Sibling(Arc<AtomicUsize>);
+    struct Sibling {
+        spans: Arc<AtomicUsize>,
+        updates: Arc<AtomicUsize>,
+        events: Arc<AtomicUsize>,
+    }
 
     impl<S: Subscriber> Layer<S> for Sibling {
+        fn on_new_span(
+            &self,
+            _: &tracing::span::Attributes<'_>,
+            _: &tracing::Id,
+            _: layer::Context<'_, S>,
+        ) {
+            self.spans.fetch_add(1, Ordering::Relaxed);
+        }
+
+        fn on_record(
+            &self,
+            _: &tracing::Id,
+            _: &tracing::span::Record<'_>,
+            _: layer::Context<'_, S>,
+        ) {
+            self.updates.fetch_add(1, Ordering::Relaxed);
+        }
+
         fn on_event(&self, _: &tracing::Event<'_>, _: layer::Context<'_, S>) {
-            self.0.fetch_add(1, Ordering::Relaxed);
+            self.events.fetch_add(1, Ordering::Relaxed);
         }
     }
 
     let memory = MemorySink::new();
     let emitter = Emitter::builder()
-        .sink(memory.clone().filter(|name| name == "log.record"))
+        .sink(
+            memory
+                .clone()
+                .filter_name(|name| name == "log.record")
+                .filter(|event| {
+                    event.source.get("component") == Some("db::pool")
+                        && matches!(event.body.get("level"), Some(Value::Str("info")))
+                }),
+        )
         .build();
     let sibling = Sibling::default();
-    let translator =
-        Translator::new().filter(|target, level| target == "db::pool" && level == Level::INFO);
+    let translator = Translator::new();
     let emit = || {
         let record = || tracing::info!(target: "db::pool", "connected");
+        let request = tracing::info_span!("request", request_id = tracing::field::Empty);
+        request.record("request_id", "r1");
         record();
         emitter.scope().run(|| {
-            let _span = tracing::info_span!("session", user_id = 42).entered();
+            let _request = request.enter();
+            let session = tracing::info_span!("session", user_id = tracing::field::Empty);
+            session.record("user_id", 42);
+            let _session = session.enter();
             record();
             tracing::debug!(target: "db::pool", "debug");
             tracing::warn!(target: "other::pool", "warning");
+            tracing::info!(name: "db.query", target: "db::pool", "read");
         });
-        assert_eq!(sibling.0.swap(0, Ordering::Relaxed), 4);
+        assert_eq!(sibling.spans.swap(0, Ordering::Relaxed), 2);
+        assert_eq!(sibling.updates.swap(0, Ordering::Relaxed), 2);
+        assert_eq!(sibling.events.swap(0, Ordering::Relaxed), 5);
         let events = memory.take();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].name, "log.record");
-        assert_eq!(events[0].resource.get("source"), Some("db::pool"));
-        assert!(!events[0].body.contains_key("user_id"));
+        assert_eq!(events[0].source.get("component"), Some("db::pool"));
+        assert_eq!(events[0].body["user_id"], 42);
+        assert!(!events[0].body.contains_key("request_id"));
     };
     with_default(
-        registry()
-            .with(translator.clone().layer())
-            .with(sibling.clone()),
+        registry().with(translator.layer()).with(sibling.clone()),
         emit,
     );
     with_default(
@@ -98,33 +141,37 @@ fn the_translator_does_not_filter_sibling_layers() {
 fn explicit_names_and_raw_targets_are_independent() {
     let memory = MemorySink::new();
     let emitter = Emitter::builder().sink(memory.clone()).build();
-    let translator =
-        Translator::new().filter(|target, level| target == "sqlx::pool" && level == Level::INFO);
-    let subscriber = registry().with(translator.layer());
+    let subscriber = registry().with(Translator::new().layer());
     with_default(subscriber, || {
         emitter.scope().run(|| {
             tracing::info!(target: "sqlx::pool", "ready");
             tracing::info!(name: "acquire", target: "sqlx::pool", duration_ms = 12);
             tracing::info!(name: "sqlx::pool::release", target: "sqlx::pool", "released");
             tracing::info!(name: "sqlx.pool", target: "sqlx::pool", "closed");
-            tracing::info!(name: "sqlx.pool.acquire", target: "unrelated", "ignored");
-            tracing::warn!(target: "sqlx::pool", "ignored");
+            tracing::info!(name: "sqlx.pool.acquire", target: "unrelated", "opened");
         });
     });
     let events = memory.take();
     assert_eq!(
         events.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
-        ["log.record", "acquire", "sqlx::pool::release", "sqlx.pool"]
+        [
+            "log.record",
+            "acquire",
+            "sqlx::pool::release",
+            "sqlx.pool",
+            "sqlx.pool.acquire"
+        ]
     );
     assert!(
-        events
+        events[..4]
             .iter()
-            .all(|e| e.resource.get("source") == Some("sqlx::pool"))
+            .all(|e| e.source.get("component") == Some("sqlx::pool"))
     );
+    assert_eq!(events[4].source.get("component"), Some("unrelated"));
     assert_eq!(events[1].body["duration_ms"], 12);
     assert!(
         events[0]
-            .resource
+            .source
             .get("location")
             .unwrap()
             .starts_with(concat!(file!(), ":"))
@@ -132,17 +179,20 @@ fn explicit_names_and_raw_targets_are_independent() {
 }
 
 #[test]
-fn span_fields_are_opt_in_and_never_override_event_fields() {
+fn events_inherit_span_fields_with_the_nearest_value_taking_precedence() {
     let memory = MemorySink::new();
     let emitter = Emitter::builder().sink(memory.clone()).build();
-    let translator =
-        Translator::new().filter(|target, level| target == "db" && level == Level::WARN);
-    let subscriber = registry().with(translator.with_span_fields().layer());
+    let subscriber = registry().with(Translator::new().layer());
     with_default(subscriber, || {
         emitter.scope().run(|| {
-            let _request =
-                tracing::info_span!("request", order = 1, tenant = "root", level = "info")
-                    .entered();
+            let _request = tracing::info_span!(
+                "request",
+                request_id = "r1",
+                order = 1,
+                tenant = "root",
+                level = "info"
+            )
+            .entered();
             let _detail =
                 tracing::debug_span!("detail", order = 2, region = "eu", message = "scope")
                     .entered();
@@ -153,12 +203,36 @@ fn span_fields_are_opt_in_and_never_override_event_fields() {
     let events = memory.take();
     assert_eq!(events.len(), 2);
     let body = &events[0].body;
+    assert_eq!(body["request_id"], "r1");
     assert_eq!(body["level"], "warn");
     assert_eq!(body["order"], 2);
     assert_eq!(body["region"], "eu");
     assert_eq!(body["tenant"], "event");
     assert!(!body.contains_key("message"));
     assert!(events[1].body.is_empty());
+}
+
+#[test]
+fn inherited_fields_follow_the_event_parent() {
+    let memory = MemorySink::new();
+    let emitter = Emitter::builder().sink(memory.clone()).build();
+    let subscriber = registry().with(Translator::new().layer());
+    with_default(subscriber, || {
+        emitter.scope().run(|| {
+            let parent = tracing::info_span!("request", request_id = "r1");
+            let _other = tracing::info_span!("worker", worker_id = 2).entered();
+            tracing::info!(parent: &parent, "started");
+            parent.record("request_id", "r2");
+            tracing::info!(parent: &parent, "finished");
+            tracing::info!(parent: None, "detached");
+        });
+    });
+    let events = memory.take();
+    assert_eq!(events.len(), 3);
+    assert_eq!(events[0].body["request_id"], "r1");
+    assert_eq!(events[1].body["request_id"], "r2");
+    assert!(!events[2].body.contains_key("request_id"));
+    assert!(events.iter().all(|e| !e.body.contains_key("worker_id")));
 }
 
 #[test]
@@ -171,7 +245,7 @@ fn suppressed_span_updates_clear_stale_values_without_formatting() {
     }
     let memory = MemorySink::new();
     let emitter = Emitter::builder().sink(memory.clone()).build();
-    let subscriber = registry().with(Translator::new().with_span_fields().layer());
+    let subscriber = registry().with(Translator::new().layer());
     with_default(subscriber, || {
         emitter.scope().run(|| {
             let span = tracing::info_span!("checkout", order = "A", keep = "yes");
@@ -185,7 +259,7 @@ fn suppressed_span_updates_clear_stale_values_without_formatting() {
     let events = memory.take();
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].name, "log.record");
-    assert_eq!(events[0].resource.get("source"), Some("shop::orders"));
+    assert_eq!(events[0].source.get("component"), Some("shop::orders"));
     assert_eq!(events[0].body["keep"], "yes");
     assert!(!events[0].body.contains_key("order"));
 }

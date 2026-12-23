@@ -10,11 +10,11 @@ use monotelemetry_w3c::Propagator;
 async fn main() {
     let output = MemorySink::new();
     let gateway = Emitter::builder()
-        .resource("service", "gateway")
+        .source("service", "gateway")
         .sink((JsonSink::stdout(), output.clone()))
         .build();
     let worker = Emitter::builder()
-        .resource("service", "worker")
+        .source("service", "worker")
         .sink((JsonSink::stdout(), output.clone()))
         .build();
 
@@ -27,7 +27,7 @@ async fn main() {
     let events = output.take();
     assert_eq!(events.len(), 3);
     assert_eq!(events[0].name, "query.started");
-    assert_eq!(events[1].resource.get("service"), Some("worker"));
+    assert_eq!(events[1].source.get("service"), Some("worker"));
     assert_eq!(events[1].context.get("query_id"), Some("q42"));
     assert_eq!(events[1].context.get("partition_id"), Some("scan-7"));
     assert_eq!(events[1].context.get("session_id"), None);

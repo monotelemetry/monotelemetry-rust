@@ -1,6 +1,7 @@
 use monotelemetry::Emitter;
+use monotelemetry::Sink;
 use monotelemetry::TerminalSink;
-use monotelemetry_tracing::Level;
+use monotelemetry::Value;
 use monotelemetry_tracing::Translator;
 
 fn acquire() {
@@ -10,16 +11,12 @@ fn acquire() {
 }
 
 fn main() {
-    Translator::new()
-        .filter(|target, level| {
-            target == "sqlx::pool" && matches!(level, Level::WARN | Level::ERROR)
-        })
-        .with_span_fields()
-        .install()
-        .unwrap();
+    Translator::new().install().unwrap();
     let emitter = Emitter::builder()
-        .resource("service", "gateway")
-        .sink(TerminalSink::new())
+        .source("service", "gateway")
+        .sink(TerminalSink::new().filter(|event| {
+            !matches!(event.body.get("level"), Some(Value::Str("debug" | "trace")))
+        }))
         .build();
     emitter.scope().with("request_id", "req-1").run(|| {
         acquire();
