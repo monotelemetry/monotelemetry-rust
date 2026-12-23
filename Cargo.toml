@@ -17,7 +17,7 @@ resolver = "3"
 categories = ["development-tools::debugging"]
 edition = "2024"
 license = "Apache-2.0"
-repository = "https://github.com/scopedb/MonoTelemetry"
+repository = "https://github.com/monotelemetry/monotelemetry-rust"
 rust-version = "1.91.0"
 
 [workspace.dependencies]
