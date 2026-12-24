@@ -72,6 +72,13 @@ fn attribute<'a>(attributes: &'a [KeyValue], key: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("missing attribute {key}"))
 }
 
+fn group<'a>(record: &'a LogRecord, key: &str) -> &'a [KeyValue] {
+    let Value::KvlistValue(fields) = attribute(&record.attributes, key) else {
+        panic!("missing group {key}")
+    };
+    &fields.values
+}
+
 async fn receive(stream: TcpStream, records: &mut Vec<LogRecord>) {
     let mut io = BufReader::new(stream);
     let mut line = String::new();
@@ -148,7 +155,7 @@ async fn run(http: OnRuntime) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (stop, mut stopped) = oneshot::channel();
-    let collector = tokio::spawn(async move {
+    let collector = http.handle.spawn(async move {
         let mut records = Vec::new();
         loop {
             tokio::select! {
@@ -239,7 +246,7 @@ async fn run(http: OnRuntime) {
             event.time.as_nanosecond()
         );
         assert_eq!(
-            attribute(&record.attributes, "component"),
+            attribute(group(record, "mtel.source"), "component"),
             &Value::StringValue(component.into())
         );
     }
@@ -264,15 +271,15 @@ async fn run(http: OnRuntime) {
     assert_eq!(events[1].body["rows"], 1_000);
     assert_eq!(events[2].body["pool"], "ingest");
     assert_eq!(
-        attribute(&records[1].attributes, "rows"),
+        attribute(group(&records[1], "mtel.body"), "rows"),
         &Value::IntValue(1_000)
     );
     assert_eq!(
-        attribute(&records[2].attributes, "pool"),
+        attribute(group(&records[2], "mtel.body"), "pool"),
         &Value::StringValue("ingest".into())
     );
     assert_eq!(
-        attribute(&records[2].attributes, "attempt"),
+        attribute(group(&records[2], "mtel.body"), "attempt"),
         &Value::IntValue(1)
     );
     assert_eq!(records[0].trace_id.len(), 16);

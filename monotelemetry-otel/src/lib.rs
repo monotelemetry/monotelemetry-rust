@@ -19,16 +19,29 @@ use opentelemetry_sdk::logs::SdkLogger;
 use opentelemetry_sdk::logs::SdkLoggerProvider;
 use serde_json::Value;
 
+#[cfg(feature = "otlp")]
+mod http;
+
 #[derive(Clone, Debug)]
 pub struct OtelSink {
     logger: SdkLogger,
+    provider: SdkLoggerProvider,
 }
 
 impl OtelSink {
     pub fn new(scope: InstrumentationScope, provider: SdkLoggerProvider) -> Self {
         Self {
             logger: provider.logger_with_scope(scope),
+            provider,
         }
+    }
+
+    pub fn flush(&self) -> opentelemetry_sdk::error::OTelSdkResult {
+        self.provider.force_flush()
+    }
+
+    pub fn shutdown(&self) -> opentelemetry_sdk::error::OTelSdkResult {
+        self.provider.shutdown()
     }
 }
 
@@ -69,13 +82,12 @@ impl Sink for OtelSink {
         record.set_timestamp(event.time.into());
         record.set_event_name(event.name);
 
-        let mut trace = TraceId::INVALID;
-        let mut flags = None;
         if let Some(raw) = hex(event.context.get("trace_id"), 32)
             && let Ok(id) = TraceId::from_hex(raw)
             && id != TraceId::INVALID
         {
-            trace = id;
+            let trace = id;
+            let mut flags = None;
             if let Some(raw) = hex(event.context.get("trace_flags"), 2)
                 && let Ok(bits) = u8::from_str_radix(raw, 16)
             {
@@ -92,62 +104,44 @@ impl Sink for OtelSink {
             });
         }
 
+        let mut body = std::collections::HashMap::with_capacity(event.body.len());
         for (key, field) in event.body.unique() {
             let value = field.to_owned_value();
             if key == "message"
-                && let Value::String(message) = value
+                && let Value::String(message) = &value
             {
-                record.set_body(message.into());
-                continue;
+                record.set_body(message.clone().into());
             }
             if key == "level"
                 && let Some(level) = severity(&value)
             {
                 record.set_severity_number(level);
                 record.set_severity_text(level.name());
-                continue;
             }
-            record.add_attribute(key.to_owned(), any_value(value, MAX_DEPTH));
+            body.insert(key.to_owned().into(), any_value(value, MAX_DEPTH));
         }
-        let component = event.source.get("component");
-        let (file, line) = match event.source.get("location") {
-            Some(location) => {
-                if let Some((file, suffix)) = location.rsplit_once(':')
-                    && let Ok(line) = suffix.parse::<u32>()
-                {
-                    ((!file.is_empty()).then_some(file), Some(line))
-                } else {
-                    (Some(location), None)
+        record.add_attribute("mtel.body", AnyValue::Map(Box::new(body)));
+        for (name, fields) in [
+            ("mtel.source", event.source),
+            ("mtel.context", event.context),
+        ] {
+            let values: AnyValue = fields
+                .iter()
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .collect();
+            record.add_attribute(name, values);
+        }
+
+        if let Some(location) = event.source.get("location") {
+            if let Some((file, suffix)) = location.rsplit_once(':')
+                && let Ok(line) = suffix.parse::<u32>()
+            {
+                if !file.is_empty() {
+                    record.add_attribute("code.file.path", file.to_owned());
                 }
-            }
-            None => (None, None),
-        };
-        if let Some(component) = component
-            && event.body.get("component").is_none()
-        {
-            record.add_attribute("component", component.to_owned());
-        }
-        if let Some(file) = file
-            && event.body.get("code.file.path").is_none()
-        {
-            record.add_attribute("code.file.path", file.to_owned());
-        }
-        if let Some(line) = line
-            && event.body.get("code.line.number").is_none()
-        {
-            record.add_attribute("code.line.number", i64::from(line));
-        }
-        for (key, value) in event.context.iter() {
-            if event.body.get(key).is_some() {
-                continue;
-            }
-            match key {
-                "trace_id" if trace != TraceId::INVALID => {}
-                "trace_flags" if flags.is_some() => {}
-                "component" if component.is_some() => {}
-                "code.file.path" if file.is_some() => {}
-                "code.line.number" if line.is_some() => {}
-                _ => record.add_attribute(key.to_owned(), value.to_owned()),
+                record.add_attribute("code.line.number", i64::from(line));
+            } else {
+                record.add_attribute("code.file.path", location.to_owned());
             }
         }
         self.logger.emit(record);

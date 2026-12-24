@@ -21,11 +21,23 @@ rust-version.workspace = true
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
+[features]
+otlp = [
+  "dep:async-trait",
+  "dep:opentelemetry-http",
+  "dep:opentelemetry-otlp",
+  "dep:ureq",
+]
+
 [dependencies]
+async-trait = { workspace = true, optional = true }
 monotelemetry = { workspace = true }
 opentelemetry = { workspace = true, features = ["trace"] }
+opentelemetry-http = { workspace = true, optional = true }
+opentelemetry-otlp = { workspace = true, optional = true }
 opentelemetry_sdk = { workspace = true }
 serde_json = { workspace = true }
+ureq = { workspace = true, optional = true }
 
 [dev-dependencies]
 opentelemetry-otlp = { workspace = true, features = [

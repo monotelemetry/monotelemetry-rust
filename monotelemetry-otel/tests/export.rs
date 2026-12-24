@@ -46,6 +46,13 @@ fn attributes(record: &SdkLogRecord) -> HashMap<&str, &AnyValue> {
     attrs
 }
 
+fn group<'a>(record: &'a SdkLogRecord, name: &str) -> &'a HashMap<Key, AnyValue> {
+    let AnyValue::Map(fields) = attributes(record)[name] else {
+        panic!("missing group {name}");
+    };
+    fields
+}
+
 #[test]
 fn otel_suppression_skips_field_evaluation_without_silencing_other_sinks() {
     let exporter = InMemoryLogExporter::default();
@@ -133,7 +140,7 @@ fn application_controls_a_shared_provider_across_scopes() {
 }
 
 #[test]
-fn callsites_are_per_record_and_explicit_body_attributes_take_precedence() {
+fn callsite_fields_in_source_context_and_body_remain_independent() {
     let line = std::cell::Cell::new(0);
     let records = capture(|scope| {
         scope
@@ -153,20 +160,36 @@ fn callsites_are_per_record_and_explicit_body_attributes_take_precedence() {
             });
     });
     let attrs = attributes(&records[0]);
-    assert_eq!(attrs.len(), 4);
-    assert_eq!(attrs["source"], &AnyValue::from("upstream"));
-    assert_eq!(attrs["component"], &AnyValue::from(module_path!()));
+    assert_eq!(attrs.len(), 5);
+    assert!(group(&records[0], "mtel.body").is_empty());
+    assert_eq!(
+        group(&records[0], "mtel.context")["source"],
+        AnyValue::from("upstream")
+    );
+    assert_eq!(
+        group(&records[0], "mtel.source")["component"],
+        AnyValue::from(module_path!())
+    );
     assert_eq!(attrs["code.file.path"], &AnyValue::from(file!()));
     assert_eq!(
         attrs["code.line.number"],
         &AnyValue::Int(i64::from(line.get()))
     );
     let attrs = attributes(&records[1]);
-    assert_eq!(attrs.len(), 4);
-    assert_eq!(attrs["source"], &AnyValue::from("customer"));
-    assert_eq!(attrs["component"], &AnyValue::from("inside"));
-    assert_eq!(attrs["code.file.path"], &AnyValue::from("db.rs"));
-    assert_eq!(attrs["code.line.number"], &AnyValue::Int(12));
+    assert_eq!(attrs.len(), 5);
+    assert_eq!(attrs["code.file.path"], &AnyValue::from(file!()));
+    assert_eq!(
+        group(&records[1], "mtel.source")["component"],
+        AnyValue::from(module_path!())
+    );
+    let context = group(&records[1], "mtel.context");
+    assert_eq!(context["source"], AnyValue::from("upstream"));
+    assert_eq!(context["component"], AnyValue::from("outside"));
+    let body = group(&records[1], "mtel.body");
+    assert_eq!(body["source"], AnyValue::from("customer"));
+    assert_eq!(body["component"], AnyValue::from("inside"));
+    assert_eq!(body["code.file.path"], AnyValue::from("db.rs"));
+    assert_eq!(body["code.line.number"], AnyValue::Int(12));
 }
 
 #[test]
@@ -191,7 +214,10 @@ fn locations_preserve_drive_letters_and_partial_metadata() {
     }
     let logs = exporter.get_emitted_logs().unwrap();
     let attrs = attributes(&logs[0].record);
-    assert_eq!(attrs["component"], &AnyValue::from("driver"));
+    assert_eq!(
+        group(&logs[0].record, "mtel.source")["component"],
+        AnyValue::from("driver")
+    );
     assert_eq!(attrs["code.file.path"], &AnyValue::from(r"C:\src\db.rs"));
     assert_eq!(attrs["code.line.number"], &AnyValue::Int(42));
     let attrs = attributes(&logs[1].record);
@@ -246,14 +272,21 @@ fn typed_fields_and_trace_context_reach_the_exporter_without_duplicate_keys() {
         assert_eq!(trace.span_id, SpanId::INVALID);
         assert!(trace.trace_flags.unwrap().is_sampled());
         let attrs = attributes(&record);
-        assert_eq!(attrs.len(), 7);
-        assert_eq!(attrs["component"], &AnyValue::from(module_path!()));
-        assert_eq!(attrs["span_id"], &AnyValue::from("22".repeat(8)));
-        assert_eq!(attrs["parent_id"], &AnyValue::from("parent"));
-        assert_eq!(attrs["tenant"], &AnyValue::from("inside"));
-        assert_eq!(attrs["code.file.path"], &AnyValue::from("a.rs"));
-        assert_eq!(attrs["code.line.number"], &AnyValue::Int(4));
-        assert_eq!(attrs["detail"], &detail);
+        assert_eq!(attrs.len(), 5);
+        assert_eq!(
+            group(&record, "mtel.source")["component"],
+            AnyValue::from(module_path!())
+        );
+        let context = group(&record, "mtel.context");
+        assert_eq!(context["span_id"], AnyValue::from("22".repeat(8)));
+        assert_eq!(context["trace_id"], AnyValue::from("11".repeat(16)));
+        assert_eq!(context["tenant"], AnyValue::from("outside"));
+        let body = group(&record, "mtel.body");
+        assert_eq!(body["parent_id"], AnyValue::from("parent"));
+        assert_eq!(body["tenant"], AnyValue::from("inside"));
+        assert_eq!(body["code.file.path"], AnyValue::from("a.rs"));
+        assert_eq!(body["code.line.number"], AnyValue::Int(4));
+        assert_eq!(body["detail"], detail);
     }
 }
 
@@ -279,8 +312,8 @@ fn only_an_active_span_from_the_same_trace_is_linked() {
         assert_eq!(trace.trace_flags, Some(active.trace_flags()));
     }
     assert_eq!(
-        attributes(&records[1])["span_id"],
-        &AnyValue::from("aaaaaaaaaaaaaaaa")
+        group(&records[1], "mtel.body")["span_id"],
+        AnyValue::from("aaaaaaaaaaaaaaaa")
     );
     let trace = records[2].trace_context().unwrap();
     assert_eq!(trace.trace_id.to_bytes(), [0x11; 16]);
@@ -308,15 +341,18 @@ fn levels_are_optional_and_only_conventional_strings_set_severity() {
     ]) {
         assert_eq!(record.severity_number(), Some(level));
         assert_eq!(record.severity_text(), Some(level.name()));
-        assert!(!attributes(record).contains_key("level"));
+        assert!(group(record, "mtel.body").contains_key("level"));
     }
     for record in &records[5..] {
         assert_eq!(record.severity_number(), None);
         assert_eq!(record.severity_text(), None);
     }
-    assert_eq!(attributes(&records[5])["level"], &AnyValue::from("audit"));
-    assert_eq!(attributes(&records[6])["level"], &AnyValue::Int(42));
-    assert!(!attributes(&records[7]).contains_key("level"));
+    assert_eq!(
+        group(&records[5], "mtel.body")["level"],
+        AnyValue::from("audit")
+    );
+    assert_eq!(group(&records[6], "mtel.body")["level"], AnyValue::Int(42));
+    assert!(!group(&records[7], "mtel.body").contains_key("level"));
 }
 
 #[test]
@@ -337,12 +373,13 @@ fn direct_emission_uses_the_native_name_and_preserves_invalid_ids_and_large_inte
         assert!(!attributes(record).contains_key("event.name"));
     }
     assert!(records[0].trace_context().is_none());
-    let attrs = attributes(&records[0]);
-    assert_eq!(attrs["trace_id"], &AnyValue::from("00".repeat(16)));
-    assert_eq!(attrs["span_id"], &AnyValue::from("22".repeat(8)));
-    assert_eq!(attrs["trace_flags"], &AnyValue::from("01"));
-    assert_eq!(attrs["total"], &AnyValue::from(u64::MAX.to_string()));
-    assert_eq!(attrs["missing"], &AnyValue::from("null"));
+    let context = group(&records[0], "mtel.context");
+    assert_eq!(context["trace_id"], AnyValue::from("00".repeat(16)));
+    assert_eq!(context["span_id"], AnyValue::from("22".repeat(8)));
+    assert_eq!(context["trace_flags"], AnyValue::from("01"));
+    let body = group(&records[0], "mtel.body");
+    assert_eq!(body["total"], AnyValue::from(u64::MAX.to_string()));
+    assert_eq!(body["missing"], AnyValue::from("null"));
 }
 
 #[test]
@@ -359,12 +396,13 @@ fn name_and_callsite_attributes_are_exported_verbatim() {
     });
     assert_eq!(records[0].event_name(), Some("db.pool"));
     let attrs = attributes(&records[0]);
-    assert_eq!(attrs["event.name"], &AnyValue::from("query"));
+    let body = group(&records[0], "mtel.body");
+    assert_eq!(body["event.name"], AnyValue::from("query"));
     assert_eq!(
-        attrs["monotelemetry.event.name"],
-        &AnyValue::from("context")
+        group(&records[0], "mtel.context")["monotelemetry.event.name"],
+        AnyValue::from("context")
     );
-    assert!(matches!(attrs["callsite"], AnyValue::Map(_)));
+    assert!(matches!(body["callsite"], AnyValue::Map(_)));
     assert!(!attrs.contains_key("code.file.path"));
     assert!(!attrs.contains_key("code.line.number"));
 }

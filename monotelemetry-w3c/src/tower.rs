@@ -181,45 +181,14 @@ impl<B: Body> Body for ScopedBody<B> {
     }
 }
 
-fn append_baggage(headers: &mut HeaderMap, mut baggage: String) {
-    let mut keys = Vec::new();
-    let mut bytes = 0;
-    for value in headers.get_all(Baggage::BAGGAGE_HEADER) {
-        let Ok(value) = value.to_str() else { return };
-        bytes += value.len() + 1;
-        if bytes >= Baggage::MAX_BYTES {
-            return;
-        }
-        for member in value.split(',') {
-            keys.push(member.split('=').next().unwrap().trim());
-            if keys.len() >= Baggage::MAX_ENTRIES {
-                return;
-            }
-        }
-    }
-    if !keys.is_empty() {
-        let mut extra = String::new();
-        let mut remaining = Baggage::MAX_ENTRIES - keys.len();
-        for member in baggage.split(',') {
-            let key = member.split_once('=').unwrap().0;
-            if keys.contains(&key) || bytes + member.len() > Baggage::MAX_BYTES {
-                continue;
-            }
-            if !extra.is_empty() {
-                extra.push(',');
-            }
-            extra.push_str(member);
-            bytes += member.len() + 1;
-            remaining -= 1;
-            if remaining == 0 {
-                break;
-            }
-        }
-        if extra.is_empty() {
-            return;
-        }
-        baggage = extra;
-    }
+fn append_baggage(headers: &mut HeaderMap, baggage: String) {
+    let existing = headers
+        .get_all(Baggage::BAGGAGE_HEADER)
+        .iter()
+        .map(|v| v.to_str().ok());
+    let Some(baggage) = crate::additional_baggage(existing, baggage) else {
+        return;
+    };
     let mut header = HeaderValue::try_from(baggage).unwrap();
     header.set_sensitive(true);
     headers.append(Baggage::BAGGAGE_HEADER, header);

@@ -1,0 +1,64 @@
+use std::time::Duration;
+
+use monotelemetry::Baggage;
+use monotelemetry::Scope;
+use opentelemetry::InstrumentationScope;
+use opentelemetry_http::Bytes;
+use opentelemetry_http::HttpClient;
+use opentelemetry_http::HttpError;
+use opentelemetry_http::Request;
+use opentelemetry_http::Response;
+use opentelemetry_otlp::ExporterBuildError;
+use opentelemetry_otlp::LogExporter;
+use opentelemetry_otlp::WithExportConfig as _;
+use opentelemetry_otlp::WithHttpConfig as _;
+use opentelemetry_sdk::logs::SdkLoggerProvider;
+
+use crate::OtelSink;
+use crate::resource;
+
+#[derive(Debug)]
+struct Transport(ureq::Agent);
+
+#[async_trait::async_trait]
+impl HttpClient for Transport {
+    async fn send_bytes(&self, request: Request<Bytes>) -> Result<Response<Bytes>, HttpError> {
+        Scope::suppress(|| {
+            let (parts, payload) = request.into_parts();
+            let response = self.0.run(Request::from_parts(parts, payload.as_ref()))?;
+            let (parts, mut body) = response.into_parts();
+            let data = body.with_config().limit(64 * 1024).read_to_vec()?;
+            Ok(Response::from_parts(parts, data.into()))
+        })
+    }
+}
+
+impl OtelSink {
+    pub fn http(source: &Baggage, endpoint: &str) -> Result<Self, ExporterBuildError> {
+        const TIMEOUT: Duration = Duration::from_secs(5);
+        let agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .max_redirects(0)
+            .timeout_global(Some(TIMEOUT))
+            .build()
+            .into();
+        let endpoint = endpoint.trim_end_matches('/');
+        let endpoint = match endpoint.strip_suffix("/v1/logs") {
+            Some(base) => base,
+            None => endpoint,
+        };
+        let exporter = LogExporter::builder()
+            .with_http()
+            .with_http_client(Transport(agent))
+            .with_endpoint(format!("{endpoint}/v1/logs"))
+            .build()?;
+        let provider = SdkLoggerProvider::builder()
+            .with_resource(resource(source))
+            .with_batch_exporter(exporter)
+            .build();
+        Ok(Self::new(
+            InstrumentationScope::builder("monotelemetry").build(),
+            provider,
+        ))
+    }
+}

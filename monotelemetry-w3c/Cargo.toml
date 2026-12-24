@@ -16,6 +16,7 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
+actix = ["dep:actix-http", "dep:actix-web", "dep:awc", "dep:monotelemetry"]
 tower = [
   "dep:http",
   "dep:http-body",
@@ -26,6 +27,9 @@ tower = [
 ]
 
 [dependencies]
+actix-http = { workspace = true, optional = true }
+actix-web = { workspace = true, optional = true }
+awc = { workspace = true, optional = true }
 http = { workspace = true, optional = true }
 http-body = { workspace = true, optional = true }
 monotelemetry = { workspace = true, optional = true }

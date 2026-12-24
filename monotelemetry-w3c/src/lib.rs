@@ -93,6 +93,50 @@ impl Propagator {
     }
 }
 
+#[cfg(any(feature = "actix", feature = "tower"))]
+fn additional_baggage<'a>(
+    existing: impl Iterator<Item = Option<&'a str>>,
+    baggage: String,
+) -> Option<String> {
+    let mut keys = Vec::new();
+    let mut bytes = 0;
+    for value in existing {
+        let value = value?;
+        bytes += value.len() + 1;
+        if bytes >= Baggage::MAX_BYTES {
+            return None;
+        }
+        for member in value.split(',') {
+            keys.push(member.split('=').next().unwrap().trim());
+            if keys.len() >= Baggage::MAX_ENTRIES {
+                return None;
+            }
+        }
+    }
+    if keys.is_empty() {
+        return Some(baggage);
+    }
+
+    let mut extra = String::new();
+    let mut remaining = Baggage::MAX_ENTRIES - keys.len();
+    for member in baggage.split(',') {
+        let key = member.split_once('=').unwrap().0;
+        if keys.contains(&key) || bytes + member.len() > Baggage::MAX_BYTES {
+            continue;
+        }
+        if !extra.is_empty() {
+            extra.push(',');
+        }
+        extra.push_str(member);
+        bytes += member.len() + 1;
+        remaining -= 1;
+        if remaining == 0 {
+            break;
+        }
+    }
+    (!extra.is_empty()).then_some(extra)
+}
+
 #[cfg(feature = "tower")]
 mod tower;
 #[cfg(feature = "tower")]
@@ -103,3 +147,7 @@ pub use self::tower::PropagationService;
 pub use self::tower::ResponseFuture;
 #[cfg(feature = "tower")]
 pub use self::tower::ScopedBody;
+#[cfg(feature = "actix")]
+mod actix;
+#[cfg(feature = "actix")]
+pub use self::actix::Actix;
