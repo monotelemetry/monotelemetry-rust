@@ -1,3 +1,4 @@
+use monotelemetry::__private::Origin;
 use monotelemetry::Baggage;
 use monotelemetry::Event;
 use monotelemetry::Sink;
@@ -48,27 +49,38 @@ impl OtelSink {
 }
 
 pub fn resource(source: &Baggage) -> Resource {
-    let attributes = source
-        .iter()
-        .filter(|(key, _)| !matches!(*key, "component" | "location"))
-        .map(|(key, value)| {
-            let key = match key {
-                "service" if source.get("service.name").is_none() => "service.name",
-                "version" if source.get("service.version").is_none() => "service.version",
-                "instance_id" if source.get("service.instance.id").is_none() => {
-                    "service.instance.id"
-                }
-                "env"
-                    if source.get("deployment.environment.name").is_none()
-                        && source.get("deployment.environment").is_none() =>
-                {
-                    "deployment.environment.name"
-                }
-                "region" if source.get("cloud.region").is_none() => "cloud.region",
-                key => key,
-            };
-            KeyValue::new(key.to_owned(), value.to_owned())
-        });
+    let mut attributes = Vec::new();
+    for (key, name) in [
+        ("service", "service.name"),
+        ("version", "service.version"),
+        ("instance_id", "service.instance.id"),
+        ("env", "deployment.environment.name"),
+        ("region", "cloud.region"),
+        ("zone", "cloud.availability_zone"),
+        ("host", "host.name"),
+        ("process_id", "process.pid"),
+        ("cluster", "k8s.cluster.name"),
+        ("namespace", "k8s.namespace.name"),
+        ("pod", "k8s.pod.name"),
+        ("container", "k8s.container.name"),
+    ] {
+        let value = match (source.get(name), source.get(key)) {
+            (Some(value), _) => value,
+            (None, Some("prod")) if key == "env" => "production",
+            (None, Some(value)) => value,
+            (None, None) => continue,
+        };
+        if key == "process_id" {
+            if value.bytes().all(|c| c.is_ascii_digit())
+                && let Ok(pid) = value.parse::<i64>()
+                && pid > 0
+            {
+                attributes.push(KeyValue::new(name, pid));
+            }
+        } else if !value.is_empty() {
+            attributes.push(KeyValue::new(name, value.to_owned()));
+        }
+    }
     Resource::builder().with_attributes(attributes).build()
 }
 
@@ -84,24 +96,55 @@ impl Sink for OtelSink {
         record.set_timestamp(event.time.into());
         record.set_event_name(event.name);
 
-        let level = monotelemetry::__private::log_level();
-        if let Some(text) = level {
-            record.set_severity_text(text);
-            if let Some(number) = severity(text) {
-                record.set_severity_number(number);
-            }
-        }
+        let origin = monotelemetry::__private::origin();
         let mut body = std::collections::HashMap::with_capacity(event.body.len());
         for (key, field) in event.body.unique() {
-            let value = field.to_owned_value();
-            if level.is_some()
-                && key == "message"
-                && let Value::String(message) = &value
-            {
-                record.set_body(message.clone().into());
-            }
-            body.insert(key.to_owned().into(), any_value(value, MAX_DEPTH));
+            body.insert(
+                opentelemetry::Key::new(key.to_owned()),
+                any_value(field.to_owned_value(), MAX_DEPTH),
+            );
         }
+        if let Origin::Log { level, error_index } = origin {
+            record.set_severity_text(level);
+            if let Some(number) = severity(level) {
+                record.set_severity_number(number);
+            }
+            if let Some(message) = body.get("message") {
+                record.set_body(message.clone());
+            }
+            if let Some(index) = error_index
+                && let Some((key, _)) = event.body.0.get(index)
+                && let Some(message) = body.get(*key)
+            {
+                record.add_attribute("exception.message", message.clone());
+            }
+            if let Some(component) = event.source.get("component") {
+                record.set_target(component.to_owned());
+            }
+        }
+        let context = opentelemetry::Context::current();
+        #[cfg(feature = "trace")]
+        let original = context.get::<span::Original>();
+        let location = event.source.get("location");
+        #[cfg(feature = "trace")]
+        let location = match original {
+            Some(original) => {
+                let attrs = match (original.event, body.get("attributes")) {
+                    (true, _) => Some(&body),
+                    (false, Some(AnyValue::Map(attrs))) => Some(attrs.as_ref()),
+                    _ => None,
+                };
+                if let Some(attrs) = attrs {
+                    for (key, value) in attrs {
+                        if !matches!(key.as_str(), "mtel.body" | "mtel.source" | "mtel.context") {
+                            record.add_attribute(key.clone(), value.clone());
+                        }
+                    }
+                }
+                None
+            }
+            None => location,
+        };
         record.add_attribute("mtel.body", AnyValue::Map(Box::new(body)));
         for (name, fields) in [
             ("mtel.source", event.source),
@@ -114,19 +157,19 @@ impl Sink for OtelSink {
             record.add_attribute(name, values);
         }
 
-        if let Some(location) = event.source.get("location") {
-            if let Some((file, suffix)) = location.rsplit_once(':')
-                && let Ok(line) = suffix.parse::<u32>()
-            {
-                if !file.is_empty() {
-                    record.add_attribute("code.file.path", file.to_owned());
-                }
-                record.add_attribute("code.line.number", i64::from(line));
-            } else {
-                record.add_attribute("code.file.path", location.to_owned());
-            }
+        if let Some(location) = location
+            && let Some((file, suffix)) = location.rsplit_once(':')
+            && !file.trim().is_empty()
+            && !file
+                .rsplit_once(':')
+                .is_some_and(|(_, n)| n.bytes().all(|b| b.is_ascii_digit()))
+            && suffix.bytes().all(|b| b.is_ascii_digit())
+            && let Ok(line) = suffix.parse::<u32>()
+            && line > 0
+        {
+            record.add_attribute("code.file.path", file.to_owned());
+            record.add_attribute("code.line.number", i64::from(line));
         }
-        let context = opentelemetry::Context::current();
         let span = context.span();
         let active = span.span_context();
         let _guard;
@@ -138,6 +181,12 @@ impl Sink for OtelSink {
             );
         } else if context.has_active_span() {
             _guard = opentelemetry::Context::new().attach();
+        }
+        #[cfg(feature = "trace")]
+        if let Some(original) = original {
+            let logger = self.provider.logger_with_scope(original.scope.clone());
+            logger.emit(record);
+            return;
         }
         self.logger.emit(record);
     }

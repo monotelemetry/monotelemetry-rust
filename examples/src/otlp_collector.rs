@@ -110,15 +110,26 @@ async fn receive(stream: TcpStream, records: &mut Vec<LogRecord>) {
         .read_to_end(&mut raw)
         .unwrap();
     let mut request = ExportLogsServiceRequest::decode(raw.as_slice()).unwrap();
-    let group = &mut request.resource_logs[0];
-    let resource = group.resource.as_ref().unwrap();
+    let resource_logs = &mut request.resource_logs[0];
+    let resource = resource_logs.resource.as_ref().unwrap();
     assert_eq!(
         attribute(&resource.attributes, "service.name"),
         &Value::StringValue("ingest".into())
     );
-    let logs = &mut group.scope_logs[0];
-    assert_eq!(logs.scope.as_ref().unwrap().name, "monotelemetry");
-    records.append(&mut logs.log_records);
+    for logs in &mut resource_logs.scope_logs {
+        let scope = &logs.scope.as_ref().unwrap().name;
+        for record in &logs.log_records {
+            if record.severity_text.is_empty() {
+                assert_eq!(scope, "monotelemetry");
+            } else {
+                assert_eq!(
+                    attribute(group(record, "mtel.source"), "component"),
+                    &Value::StringValue(scope.clone())
+                );
+            }
+        }
+        records.append(&mut logs.log_records);
+    }
     let response = b"HTTP/1.1 200 OK\r\n\
                      Content-Type: application/x-protobuf\r\n\
                      Content-Length: 0\r\n\
@@ -213,7 +224,8 @@ async fn run(http: OnRuntime) {
             log::info!(target: "db::pool", rows = 1_000u64; "read batch");
             let refresh = async {
                 let _span = tracing::info_span!("refresh", pool = "ingest").entered();
-                tracing::warn!(name: "retry", target: "db::pool", attempt = 1u64);
+                let error = std::io::Error::other("offline");
+                tracing::warn!(name: "retry", target: "db::pool", attempt = 1u64, cause = &error as &dyn std::error::Error);
                 tracing::warn!(target: "db::pool", "waiting for connection");
             };
             tokio::spawn(refresh.in_scope()).await.unwrap();
@@ -236,6 +248,8 @@ async fn run(http: OnRuntime) {
         .unwrap();
     assert!(memory.take().is_empty());
     assert_eq!(records.len(), events.len());
+    records.sort_by_key(|record| record.time_unix_nano);
+    events.sort_by_key(|event| event.time);
     let mut saw_reqwest = false;
     for (event, record) in events.iter().zip(&records) {
         let component = event.source.get("component").unwrap();
@@ -276,6 +290,12 @@ async fn run(http: OnRuntime) {
     assert!(events[6].body.get("level").is_none());
     assert_eq!(events[1].body["rows"], 1_000);
     assert_eq!(events[3].body["pool"], "ingest");
+    assert_eq!(events[3].body["cause"], "offline");
+    assert_eq!(
+        attribute(&records[3].attributes, "exception.message"),
+        &Value::StringValue("offline".into())
+    );
+    assert!(records[3].attributes.iter().all(|a| a.key != "error.type"));
     assert_eq!(events[2].body["span_name"], "refresh");
     assert_eq!(events[2].context, events[3].context);
     assert_eq!(events[2].context, events[5].context);

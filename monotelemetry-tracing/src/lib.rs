@@ -54,15 +54,21 @@ fn enabled<S>(meta: &Metadata<'_>, _: &layer::Context<'_, S>) -> bool {
 }
 
 #[derive(Default)]
-struct Recorded(BTreeMap<&'static str, JsonValue>);
+struct Recorded {
+    values: BTreeMap<&'static str, JsonValue>,
+    error: Option<&'static str>,
+}
 
 impl Recorded {
     fn insert(&mut self, field: &Field, value: impl FnOnce() -> JsonValue) {
         let key = field.name();
-        if key == "message" && self.0.contains_key(key) {
+        if key == "message" && self.values.contains_key(key) {
             return;
         }
-        self.0.insert(key, value());
+        if self.error == Some(key) {
+            self.error = None;
+        }
+        self.values.insert(key, value());
     }
 }
 
@@ -101,6 +107,9 @@ impl Visit for Recorded {
 
     fn record_error(&mut self, field: &Field, value: &(dyn std::error::Error + 'static)) {
         self.insert(field, || value.to_string().into());
+        if self.error.is_none() {
+            self.error = Some(field.name());
+        }
     }
 
     fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
@@ -130,7 +139,7 @@ impl ActiveSpan {
         let mut body = vec![
             ("span_name", Value::Str(meta.name())),
             ("kind", Value::Str("internal")),
-            ("attributes", Value::serde(&fields.0)),
+            ("attributes", Value::serde(&fields.values)),
         ];
         if let Some(id) = &self.parent {
             body.push(("parent_span_id", Value::Str(id)));
@@ -219,7 +228,7 @@ where
             values.record(&mut keys);
             if let Some(fields) = span.extensions_mut().get_mut::<Recorded>() {
                 for key in keys.0 {
-                    fields.0.remove(key);
+                    fields.values.remove(key);
                 }
             }
             return;
@@ -228,7 +237,7 @@ where
         Scope::suppress(|| values.record(&mut delta));
         let mut extensions = span.extensions_mut();
         if let Some(fields) = extensions.get_mut::<Recorded>() {
-            fields.0.append(&mut delta.0);
+            fields.values.append(&mut delta.values);
         } else {
             extensions.insert(delta);
         }
@@ -250,7 +259,7 @@ where
         let mut fields = Recorded::default();
         Scope::suppress(|| event.record(&mut fields));
         if normalized.is_some() {
-            fields.0.retain(|key, _| !key.starts_with("log."));
+            fields.values.retain(|key, _| !key.starts_with("log."));
         }
         if let Some(scope) = ctx.event_scope(event) {
             for span in scope {
@@ -258,18 +267,23 @@ where
                 let Some(parent) = extensions.get::<Recorded>() else {
                     continue;
                 };
-                for (&key, value) in &parent.0 {
+                for (&key, value) in &parent.values {
                     if !matches!(key, "message" | "level") {
-                        fields.0.entry(key).or_insert_with(|| value.clone());
+                        fields.values.entry(key).or_insert_with(|| value.clone());
                     }
                 }
             }
         }
-        let mut body = Vec::with_capacity(fields.0.len() + 1);
-        for (&key, value) in &fields.0 {
-            if key != "level" {
-                body.push((key, Value::from(value)));
+        let mut body = Vec::with_capacity(fields.values.len() + 1);
+        let mut error_index = None;
+        for (&key, value) in &fields.values {
+            if key == "level" {
+                continue;
             }
+            if fields.error == Some(key) {
+                error_index = Some(body.len());
+            }
+            body.push((key, Value::from(value)));
         }
         let level = match *meta.level() {
             Level::ERROR => "error",
@@ -281,7 +295,10 @@ where
         body.push(("level", Value::Str(level)));
         monotelemetry::__private::emit_record(
             pending,
-            Origin::Log(meta.level().as_str()),
+            Origin::Log {
+                level: meta.level().as_str(),
+                error_index,
+            },
             meta.target(),
             meta.module_path(),
             meta.file(),

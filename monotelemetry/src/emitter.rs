@@ -119,8 +119,17 @@ pub fn emit_static(
     pending.dispatch(&source, body, Timestamp::now(), Origin::Event);
 }
 
-pub fn emit_at(pending: PendingEvent<'_>, time: Timestamp, component: &str, body: Fields<'_>) {
-    let source = pending.source.base().with("component", component);
+pub fn emit_at(
+    pending: PendingEvent<'_>,
+    time: Timestamp,
+    component: &str,
+    location: Option<&str>,
+    body: Fields<'_>,
+) {
+    let mut source = pending.source.base().with("component", component);
+    if let Some(location) = location {
+        source = source.with("location", location);
+    }
     pending.dispatch(&source, body, time, Origin::Event);
 }
 

@@ -43,7 +43,11 @@ impl log::Log for Translator {
             entries.0
         });
         let mut body = Vec::with_capacity(fields.len() + 2);
-        for (key, value) in &fields {
+        let mut error_index = None;
+        for (key, (value, is_error)) in &fields {
+            if *is_error && error_index.is_none() {
+                error_index = Some(body.len());
+            }
             body.push((key.as_str(), Value::from(value)));
         }
         let level = match record.level() {
@@ -65,7 +69,10 @@ impl log::Log for Translator {
         body.push(("message", value));
         monotelemetry::__private::emit_record(
             pending,
-            monotelemetry::__private::Origin::Log(record.level().as_str()),
+            monotelemetry::__private::Origin::Log {
+                level: record.level().as_str(),
+                error_index,
+            },
             record.target(),
             record.module_path(),
             record.file(),
@@ -78,14 +85,18 @@ impl log::Log for Translator {
 }
 
 #[derive(Default)]
-struct Entries<'a>(BTreeMap<kv::Key<'a>, JsonValue>);
+struct Entries<'a>(BTreeMap<kv::Key<'a>, (JsonValue, bool)>);
 
 impl<'a> kv::VisitSource<'a> for Entries<'a> {
     fn visit_pair(&mut self, key: kv::Key<'a>, value: kv::Value<'a>) -> Result<(), kv::Error> {
         if matches!(key.as_str(), "level" | "message") {
             return Ok(());
         }
-        self.0.insert(key, Value::serde(&value).to_owned_value());
+        let field = match value.to_borrowed_error() {
+            Some(error) => (error.to_string().into(), true),
+            None => (Value::serde(&value).to_owned_value(), false),
+        };
+        self.0.insert(key, field);
         Ok(())
     }
 }

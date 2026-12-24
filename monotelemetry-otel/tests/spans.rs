@@ -12,6 +12,7 @@ use opentelemetry::Array;
 use opentelemetry::Context;
 use opentelemetry::InstrumentationScope;
 use opentelemetry::KeyValue;
+use opentelemetry::logs::AnyValue;
 use opentelemetry::trace::Span as _;
 use opentelemetry::trace::SpanKind;
 use opentelemetry::trace::Status;
@@ -38,9 +39,15 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
         ))
         .build();
     let provider = SdkTracerProvider::builder()
+        .with_max_events_per_span(1)
         .with_span_processor(SpanEvents::default())
         .build();
-    let tracer = provider.tracer("publish");
+    let scope = InstrumentationScope::builder("publish")
+        .with_version("1.7")
+        .with_schema_url("https://opentelemetry.io/schemas/1.38.0")
+        .with_attributes([KeyValue::new("area", "feed")])
+        .build();
+    let tracer = provider.tracer_with_scope(scope.clone());
     let start = UNIX_EPOCH + Duration::new(1_790_000_000, 42);
     let at = start + Duration::from_nanos(1);
     let end = start + Duration::from_nanos(2);
@@ -73,7 +80,11 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
             opentelemetry::Value::Array(Array::I64(vec![1, 2])),
         )],
     );
+    child.add_event("discarded", vec![]);
     child.set_status(Status::error("conflict"));
+    child.set_attribute(KeyValue::new("error.type", "Conflict"));
+    child.set_attribute(KeyValue::new("http.response.status_code", 409_i64));
+    child.set_attribute(KeyValue::new("mtel.body", "reserved"));
     child.set_attribute(KeyValue::new("rows", 0_i64));
     let unrelated = app.scope().with("user_id", "U8");
     std::thread::spawn(move || unrelated.run_sync(|| child.end_with_timestamp(end)))
@@ -84,6 +95,10 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
         vec![
             KeyValue::new("level", "error"),
             KeyValue::new("message", "queued"),
+            KeyValue::new("code.file.path", "src/lib.rs"),
+            KeyValue::new("code.line.number", 44_i64),
+            KeyValue::new("exception.type", "QueueFull"),
+            KeyValue::new("exception.message", "full"),
         ],
     );
     root.span().end();
@@ -106,10 +121,29 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
     assert_eq!(events[2].body["attributes"]["rows"], 0);
     assert_eq!(events[2].body["status"], "error");
     assert_eq!(events[2].body["status_message"], "conflict");
+    assert_eq!(events[2].body["dropped_events_count"], 1);
     assert_eq!(events[2].body["links"][0]["span_id"], parent_id);
+    assert_eq!(events[2].body["links"][0]["trace_flags"], 1);
     assert_eq!(events[2].body["links"][0]["attributes"]["stale"], false);
     let records = exporter.get_emitted_logs().unwrap();
     assert_eq!(records.len(), events.len());
+    assert!(records.iter().all(|log| log.instrumentation == scope));
+    let attrs = |index: usize| {
+        let mut attrs = std::collections::HashMap::new();
+        for (key, value) in records[index].record.attributes_iter() {
+            assert!(attrs.insert(key.as_str(), value).is_none());
+        }
+        attrs
+    };
+    assert_eq!(attrs(2)["error.type"], &AnyValue::from("Conflict"));
+    assert_eq!(attrs(2)["http.response.status_code"], &AnyValue::Int(409));
+    assert!(matches!(attrs(2)["mtel.body"], AnyValue::Map(_)));
+    assert_eq!(events[2].body["attributes"]["mtel.body"], "reserved");
+    assert_eq!(events[4].source.get("location"), Some("src/lib.rs:44"));
+    assert_eq!(attrs(4)["exception.type"], &AnyValue::from("QueueFull"));
+    assert_eq!(attrs(4)["exception.message"], &AnyValue::from("full"));
+    assert_eq!(attrs(4)["code.line.number"], &AnyValue::Int(44));
+    assert!(!attrs(4).contains_key("error.type"));
     for (i, time) in [(0, start), (1, at), (2, end)] {
         assert_eq!(events[i].source.get("component"), Some("publish"));
         assert_eq!(events[i].context.get("user_id"), Some("U7"));

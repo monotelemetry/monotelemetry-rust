@@ -97,7 +97,17 @@ fn application_controls_a_shared_provider_across_scopes() {
     let exporter = InMemoryLogExporter::default();
     let shop = Emitter::builder()
         .source("service", "checkout")
-        .source("env", "prod");
+        .source("env", "prod")
+        .source("host", "node-a")
+        .source("host.name", "node-b")
+        .source("region", "west")
+        .source("zone", "west-1")
+        .source("cluster", "c")
+        .source("namespace", "payments")
+        .source("pod", "pod-a")
+        .source("container", "app")
+        .source("process_id", "0017")
+        .source("error.type", "business");
     let provider = SdkLoggerProvider::builder()
         .with_batch_exporter(exporter.clone())
         .with_resource(monotelemetry_otel::resource(shop.source_fields()))
@@ -113,6 +123,8 @@ fn application_controls_a_shared_provider_across_scopes() {
         .run_sync(|| monotelemetry::event!("checkout.finished"));
     drop(shop);
     let emitter = Emitter::builder()
+        .source("env", "prod")
+        .source("process_id", "0017")
         .sink(OtelSink::new(audit.clone(), provider.clone()))
         .build();
     emitter
@@ -133,8 +145,32 @@ fn application_controls_a_shared_provider_across_scopes() {
         );
         assert_eq!(
             log.resource.get(&Key::new("deployment.environment.name")),
-            Some("prod".into())
+            Some("production".into())
         );
+        assert_eq!(
+            group(&log.record, "mtel.source")["env"],
+            AnyValue::from("prod")
+        );
+        assert_eq!(
+            group(&log.record, "mtel.source")["process_id"],
+            AnyValue::from("0017")
+        );
+        assert_eq!(
+            log.resource.get(&Key::new("process.pid")),
+            Some(17_i64.into())
+        );
+        assert_eq!(log.resource.get(&Key::new("error.type")), None);
+        for (key, expected) in [
+            ("host.name", "node-b"),
+            ("cloud.region", "west"),
+            ("cloud.availability_zone", "west-1"),
+            ("k8s.cluster.name", "c"),
+            ("k8s.namespace.name", "payments"),
+            ("k8s.pod.name", "pod-a"),
+            ("k8s.container.name", "app"),
+        ] {
+            assert_eq!(log.resource.get(&Key::new(key)), Some(expected.into()));
+        }
     }
     provider.shutdown().unwrap();
     assert!(exporter.is_shutdown_called());
@@ -194,13 +230,23 @@ fn callsite_fields_in_source_context_and_body_remain_independent() {
 }
 
 #[test]
-fn locations_preserve_drive_letters_and_partial_metadata() {
+fn locations_preserve_drive_letters_and_skip_incomplete_coordinates() {
     let exporter = InMemoryLogExporter::default();
     let provider = SdkLoggerProvider::builder()
         .with_simple_exporter(exporter.clone())
         .build();
     let sink = OtelSink::new(InstrumentationScope::builder("db").build(), provider);
-    for location in [r"C:\src\db.rs:42", "pool.rs", ":7"] {
+    let locations = [
+        r"C:\src\db.rs:42",
+        "pool.rs",
+        ":7",
+        "a:0",
+        "a:+2",
+        "a:no",
+        "a:12:3",
+        "a::5",
+    ];
+    for location in locations {
         let emitter = Emitter::builder()
             .source("component", "driver")
             .source("location", location);
@@ -221,12 +267,15 @@ fn locations_preserve_drive_letters_and_partial_metadata() {
     );
     assert_eq!(attrs["code.file.path"], &AnyValue::from(r"C:\src\db.rs"));
     assert_eq!(attrs["code.line.number"], &AnyValue::Int(42));
-    let attrs = attributes(&logs[1].record);
-    assert_eq!(attrs["code.file.path"], &AnyValue::from("pool.rs"));
-    assert!(!attrs.contains_key("code.line.number"));
-    let attrs = attributes(&logs[2].record);
-    assert!(!attrs.contains_key("code.file.path"));
-    assert_eq!(attrs["code.line.number"], &AnyValue::Int(7));
+    for (log, location) in logs.iter().zip(locations).skip(1) {
+        let attrs = attributes(&log.record);
+        assert!(!attrs.contains_key("code.file.path"));
+        assert!(!attrs.contains_key("code.line.number"));
+        assert_eq!(
+            group(&log.record, "mtel.source")["location"],
+            AnyValue::from(location)
+        );
+    }
 }
 
 #[test]
@@ -363,8 +412,7 @@ fn native_logs_and_domain_events_with_identical_fields_export_differently() {
         });
     });
     assert_eq!(records.len(), 13);
-    for (pair, (level, severity)) in records.chunks_exact(2).zip(levels) {
-        let (log, event) = (&pair[0], &pair[1]);
+    for ([log, event], (level, severity)) in records.as_chunks::<2>().0.iter().zip(levels) {
         assert_eq!(log.event_name(), event.event_name());
         assert_eq!(group(log, "mtel.body"), group(event, "mtel.body"));
         assert_eq!(log.body(), Some(&AnyValue::from("queued")));
@@ -384,6 +432,54 @@ fn native_logs_and_domain_events_with_identical_fields_export_differently() {
     );
     assert_eq!(group(&records[11], "mtel.body")["level"], AnyValue::Int(42));
     assert!(!group(&records[12], "mtel.body").contains_key("level"));
+}
+
+#[test]
+fn log_errors_are_distinct_from_lookalike_fields() {
+    let translator = monotelemetry_log::Translator::new();
+    let records = capture(|scope| {
+        scope.run_sync(|| {
+            let error = std::io::Error::other("offline");
+            for value in [
+                log::kv::Value::from_dyn_error(&error),
+                log::kv::Value::from("offline"),
+            ] {
+                translator.log(
+                    &log::Record::builder()
+                        .level(log::Level::Error)
+                        .target("backend")
+                        .key_values(&[("err", value)])
+                        .args(format_args!("retry"))
+                        .build(),
+                );
+            }
+            monotelemetry::event!(
+                "exception",
+                "exception.type" = "Local",
+                "error.type" = "domain"
+            );
+        });
+    });
+    assert_eq!(records.len(), 3);
+    assert_eq!(records[0].target().unwrap().as_ref(), "backend");
+    assert_eq!(
+        attributes(&records[0])["exception.message"],
+        &AnyValue::from("offline")
+    );
+    assert_eq!(
+        group(&records[0], "mtel.body"),
+        group(&records[1], "mtel.body")
+    );
+    assert!(!attributes(&records[1]).contains_key("exception.message"));
+    assert_eq!(
+        group(&records[2], "mtel.body")["error.type"],
+        AnyValue::from("domain")
+    );
+    for log in records {
+        assert!(log.observed_timestamp().is_some());
+        assert!(!attributes(&log).contains_key("error.type"));
+        assert!(!attributes(&log).contains_key("exception.type"));
+    }
 }
 
 #[test]

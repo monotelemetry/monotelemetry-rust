@@ -273,7 +273,10 @@ impl TerminalSink {
     }
 
     fn write_line(&self, line: &mut Vec<u8>, event: &Event<'_>) {
-        let level = crate::scope::log_level();
+        let level = match crate::scope::origin() {
+            crate::scope::Origin::Log { level, .. } => Some(level),
+            crate::scope::Origin::Event => None,
+        };
         let label = level.unwrap_or("EVENT");
         let color = match label {
             "ERROR" => 31,

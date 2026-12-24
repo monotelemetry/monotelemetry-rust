@@ -22,14 +22,14 @@ thread_local! {
 #[derive(Clone, Copy)]
 pub enum Origin {
     Event,
-    Log(&'static str),
+    Log {
+        level: &'static str,
+        error_index: Option<usize>,
+    },
 }
 
-pub fn log_level() -> Option<&'static str> {
-    match EMITTING.get() {
-        Some(Origin::Log(level)) => Some(level),
-        _ => None,
-    }
+pub fn origin() -> Origin {
+    EMITTING.get().unwrap_or(Origin::Event)
 }
 
 pub(crate) struct Emitting;
