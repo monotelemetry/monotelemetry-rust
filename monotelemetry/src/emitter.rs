@@ -11,6 +11,7 @@ use crate::Scope;
 use crate::Sink;
 use crate::Timestamp;
 use crate::scope::Emitting;
+use crate::scope::Origin;
 
 pub(crate) static GLOBAL: OnceLock<Scope> = OnceLock::new();
 
@@ -61,7 +62,7 @@ impl Emitter {
         context: &'a Baggage,
         name: &'static str,
     ) -> Option<PendingEvent<'a>> {
-        let _guard = Emitting::enter()?;
+        let _guard = Emitting::enter(Origin::Event)?;
         let mut sinks = self.0.sinks.iter();
         let first = sinks.find(|sink| sink.enabled(name))?;
         Some(PendingEvent {
@@ -85,11 +86,11 @@ pub struct PendingEvent<'a> {
 impl PendingEvent<'_> {
     pub fn emit(self, body: Fields<'_>) {
         let source = self.source.base();
-        self.dispatch(source, body, Timestamp::now());
+        self.dispatch(source, body, Timestamp::now(), Origin::Event);
     }
 
-    fn dispatch(self, source: &Baggage, body: Fields<'_>, time: Timestamp) {
-        let Some(_guard) = Emitting::enter() else {
+    fn dispatch(self, source: &Baggage, body: Fields<'_>, time: Timestamp, origin: Origin) {
+        let Some(_guard) = Emitting::enter(origin) else {
             return;
         };
         let event = Event {
@@ -115,16 +116,17 @@ pub fn emit_static(
     body: Fields<'_>,
 ) {
     let source = pending.source.bind(values);
-    pending.dispatch(&source, body, Timestamp::now());
+    pending.dispatch(&source, body, Timestamp::now(), Origin::Event);
 }
 
 pub fn emit_at(pending: PendingEvent<'_>, time: Timestamp, component: &str, body: Fields<'_>) {
     let source = pending.source.base().with("component", component);
-    pending.dispatch(&source, body, time);
+    pending.dispatch(&source, body, time, Origin::Event);
 }
 
 pub fn emit_record(
     pending: PendingEvent<'_>,
+    origin: Origin,
     target: &str,
     module: Option<&str>,
     file: Option<&str>,
@@ -153,7 +155,7 @@ pub fn emit_record(
                 .filter(|(_, value)| !value.is_empty()),
         ),
     };
-    pending.dispatch(&source, body, Timestamp::now());
+    pending.dispatch(&source, body, Timestamp::now(), origin);
 }
 
 #[derive(Default)]

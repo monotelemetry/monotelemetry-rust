@@ -47,6 +47,8 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
     let parent = app
         .scope()
         .with("post_id", "P42")
+        .with("trace_id", "application-trace")
+        .with("span_id", "application-span")
         .run_sync(|| tracer.start("POST"));
     let parent_id = parent.span_context().span_id().to_string();
     let root = Context::new().with_span(parent);
@@ -77,13 +79,23 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
     std::thread::spawn(move || unrelated.run_sync(|| child.end_with_timestamp(end)))
         .join()
         .unwrap();
+    root.span().add_event(
+        "log.record",
+        vec![
+            KeyValue::new("level", "error"),
+            KeyValue::new("message", "queued"),
+        ],
+    );
     root.span().end();
     let events = memory.take();
-    assert_eq!(events.len(), 5);
+    assert_eq!(events.len(), 6);
     assert_eq!(events[0].name, "span.started");
     assert_eq!(events[2].name, "span.ended");
     assert_eq!(events[3].name, "span.started");
-    assert_eq!(events[4].name, "span.ended");
+    assert_eq!(events[4].name, "log.record");
+    assert_eq!(events[4].body["level"], "error");
+    assert_eq!(events[4].body["message"], "queued");
+    assert_eq!(events[5].name, "span.ended");
     assert_eq!(events[4].context.get("post_id"), Some("P42"));
     assert_eq!(events[0].body["kind"], "client");
     assert_eq!(events[0].body["parent_span_id"], parent_id);
@@ -115,6 +127,17 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
         let linked = record.trace_context().unwrap();
         assert_eq!(linked.trace_id, trace.trace_id());
         assert_eq!(linked.span_id, trace.span_id());
+    }
+    for i in 3..6 {
+        assert_eq!(events[i].context.get("trace_id"), Some("application-trace"));
+        assert_eq!(events[i].context.get("span_id"), Some("application-span"));
+        let record = &records[i].record;
+        let linked = record.trace_context().unwrap();
+        assert_eq!(linked.trace_id, trace.trace_id());
+        assert_eq!(linked.span_id.to_string(), parent_id);
+        assert!(record.severity_number().is_none());
+        assert!(record.severity_text().is_none());
+        assert!(record.body().is_none());
     }
     provider.shutdown().unwrap();
     logs.shutdown().unwrap();

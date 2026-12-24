@@ -44,7 +44,7 @@ impl fmt::Debug for SpanEvents {
 
 impl SpanProcessor for SpanEvents {
     fn on_start(&self, span: &mut Span, _: &Context) {
-        let Some(scope) = Scope::current_if_enabled() else {
+        let Some(mut scope) = Scope::current_if_enabled() else {
             return;
         };
         let Some(data) = span.exported_data() else {
@@ -52,7 +52,12 @@ impl SpanProcessor for SpanEvents {
         };
         let context = &data.span_context;
         let key = (context.trace_id(), context.span_id());
-        let scope = scope.with("trace_id", key.0).with("span_id", key.1);
+        if scope.get("trace_id").is_none() {
+            scope = scope.with("trace_id", key.0);
+        }
+        if scope.get("span_id").is_none() {
+            scope = scope.with("span_id", key.1);
+        }
         let started = Started {
             scope,
             fields: details(&data),

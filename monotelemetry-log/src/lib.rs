@@ -65,6 +65,7 @@ impl log::Log for Translator {
         body.push(("message", value));
         monotelemetry::__private::emit_record(
             pending,
+            monotelemetry::__private::Origin::Log(record.level().as_str()),
             record.target(),
             record.module_path(),
             record.file(),

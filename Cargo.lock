@@ -1415,7 +1415,9 @@ name = "monotelemetry-otel"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "log",
  "monotelemetry",
+ "monotelemetry-log",
  "opentelemetry",
  "opentelemetry-http",
  "opentelemetry-otlp",

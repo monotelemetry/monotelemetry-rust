@@ -16,23 +16,37 @@ use crate::emitter::GLOBAL;
 
 thread_local! {
     static CURRENT: RefCell<Option<Scope>> = const { RefCell::new(None) };
-    static EMITTING: Cell<bool> = const { Cell::new(false) };
+    static EMITTING: Cell<Option<Origin>> = const { Cell::new(None) };
+}
+
+#[derive(Clone, Copy)]
+pub enum Origin {
+    Event,
+    Log(&'static str),
+}
+
+pub fn log_level() -> Option<&'static str> {
+    match EMITTING.get() {
+        Some(Origin::Log(level)) => Some(level),
+        _ => None,
+    }
 }
 
 pub(crate) struct Emitting;
 
 impl Emitting {
-    pub fn enter() -> Option<Self> {
-        if EMITTING.replace(true) {
+    pub fn enter(origin: Origin) -> Option<Self> {
+        if EMITTING.get().is_some() {
             return None;
         }
+        EMITTING.set(Some(origin));
         Some(Self)
     }
 }
 
 impl Drop for Emitting {
     fn drop(&mut self) {
-        EMITTING.set(false);
+        EMITTING.set(None);
     }
 }
 
@@ -56,14 +70,14 @@ impl Scope {
     }
 
     pub fn current_if_enabled() -> Option<Self> {
-        if EMITTING.get() {
+        if EMITTING.get().is_some() {
             return None;
         }
         Self::current_if(Emitter::enabled)
     }
 
     pub fn suppress<R>(f: impl FnOnce() -> R) -> R {
-        let _guard = Emitting::enter();
+        let _guard = Emitting::enter(Origin::Event);
         f()
     }
 

@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use log::Log as _;
 use monotelemetry::Emitter;
 use monotelemetry::Fields;
 use monotelemetry::MemorySink;
@@ -258,15 +259,22 @@ fn typed_fields_and_trace_context_reach_the_exporter_without_duplicate_keys() {
             });
     });
     assert_eq!(records.len(), 2);
-    assert_eq!(records[0].body(), Some(&AnyValue::from("processed 2")));
-    assert_eq!(records[0].severity_number(), None);
-    assert_eq!(records[1].severity_number(), Some(Severity::Warn));
-    assert_eq!(records[1].severity_text(), Some("WARN"));
+    assert_eq!(
+        group(&records[0], "mtel.body")["message"],
+        AnyValue::from("processed 2")
+    );
+    assert_eq!(
+        group(&records[1], "mtel.body")["level"],
+        AnyValue::from("warn")
+    );
     let buckets = [-7, 0, 128, 300].into_iter().collect::<AnyValue>();
     let detail = [("code", 200.into()), ("buckets", buckets)]
         .into_iter()
         .collect::<AnyValue>();
     for record in records {
+        assert!(record.body().is_none());
+        assert!(record.severity_number().is_none());
+        assert!(record.severity_text().is_none());
         assert!(record.trace_context().is_none());
         let attrs = attributes(&record);
         assert_eq!(attrs.len(), 5);
@@ -324,38 +332,58 @@ fn only_the_active_span_is_linked_regardless_of_event_fields() {
 }
 
 #[test]
-fn levels_are_optional_and_only_conventional_strings_set_severity() {
+fn native_logs_and_domain_events_with_identical_fields_export_differently() {
+    let levels = [
+        (log::Level::Trace, Severity::Trace),
+        (log::Level::Debug, Severity::Debug),
+        (log::Level::Info, Severity::Info),
+        (log::Level::Warn, Severity::Warn),
+        (log::Level::Error, Severity::Error),
+    ];
+    let translator = monotelemetry_log::Translator::new();
     let records = capture(|ctx| {
         ctx.run_sync(|| {
-            for level in ["trace", "debug", "info", "warn", "error", "audit"] {
-                monotelemetry::event!("request", level);
+            for (level, _) in levels {
+                translator.log(
+                    &log::Record::builder()
+                        .target(module_path!())
+                        .level(level)
+                        .args(format_args!("queued"))
+                        .build(),
+                );
+                monotelemetry::event!(
+                    "log.record",
+                    level = level.as_str().to_lowercase(),
+                    message = "queued"
+                );
             }
+            monotelemetry::event!("request", level = "audit");
             monotelemetry::event!("request", level = 42);
             monotelemetry::event!("request");
         });
     });
-    assert_eq!(records.len(), 8);
-    for (record, level) in records.iter().zip([
-        Severity::Trace,
-        Severity::Debug,
-        Severity::Info,
-        Severity::Warn,
-        Severity::Error,
-    ]) {
-        assert_eq!(record.severity_number(), Some(level));
-        assert_eq!(record.severity_text(), Some(level.name()));
-        assert!(group(record, "mtel.body").contains_key("level"));
+    assert_eq!(records.len(), 13);
+    for (pair, (level, severity)) in records.chunks_exact(2).zip(levels) {
+        let (log, event) = (&pair[0], &pair[1]);
+        assert_eq!(log.event_name(), event.event_name());
+        assert_eq!(group(log, "mtel.body"), group(event, "mtel.body"));
+        assert_eq!(log.body(), Some(&AnyValue::from("queued")));
+        assert_eq!(log.severity_number(), Some(severity));
+        assert_eq!(log.severity_text(), Some(level.as_str()));
+        assert!(event.body().is_none());
+        assert!(event.severity_number().is_none());
+        assert!(event.severity_text().is_none());
     }
-    for record in &records[5..] {
-        assert_eq!(record.severity_number(), None);
-        assert_eq!(record.severity_text(), None);
+    for record in &records[10..] {
+        assert!(record.severity_number().is_none());
+        assert!(record.severity_text().is_none());
     }
     assert_eq!(
-        group(&records[5], "mtel.body")["level"],
+        group(&records[10], "mtel.body")["level"],
         AnyValue::from("audit")
     );
-    assert_eq!(group(&records[6], "mtel.body")["level"], AnyValue::Int(42));
-    assert!(!group(&records[7], "mtel.body").contains_key("level"));
+    assert_eq!(group(&records[11], "mtel.body")["level"], AnyValue::Int(42));
+    assert!(!group(&records[12], "mtel.body").contains_key("level"));
 }
 
 #[test]

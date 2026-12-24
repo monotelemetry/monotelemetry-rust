@@ -203,6 +203,7 @@ fn events_inherit_span_fields_with_the_nearest_value_taking_precedence() {
     let events = memory.take();
     assert_eq!(events.len(), 6);
     assert_eq!(events[0].name, "span.started");
+    assert_eq!(events[0].body["attributes"]["level"], "info");
     assert_eq!(events[1].name, "span.started");
     assert_eq!(events[4].name, "span.ended");
     assert_eq!(events[5].name, "span.ended");
@@ -250,6 +251,24 @@ fn inherited_fields_follow_the_event_parent() {
     assert_eq!(events[1].body["request_id"], "r2");
     assert!(!events[2].body.contains_key("request_id"));
     assert!(events.iter().all(|e| !e.body.contains_key("worker_id")));
+}
+
+#[test]
+fn tracing_keeps_the_application_span_id() {
+    let memory = MemorySink::new();
+    let emitter = Emitter::builder().sink(memory.clone()).build();
+    let subscriber = registry().with(Translator::new().layer());
+    with_default(subscriber, || {
+        emitter.scope().with("span_id", "local").run_sync(|| {
+            let _request = tracing::info_span!("request").entered();
+            tracing::warn!("missing");
+        });
+    });
+    let events = memory.take();
+    assert_eq!(events.len(), 3);
+    for event in events {
+        assert_eq!(event.context.get("span_id"), Some("local"));
+    }
 }
 
 #[test]

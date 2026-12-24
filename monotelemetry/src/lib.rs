@@ -32,6 +32,8 @@ pub mod __private {
     pub use crate::emitter::emit_at;
     pub use crate::emitter::emit_record;
     pub use crate::emitter::emit_static;
+    pub use crate::scope::Origin;
+    pub use crate::scope::log_level;
     pub use crate::value::ToValue;
     pub use crate::value::Wrap;
 }

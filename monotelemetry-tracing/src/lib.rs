@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use monotelemetry::__private::Origin;
 use monotelemetry::Fields;
 use monotelemetry::Scope;
 use monotelemetry::Value;
@@ -58,10 +59,8 @@ struct Recorded(BTreeMap<&'static str, JsonValue>);
 impl Recorded {
     fn insert(&mut self, field: &Field, value: impl FnOnce() -> JsonValue) {
         let key = field.name();
-        match key {
-            "level" => return,
-            "message" if self.0.contains_key(key) => return,
-            _ => {}
+        if key == "message" && self.0.contains_key(key) {
+            return;
         }
         self.0.insert(key, value());
     }
@@ -144,6 +143,7 @@ impl ActiveSpan {
         }
         monotelemetry::__private::emit_record(
             pending,
+            Origin::Event,
             meta.target(),
             meta.module_path(),
             meta.file(),
@@ -151,6 +151,13 @@ impl ActiveSpan {
             Fields(&body),
         );
     }
+}
+
+fn with_span_id(scope: Scope, id: &span::Id) -> Scope {
+    if scope.get("span_id").is_some() {
+        return scope;
+    }
+    scope.with("span_id", format_args!("{:016x}", id.into_u64()))
 }
 
 struct TranslationLayer;
@@ -172,7 +179,7 @@ where
         let mut fields = Recorded::default();
         Scope::suppress(|| attrs.record(&mut fields));
         let active = ActiveSpan {
-            scope: scope.with("span_id", format_args!("{:016x}", id.into_u64())),
+            scope: with_span_id(scope, id),
             parent: span.parent().map(|p| format!("{:016x}", p.id().into_u64())),
             links: Vec::new(),
         };
@@ -232,7 +239,7 @@ where
             return;
         };
         let scope = match ctx.event_span(event) {
-            Some(span) => scope.with("span_id", format_args!("{:016x}", span.id().into_u64())),
+            Some(span) => with_span_id(scope, &span.id()),
             None => scope,
         };
         let normalized = event.normalized_metadata();
@@ -252,7 +259,7 @@ where
                     continue;
                 };
                 for (&key, value) in &parent.0 {
-                    if key != "message" {
+                    if !matches!(key, "message" | "level") {
                         fields.0.entry(key).or_insert_with(|| value.clone());
                     }
                 }
@@ -260,7 +267,9 @@ where
         }
         let mut body = Vec::with_capacity(fields.0.len() + 1);
         for (&key, value) in &fields.0 {
-            body.push((key, Value::from(value)));
+            if key != "level" {
+                body.push((key, Value::from(value)));
+            }
         }
         let level = match *meta.level() {
             Level::ERROR => "error",
@@ -272,6 +281,7 @@ where
         body.push(("level", Value::Str(level)));
         monotelemetry::__private::emit_record(
             pending,
+            Origin::Log(meta.level().as_str()),
             meta.target(),
             meta.module_path(),
             meta.file(),

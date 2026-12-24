@@ -84,19 +84,21 @@ impl Sink for OtelSink {
         record.set_timestamp(event.time.into());
         record.set_event_name(event.name);
 
+        let level = monotelemetry::__private::log_level();
+        if let Some(text) = level {
+            record.set_severity_text(text);
+            if let Some(number) = severity(text) {
+                record.set_severity_number(number);
+            }
+        }
         let mut body = std::collections::HashMap::with_capacity(event.body.len());
         for (key, field) in event.body.unique() {
             let value = field.to_owned_value();
-            if key == "message"
+            if level.is_some()
+                && key == "message"
                 && let Value::String(message) = &value
             {
                 record.set_body(message.clone().into());
-            }
-            if key == "level"
-                && let Some(level) = severity(&value)
-            {
-                record.set_severity_number(level);
-                record.set_severity_text(level.name());
             }
             body.insert(key.to_owned().into(), any_value(value, MAX_DEPTH));
         }
@@ -141,13 +143,13 @@ impl Sink for OtelSink {
     }
 }
 
-fn severity(value: &Value) -> Option<Severity> {
-    match value.as_str()? {
-        "trace" => Some(Severity::Trace),
-        "debug" => Some(Severity::Debug),
-        "info" => Some(Severity::Info),
-        "warn" => Some(Severity::Warn),
-        "error" => Some(Severity::Error),
+fn severity(text: &str) -> Option<Severity> {
+    match text {
+        "TRACE" => Some(Severity::Trace),
+        "DEBUG" => Some(Severity::Debug),
+        "INFO" => Some(Severity::Info),
+        "WARN" => Some(Severity::Warn),
+        "ERROR" => Some(Severity::Error),
         _ => None,
     }
 }

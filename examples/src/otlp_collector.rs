@@ -259,7 +259,7 @@ async fn run(http: OnRuntime) {
     });
     events.retain(|event| event.context.get("trace_id").is_some());
     let expected = [
-        ("ingest.started", "INFO"),
+        ("ingest.started", ""),
         ("log.record", "INFO"),
         ("span.started", ""),
         ("retry", "WARN"),

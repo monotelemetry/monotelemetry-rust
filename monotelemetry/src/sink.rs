@@ -8,7 +8,6 @@ use std::sync::Mutex;
 
 use crate::Event;
 use crate::OwnedEvent;
-use crate::Value;
 use crate::json;
 
 thread_local! {
@@ -274,23 +273,16 @@ impl TerminalSink {
     }
 
     fn write_line(&self, line: &mut Vec<u8>, event: &Event<'_>) {
-        let mut captured = None;
-        let text = match event.body.get("level") {
-            Some(Value::Str(text)) => Some(text),
-            Some(
-                value @ (Value::Fmt(_) | Value::Display(_) | Value::Debug(_) | Value::Serde(_)),
-            ) => captured.insert(value.to_owned_value()).as_str(),
-            _ => None,
+        let level = crate::scope::log_level();
+        let label = level.unwrap_or("EVENT");
+        let color = match label {
+            "ERROR" => 31,
+            "WARN" => 33,
+            "INFO" => 32,
+            "DEBUG" => 35,
+            "TRACE" => 90,
+            _ => 36,
         };
-        let severity = match text {
-            Some("error") => Some(("ERROR", 31)),
-            Some("warn") => Some(("WARN", 33)),
-            Some("info") => Some(("INFO", 32)),
-            Some("debug") => Some(("DEBUG", 35)),
-            Some("trace") => Some(("TRACE", 90)),
-            _ => None,
-        };
-        let (label, color) = severity.unwrap_or(("EVENT", 36));
         let _ = write!(line, "{} ", event.time);
         if self.color {
             let _ = write!(line, "\x1b[{color}m{label:5}\x1b[0m");
@@ -308,14 +300,9 @@ impl TerminalSink {
             write_label(line, key);
             let _ = write!(line, "={value:?}");
         }
-        for (key, mut value) in event.body.unique() {
-            if key == "level" {
-                if severity.is_some() {
-                    continue;
-                }
-                if let Some(captured) = &captured {
-                    value = captured.into();
-                }
+        for (key, value) in event.body.unique() {
+            if key == "level" && level.is_some() {
+                continue;
             }
             write_label(line, key);
             line.push(b'=');
