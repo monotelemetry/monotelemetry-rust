@@ -9,6 +9,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use monotelemetry::Emitter;
+use monotelemetry::InScope;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
@@ -179,36 +180,39 @@ pub fn every_on(
         ));
     };
     let (stop, mut shutdown) = oneshot::channel();
-    let join = handle.spawn(emitter.scope().bind(async move {
-        let mut last = started;
-        let mut sequence = 0u64;
-        let mut interval = tokio::time::interval_at(first, period);
-        interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
-        loop {
-            let is_final = tokio::select! {
-                biased;
-                result = &mut shutdown => {
-                    if result.is_err() {
-                        return;
+    let join = handle.spawn(
+        async move {
+            let mut last = started;
+            let mut sequence = 0u64;
+            let mut interval = tokio::time::interval_at(first, period);
+            interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
+            loop {
+                let is_final = tokio::select! {
+                    biased;
+                    result = &mut shutdown => {
+                        if result.is_err() {
+                            return;
+                        }
+                        true
                     }
-                    true
+                    _ = interval.tick() => false,
+                };
+                let now = Instant::now();
+                sequence = sequence.saturating_add(1);
+                capture(Tick {
+                    elapsed: now.saturating_duration_since(last),
+                    since_start: now.saturating_duration_since(started),
+                    sequence,
+                    is_final,
+                });
+                if is_final {
+                    return;
                 }
-                _ = interval.tick() => false,
-            };
-            let now = Instant::now();
-            sequence = sequence.saturating_add(1);
-            capture(Tick {
-                elapsed: now.saturating_duration_since(last),
-                since_start: now.saturating_duration_since(started),
-                sequence,
-                is_final,
-            });
-            if is_final {
-                return;
+                last = now;
             }
-            last = now;
         }
-    }));
+        .with_scope(emitter.scope()),
+    );
     Ok(SnapshotTask { stop, join })
 }
 

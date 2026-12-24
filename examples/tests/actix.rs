@@ -6,6 +6,7 @@ use actix_web::HttpResponse;
 use actix_web::HttpServer;
 use actix_web::web;
 use monotelemetry::Emitter;
+use monotelemetry::InScope;
 use monotelemetry::Scope;
 use monotelemetry::event;
 use monotelemetry_otel::OtelSink;
@@ -69,23 +70,25 @@ async fn concurrent_actix_requests_reach_the_otlp_receiver() {
     let send = |user: &'static str| {
         let client = client.clone();
         let uri = format!("{url}/notify");
-        Scope::current()
-            .with("tenant_id", "untrusted")
-            .with("local_only", "private")
-            .with("app", "overridden")
-            .with("user_id", user)
-            .with("post_id", "P42, 中文")
-            .bind(async move {
-                let request = client
-                    .post(uri)
-                    .insert_header(("baggage", "app=comments;v=1"));
-                let mut res = if user == "U7" {
-                    request.freeze().unwrap().send().await.unwrap()
-                } else {
-                    request.send().await.unwrap()
-                };
-                assert_eq!(res.body().await.unwrap(), user);
-            })
+        async move {
+            let request = client
+                .post(uri)
+                .insert_header(("baggage", "app=comments;v=1"));
+            let mut res = if user == "U7" {
+                request.freeze().unwrap().send().await.unwrap()
+            } else {
+                request.send().await.unwrap()
+            };
+            assert_eq!(res.body().await.unwrap(), user);
+        }
+        .with_scope(
+            Scope::current()
+                .with("tenant_id", "untrusted")
+                .with("local_only", "private")
+                .with("app", "overridden")
+                .with("user_id", user)
+                .with("post_id", "P42, 中文"),
+        )
     };
     tokio::join!(send("U7"), send("U8"));
     assert!(Scope::current().get("user_id").is_none());

@@ -15,7 +15,7 @@ fn only_name_filters_skip_evaluation_and_forwarded_logs_arrive_once() {
         .sink(
             memory
                 .clone()
-                .filter_name(|name| matches!(name, "retry" | "log.record"))
+                .filter_name(|name| matches!(name, "retry" | "log"))
                 .filter(|event| {
                     let _span = tracing::info_span!("filter").entered();
                     tracing::warn!(target: "storage", "filtering");
@@ -26,7 +26,7 @@ fn only_name_filters_skip_evaluation_and_forwarded_logs_arrive_once() {
                 }),
         )
         .build();
-    emitter.scope().with("request_id", "req-42").run_sync(|| {
+    emitter.scope().with("request_id", "req-42").run(|| {
         let span = tracing::info_span!("session", tenant = "acme", phase = tracing::field::Empty);
         let _enter = span.enter();
         span.record("phase", "commit");
@@ -64,7 +64,7 @@ fn only_name_filters_skip_evaluation_and_forwarded_logs_arrive_once() {
     }
     assert_eq!(events[0].name, "retry");
     assert_eq!(events[0].source.get("component"), Some("storage"));
-    assert_eq!(events[1].name, "log.record");
+    assert_eq!(events[1].name, "log");
     assert_eq!(events[1].source.get("component"), Some("storage::retry"));
     assert_eq!(events[0].body["attempt"], 2);
     assert_eq!(events[0].body["message"], "retry");

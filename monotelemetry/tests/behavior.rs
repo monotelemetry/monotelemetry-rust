@@ -7,6 +7,7 @@ use std::sync::Mutex;
 use monotelemetry::Baggage;
 use monotelemetry::Emitter;
 use monotelemetry::Event;
+use monotelemetry::InScope;
 use monotelemetry::JsonSink;
 use monotelemetry::MemorySink;
 use monotelemetry::OwnedEvent;
@@ -36,7 +37,7 @@ fn level_is_an_ordinary_body_field() {
         .sink(JsonSink::new(output.clone()))
         .build();
     let level = 42;
-    emitter.scope().run_sync(|| {
+    emitter.scope().run(|| {
         monotelemetry::event!("player.advanced", level);
         monotelemetry::event!("db.retry", attempt = 2, level = "warn");
         monotelemetry::event!("account.changed", level = "enterprise");
@@ -91,7 +92,7 @@ fn filtering_and_fanout() {
         count.get()
     };
     monotelemetry::event!("no.context", n = evaluate());
-    emitter.scope().run_sync(|| {
+    emitter.scope().run(|| {
         monotelemetry::event!("query.plan", level = evaluate(), n = evaluate());
         assert_eq!(count.get(), 0);
         let outcome = String::from("failed");
@@ -144,7 +145,7 @@ fn event_filters_run_once_after_name_selection() {
         .build()
         .scope();
     let mut evaluated = false;
-    scope.with("tenant", "acme").run_sync(|| {
+    scope.with("tenant", "acme").run(|| {
         assert!(scope.prepare("query").is_some());
         monotelemetry::event!(
             "plan",
@@ -156,7 +157,7 @@ fn event_filters_run_once_after_name_selection() {
         monotelemetry::event!("query", status = "slow");
         monotelemetry::event!("query", status = "fast");
     });
-    scope.run_sync(|| monotelemetry::event!("query", status = "slow"));
+    scope.run(|| monotelemetry::event!("query", status = "slow"));
     assert!(!evaluated);
     let events = inspected.take();
     assert_eq!(events.len(), 3);
@@ -213,7 +214,7 @@ fn sink_combinators_preserve_early_filtering_and_independent_routes() {
         .build()
         .scope();
     let mut evaluations = 0;
-    ctx.run_sync(|| {
+    ctx.run(|| {
         for name in ["neither", "left", "right"] {
             monotelemetry::event!(
                 name,
@@ -250,7 +251,7 @@ fn sampling_only_draws_for_delivered_events_and_applies_to_the_whole_group() {
         .scope();
     let run = |probe: bool| {
         fastrand::seed(42);
-        ctx.run_sync(|| {
+        ctx.run(|| {
             for id in 0..100 {
                 if probe {
                     assert!(ctx.prepare("read").is_some());
@@ -276,7 +277,7 @@ fn suppression_keeps_context_and_restores_emission_after_nested_calls() {
     let memory = MemorySink::new();
     let emitter = Emitter::builder().sink(memory.clone()).build();
     let request = emitter.scope().with("tenant", "acme");
-    request.run_sync(|| {
+    request.run(|| {
         Scope::suppress(|| {
             assert_eq!(Scope::current().get("tenant"), Some("acme"));
             Scope::suppress(|| monotelemetry::event!("nested"));
@@ -304,11 +305,11 @@ fn name_filters_suppress_recursive_events() {
     let memory = MemorySink::new();
     let emitter = Emitter::builder()
         .sink(memory.clone().filter_name(|name| {
-            Scope::current().run_sync(|| monotelemetry::event!("recursive"));
+            Scope::current().run(|| monotelemetry::event!("recursive"));
             name.starts_with("db.")
         }))
         .build();
-    emitter.scope().run_sync(|| {
+    emitter.scope().run(|| {
         let ctx = Scope::current();
         ctx.emit("ignored", monotelemetry::Fields::default());
         ctx.emit("db.read", monotelemetry::Fields::default());
@@ -331,7 +332,7 @@ fn source_and_context_are_independent_baggage() {
     let local = request.with(key.as_str(), "eu");
     drop(key);
     let line = line!() + 1;
-    local.run_sync(|| monotelemetry::event!("query.started"));
+    local.run(|| monotelemetry::event!("query.started"));
     let event = memory.take().pop().unwrap();
     let source = Baggage::new()
         .with("region", "us")
@@ -361,7 +362,7 @@ fn callsite_fields_override_source_defaults_only_for_the_emitting_macro() {
         .sink(memory.clone())
         .build()
         .scope();
-    scope.run_sync(|| {
+    scope.run(|| {
         monotelemetry::event!(
             "query",
             source = "user",
@@ -404,7 +405,7 @@ fn callsite_fields_follow_the_same_capacity_limit_as_other_source_fields() {
         builder = builder.source(format!("k{i}"), i);
     }
     let scope = builder.sink(memory.clone()).build().scope();
-    scope.run_sync(|| monotelemetry::event!("full"));
+    scope.run(|| monotelemetry::event!("full"));
     let source = memory.take().pop().unwrap().source;
     assert_eq!(source.len(), Baggage::MAX_ENTRIES);
     assert_eq!(source.get("component"), None);
@@ -432,20 +433,19 @@ async fn changing_the_emitter_preserves_the_current_request_and_restores_the_rou
         .source("service", "db")
         .sink(db.clone())
         .build();
-    request
-        .bind(async {
-            let worker = Scope::current().with_emitter(&storage);
-            assert_eq!(worker.context(), request.context());
-            worker
-                .with("shard", 3)
-                .bind(async {
-                    tokio::task::yield_now().await;
-                    monotelemetry::event!("db.read");
-                })
-                .await;
-            monotelemetry::event!("api.done");
-        })
+    async {
+        let worker = Scope::current().with_emitter(&storage);
+        assert_eq!(worker.context(), request.context());
+        async {
+            tokio::task::yield_now().await;
+            monotelemetry::event!("db.read");
+        }
+        .with_scope(worker.with("shard", 3))
         .await;
+        monotelemetry::event!("api.done");
+    }
+    .with_scope(request.clone())
+    .await;
     let query = db.take().pop().unwrap();
     assert_eq!(query.source.get("service"), Some("db"));
     assert_eq!(query.context.get("request"), Some("r42"));
@@ -464,12 +464,12 @@ async fn bound_tasks_share_request_fields_and_keep_local_fields_separate() {
         .sink(sink.clone())
         .build();
     let query = emitter.scope().with("query_id", "q42");
-    query
-        .bind(async {
-            let mut tasks = Vec::new();
-            for id in 0..16 {
-                let context = Scope::current().with("fragment_id", id);
-                tasks.push(tokio::spawn(context.bind(async move {
+    async {
+        let mut tasks = Vec::new();
+        for id in 0..16 {
+            let context = Scope::current().with("fragment_id", id);
+            tasks.push(tokio::spawn(
+                async move {
                     monotelemetry::event!(
                         "fragment.finished",
                         id,
@@ -479,19 +479,22 @@ async fn bound_tasks_share_request_fields_and_keep_local_fields_separate() {
                         }
                         .await,
                     );
-                })));
-            }
-            for task in tasks {
-                task.await.unwrap();
-            }
-            tokio::spawn(async {
-                monotelemetry::event!("detached.work");
-            })
-            .await
-            .unwrap();
-            monotelemetry::event!("query.finished");
+                }
+                .with_scope(context),
+            ));
+        }
+        for task in tasks {
+            task.await.unwrap();
+        }
+        tokio::spawn(async {
+            monotelemetry::event!("detached.work");
         })
-        .await;
+        .await
+        .unwrap();
+        monotelemetry::event!("query.finished");
+    }
+    .with_scope(query)
+    .await;
     assert!(Scope::current().get("query_id").is_none());
     let events = sink.0.lock().unwrap();
     assert_eq!(events.len(), 17);
@@ -523,21 +526,24 @@ async fn cancellation_runs_cleanup_in_the_original_context() {
     let emitter = Emitter::builder().sink(sink.clone()).build();
     let outer = emitter.scope().with("query_id", "outer");
     let inner = emitter.scope().with("query_id", "inner");
-    outer
-        .bind(async {
-            let (started, ready) = oneshot::channel();
-            let task = tokio::spawn(inner.bind(async move {
+    async {
+        let (started, ready) = oneshot::channel();
+        let task = tokio::spawn(
+            async move {
                 let _guard = OnDrop;
                 monotelemetry::event!("scan.started");
                 started.send(()).unwrap();
                 pending::<()>().await;
-            }));
-            ready.await.unwrap();
-            task.abort();
-            assert!(task.await.unwrap_err().is_cancelled());
-            monotelemetry::event!("outer.finished");
-        })
-        .await;
+            }
+            .with_scope(inner),
+        );
+        ready.await.unwrap();
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        monotelemetry::event!("outer.finished");
+    }
+    .with_scope(outer)
+    .await;
     let events = sink.0.lock().unwrap();
     assert_eq!(events.len(), 3);
     assert_eq!(events[0]["context"]["query_id"], "inner");
@@ -566,9 +572,9 @@ fn nested_scopes_restore_context_and_suppress_sink_reentry() {
         .build()
         .scope()
         .with("id", "outer");
-    outer.run_sync(|| {
+    outer.run(|| {
         let inner = Scope::current().with("id", "inner");
-        inner.run_sync(|| monotelemetry::event!("inner"));
+        inner.run(|| monotelemetry::event!("inner"));
         monotelemetry::event!("outer");
     });
     let events = memory.take();
@@ -617,7 +623,7 @@ fn json_and_memory_share_one_typed_record() {
         .sink(JsonSink::new(output.clone()))
         .sink(memory.clone())
         .build();
-    emitter.scope().with("service", "peer").run_sync(|| {
+    emitter.scope().with("service", "peer").run(|| {
         let stats = Stats {
             rows: u64::MAX,
             buckets: [2, 3, 5],
@@ -704,7 +710,7 @@ fn borrowed_fields_preserve_types_and_source_order() {
         .scope();
     let stats = Stats { rows: 42 };
     let name = String::from("orders");
-    ctx.run_sync(|| {
+    ctx.run(|| {
         monotelemetry::event!("disabled", level = "debug", detail = { id: step() });
         monotelemetry::event!(
             "checkout.finished",
@@ -737,22 +743,25 @@ fn borrowed_fields_preserve_types_and_source_order() {
 async fn nested_fields_keep_rust_expressions_and_send_futures() {
     let mem = MemorySink::new();
     let ctx = Emitter::builder().sink(mem.clone()).build().scope();
-    tokio::spawn(ctx.bind(async {
-        let name = String::from("outer");
-        let a = 4;
-        monotelemetry::event!(
-            "expr",
-            name,
-            data = {ready: a < 5, value: async { tokio::task::yield_now().await; 3u32 }.await},
-            path = { id: ::std::convert::identity(a), label: { String::from("ok") } },
-            b = <std::collections::BTreeMap<u32, u8>>::from([(1, 42)])[&1],
-            id = std::convert::identity::<Result<i32,u8>>(Ok(9)).unwrap(),
-            block = {let delta = 2; a + delta},
-            many = [7; 3],
-            empty = [],
-        );
-        assert_eq!(name, "outer");
-    }))
+    tokio::spawn(
+        async {
+            let name = String::from("outer");
+            let a = 4;
+            monotelemetry::event!(
+                "expr",
+                name,
+                data = {ready: a < 5, value: async { tokio::task::yield_now().await; 3u32 }.await},
+                path = { id: ::std::convert::identity(a), label: { String::from("ok") } },
+                b = <std::collections::BTreeMap<u32, u8>>::from([(1, 42)])[&1],
+                id = std::convert::identity::<Result<i32,u8>>(Ok(9)).unwrap(),
+                block = {let delta = 2; a + delta},
+                many = [7; 3],
+                empty = [],
+            );
+            assert_eq!(name, "outer");
+        }
+        .with_scope(ctx),
+    )
     .await
     .unwrap();
     let events = mem.take();
@@ -796,7 +805,7 @@ fn bad_fields_do_not_restart_the_record_or_damage_adjacent_values() {
         .sink(JsonSink::new(output.clone()))
         .build()
         .scope()
-        .run_sync(|| {
+        .run(|| {
             monotelemetry::event!("bad.field", before = Count(&n), bad = monotelemetry::display(&Broken),
             complex = { empty: {}, array: [1, [], { quote: "\"\\\n" }] },
             too_wide = vec![false; 5000], after = u128::MAX);
@@ -888,7 +897,7 @@ fn bounded_traversal_preserves_the_rest_of_the_event() {
         .sink((JsonSink::new(out.clone()), mem.clone()))
         .build()
         .scope();
-    ctx.run_sync(|| monotelemetry::event!("nested", tree = { items: [Nested(1000)] }, tail = 11));
+    ctx.run(|| monotelemetry::event!("nested", tree = { items: [Nested(1000)] }, tail = 11));
     let record: OwnedEvent = serde_json::from_slice(&out.0.lock().unwrap()).unwrap();
     assert_eq!(record, mem.take()[0]);
     assert_eq!(record.body["tail"], 11);
@@ -916,7 +925,7 @@ fn json_writer_can_reenter_without_relocking_or_mixing_buffers() {
                 .sink(JsonSink::new(self.output.clone()))
                 .build()
                 .scope();
-            ctx.run_sync(|| monotelemetry::event!("inside", ok = true));
+            ctx.run(|| monotelemetry::event!("inside", ok = true));
             self.output.write(bytes)
         }
         fn flush(&mut self) -> io::Result<()> {

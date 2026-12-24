@@ -1,0 +1,7 @@
+CREATE TABLE events (
+    time TIMESTAMP_NS NOT NULL,
+    name VARCHAR NOT NULL,
+    source MAP(VARCHAR, VARCHAR) NOT NULL,
+    context MAP(VARCHAR, VARCHAR) NOT NULL,
+    body VARIANT NOT NULL
+);

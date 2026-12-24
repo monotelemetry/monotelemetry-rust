@@ -2,15 +2,25 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::body::Bytes;
+use axum::http::Method;
 use axum::http::StatusCode;
+use axum::http::Uri;
 use axum::routing::post;
 use monotelemetry::Emitter;
 use monotelemetry::MemorySink;
-use monotelemetry_scopedb::ScopeDbSink;
+use monotelemetry_scopedb::ScopeDBSink;
 use monotelemetry_scopedb::scopedb_client::AppendDeliveryOutcome;
 use monotelemetry_scopedb::scopedb_client::AppendFailurePolicy;
+use monotelemetry_scopedb::scopedb_client::CatalogTable;
 use monotelemetry_scopedb::scopedb_client::Client;
 use monotelemetry_scopedb::scopedb_client::Table;
+use opentelemetry::Context;
+use opentelemetry::trace::SpanContext;
+use opentelemetry::trace::SpanId;
+use opentelemetry::trace::TraceContextExt as _;
+use opentelemetry::trace::TraceFlags;
+use opentelemetry::trace::TraceId;
+use opentelemetry::trace::TraceState;
 use serde_json::Value;
 use serde_json::json;
 use tokio::net::TcpListener;
@@ -46,19 +56,53 @@ async fn receiver() -> (Table, mpsc::UnboundedReceiver<Vec<Value>>) {
         }),
     );
     tokio::spawn(axum::serve(listener, app).into_future());
+    let catalog: CatalogTable = serde_json::from_str(include_str!("../catalog.json")).unwrap();
     let table = Client::builder(format!("http://{addr}"))
         .build()
         .unwrap()
-        .table("events")
+        .table(catalog.name)
         .with_database("analytics")
         .with_schema("app");
     (table, rx)
 }
 
 #[tokio::test]
+async fn sends_active_trace_ids_without_overwriting_explicit_context() {
+    let (table, mut received) = receiver().await;
+    let sink = ScopeDBSink::new(table).unwrap();
+    let scope = Emitter::builder().sink(sink.clone()).build().scope();
+    {
+        let span = SpanContext::new(
+            TraceId::from(42_u128),
+            SpanId::from(7_u64),
+            TraceFlags::SAMPLED,
+            true,
+            TraceState::default(),
+        );
+        let _guard = Context::new().with_remote_span_context(span).attach();
+        scope.run(|| monotelemetry::event!("comment.posted"));
+        scope
+            .with("trace_id", "own")
+            .run(|| monotelemetry::event!("comment.hidden"));
+    }
+    scope.run(|| monotelemetry::event!("comment.restored"));
+    assert_eq!(sink.shutdown().await.unwrap().committed_rows, 3);
+    let rows = received.try_recv().unwrap();
+    assert_eq!(
+        rows[0]["context"],
+        json!({"trace_id": "0000000000000000000000000000002a", "span_id": "0000000000000007"})
+    );
+    assert_eq!(
+        rows[1]["context"],
+        json!({"trace_id": "own", "span_id": "0000000000000007"})
+    );
+    assert_eq!(rows[2]["context"], json!({}));
+}
+
+#[tokio::test]
 async fn writes_typed_events_and_isolates_oversized_integers() {
     let (table, mut received) = receiver().await;
-    let sink = ScopeDbSink::new(table).unwrap();
+    let sink = ScopeDBSink::new(table).unwrap();
     let memory = MemorySink::new();
     let scope = Emitter::builder()
         .source("service", "comments")
@@ -67,7 +111,7 @@ async fn writes_typed_events_and_isolates_oversized_integers() {
         .build()
         .scope()
         .with("post_id", "P42");
-    scope.run_sync(|| {
+    scope.run(|| {
         monotelemetry::event!("comment.posted", count = 1, level = "owner");
         let stats = json!({"score": 0.125, "delta": -2, "ids": [7, u64::MAX]});
         monotelemetry::event!("comment.ranked", stats, id = u64::MAX, max = i64::MAX);
@@ -93,12 +137,43 @@ async fn writes_typed_events_and_isolates_oversized_integers() {
 }
 
 #[tokio::test]
+async fn reports_a_missing_table_without_creating_it() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (tx, mut requests) = mpsc::unbounded_channel();
+    let app = Router::new().fallback(move |method: Method, uri: Uri| async move {
+        tx.send((method, uri)).unwrap();
+        (
+            StatusCode::NOT_FOUND,
+            r#"{"error":{"code":"not_found","message":"missing table"}}"#,
+        )
+    });
+    tokio::spawn(axum::serve(listener, app).into_future());
+    let table = Client::builder(format!("http://{addr}"))
+        .build()
+        .unwrap()
+        .table("missing");
+    let sink = ScopeDBSink::new(table).unwrap();
+    let scope = Emitter::builder().sink(sink.clone()).build().scope();
+    scope.run(|| monotelemetry::event!("comment.posted"));
+    let report = sink.shutdown().await.unwrap();
+    assert_eq!(report.failed_rows, 1);
+    assert_eq!(report.committed_rows, 0);
+    let failure = sink.stats().last_failure.unwrap();
+    assert_eq!(failure.error.http_status(), Some(StatusCode::NOT_FOUND));
+    let (method, uri) = requests.try_recv().unwrap();
+    assert_eq!(method, Method::POST);
+    assert!(uri.path().ends_with("/tables/missing/ingest"));
+    assert!(requests.try_recv().is_err());
+}
+
+#[tokio::test]
 async fn drains_when_the_last_sink_leaves_a_synchronous_thread() {
     let (table, mut received) = receiver().await;
     std::thread::spawn(move || {
-        let sink = ScopeDbSink::new(table).unwrap();
+        let sink = ScopeDBSink::new(table).unwrap();
         let emitter = Emitter::builder().sink(sink).build();
-        emitter.scope().run_sync(|| monotelemetry::event!("last"));
+        emitter.scope().run(|| monotelemetry::event!("last"));
     })
     .join()
     .unwrap();
@@ -112,18 +187,18 @@ async fn drains_when_the_last_sink_leaves_a_synchronous_thread() {
 #[tokio::test]
 async fn reports_losses_without_replaying_ambiguous_batches_or_stopping() {
     let (table, mut received) = receiver().await;
-    let sink = ScopeDbSink::new(table).unwrap();
+    let sink = ScopeDBSink::new(table).unwrap();
     let scope = Emitter::builder().sink(sink.clone()).build().scope();
-    scope.run_sync(|| monotelemetry::event!("refused"));
+    scope.run(|| monotelemetry::event!("refused"));
     let refused = sink.flush().await.unwrap();
     assert_eq!(refused.failed_rows, 1);
     assert_eq!(refused.ambiguous_rows, 0);
-    scope.run_sync(|| monotelemetry::event!("unknown"));
+    scope.run(|| monotelemetry::event!("unknown"));
     let unknown = sink.flush().await.unwrap();
     assert_eq!(unknown.outcome, AppendDeliveryOutcome::Ambiguous);
     assert_eq!(unknown.ambiguous_rows, 1);
     assert_eq!(unknown.retries, 0);
-    scope.run_sync(|| monotelemetry::event!("ok"));
+    scope.run(|| monotelemetry::event!("ok"));
     let report = sink.shutdown().await.unwrap();
     assert_eq!(report.committed_rows, 1);
     assert_eq!(report, sink.clone().shutdown().await.unwrap());
@@ -131,7 +206,7 @@ async fn reports_losses_without_replaying_ambiguous_batches_or_stopping() {
         assert_eq!(received.try_recv().unwrap()[0]["name"], name);
     }
     assert!(received.try_recv().is_err());
-    scope.run_sync(|| monotelemetry::event!("too.late"));
+    scope.run(|| monotelemetry::event!("too.late"));
     let stats = sink.stats();
     assert_eq!(stats.failed_rows, 1);
     assert_eq!(stats.ambiguous_rows, 1);
@@ -142,7 +217,7 @@ async fn reports_losses_without_replaying_ambiguous_batches_or_stopping() {
 #[tokio::test]
 async fn bounds_pending_bytes_and_finishes_after_a_cancelled_shutdown() {
     let (table, mut received) = receiver().await;
-    let sink = ScopeDbSink::from_builder(
+    let sink = ScopeDBSink::from_builder(
         table
             .append_stream()
             .failure_policy(AppendFailurePolicy::Continue)
@@ -152,7 +227,7 @@ async fn bounds_pending_bytes_and_finishes_after_a_cancelled_shutdown() {
     )
     .unwrap();
     let scope = Emitter::builder().sink(sink.clone()).build().scope();
-    scope.run_sync(|| {
+    scope.run(|| {
         monotelemetry::event!("timeout", data = "x".repeat(600));
         monotelemetry::event!("overflow", data = "x".repeat(600));
         monotelemetry::event!("too.large", data = "x".repeat(1024));

@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use monotelemetry::Emitter;
+use monotelemetry::InScope;
 use monotelemetry::JsonSink;
 use monotelemetry::MemorySink;
 use monotelemetry_snapshot::Counter;
@@ -40,19 +41,17 @@ async fn main() {
     })
     .unwrap();
 
-    emitter
-        .scope()
-        .with("request_id", "req-1")
-        .bind(async {
-            cache.misses.inc();
-            cache.entries.inc();
-            cache.hits.add(2);
-            tokio::time::sleep(Duration::from_millis(35)).await;
-            cache.hits.inc();
-            monotelemetry::event!("request.finished", outcome = "ok");
-            snapshots.shutdown().await.unwrap();
-        })
-        .await;
+    async {
+        cache.misses.inc();
+        cache.entries.inc();
+        cache.hits.add(2);
+        tokio::time::sleep(Duration::from_millis(35)).await;
+        cache.hits.inc();
+        monotelemetry::event!("request.finished", outcome = "ok");
+        snapshots.shutdown().await.unwrap();
+    }
+    .with_scope(emitter.scope().with("request_id", "req-1"))
+    .await;
     let events = output.take();
     let last = events.last().unwrap();
     assert!(last.context.is_empty());

@@ -105,7 +105,7 @@ impl Sink for OtelSink {
         record.set_timestamp(event.time.into());
         record.set_event_name(event.name);
 
-        let origin = monotelemetry::__private::origin();
+        let origin = monotelemetry::__private::origin(event);
         let mut body = std::collections::HashMap::with_capacity(event.body.len());
         for (key, field) in event.body.unique() {
             body.insert(

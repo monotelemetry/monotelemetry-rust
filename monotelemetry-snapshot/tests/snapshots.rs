@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use monotelemetry::Emitter;
+use monotelemetry::InScope;
 use monotelemetry::MemorySink;
 use monotelemetry::Scope;
 use monotelemetry_snapshot::Counter;
@@ -30,30 +31,30 @@ async fn snapshots_use_the_emitter_scope_and_include_a_final_delta() {
     let entries = Arc::new(Gauge::new(10));
     let mut delta = Delta::from_counter(&hits);
     let request = emitter.scope().with("request_id", "req-99");
-    request
-        .bind(async {
-            let total = hits.clone();
-            let size = entries.clone();
-            let task = every(emitter, Duration::from_secs(2), move |tick| {
-                monotelemetry::event!(
-                    "cache.snapshot",
-                    total = total.get(),
-                    delta = delta.sample(&total),
-                    entries = size.get(),
-                    seq = tick.sequence,
-                    is_final = tick.is_final,
-                );
-            })
-            .unwrap();
-            hits.add(10);
-            entries.dec();
-            tokio::time::sleep(Duration::from_secs(3)).await;
-            hits.inc();
-            entries.set(12);
-            task.shutdown().await.unwrap();
-            assert_eq!(Scope::current().get("request_id"), Some("req-99"));
+    async {
+        let total = hits.clone();
+        let size = entries.clone();
+        let task = every(emitter, Duration::from_secs(2), move |tick| {
+            monotelemetry::event!(
+                "cache.snapshot",
+                total = total.get(),
+                delta = delta.sample(&total),
+                entries = size.get(),
+                seq = tick.sequence,
+                is_final = tick.is_final,
+            );
         })
-        .await;
+        .unwrap();
+        hits.add(10);
+        entries.dec();
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        hits.inc();
+        entries.set(12);
+        task.shutdown().await.unwrap();
+        assert_eq!(Scope::current().get("request_id"), Some("req-99"));
+    }
+    .with_scope(request)
+    .await;
 
     let events = memory.take();
     assert_eq!(events.len(), 2);

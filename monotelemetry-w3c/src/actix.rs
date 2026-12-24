@@ -9,6 +9,7 @@ use actix_web::dev::Service;
 use actix_web::dev::ServiceRequest;
 use actix_web::dev::Transform;
 use awc::ConnectRequest;
+use monotelemetry::InScope;
 use monotelemetry::Scope;
 use monotelemetry::Scoped;
 
@@ -83,7 +84,7 @@ where
         );
         self.local
             .with_context(incoming)
-            .run_async(|| self.inner.call(req))
+            .run(|| self.inner.call(req).in_scope())
     }
 }
 

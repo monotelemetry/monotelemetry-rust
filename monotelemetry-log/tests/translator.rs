@@ -22,7 +22,7 @@ fn typed_records_respect_native_severity_name_and_context() {
     let memory = MemorySink::new();
     let emitter = Emitter::builder()
         .source("service", "api")
-        .sink(Reentrant(memory.clone()).filter_name(|name| name == "log.record"))
+        .sink(Reentrant(memory.clone()).filter_name(|name| name == "log"))
         .build();
     let entries = [
         ("n", kv::Value::from(7)),
@@ -44,7 +44,7 @@ fn typed_records_respect_native_severity_name_and_context() {
     Translator::new().install().unwrap();
     let translator = log::logger();
     assert!(!translator.enabled(record.metadata()));
-    emitter.scope().with("request_id", "req-42").run_sync(|| {
+    emitter.scope().with("request_id", "req-42").run(|| {
         assert!(translator.enabled(record.metadata()));
         translator.log(&record);
         assert!(log::log_enabled!(target: "db::query", Level::Trace));
@@ -55,7 +55,7 @@ fn typed_records_respect_native_severity_name_and_context() {
     assert_eq!(events[1].source.get("component"), Some("db::query"));
     assert_eq!(events[1].body["level"], "trace");
     let event = &events[0];
-    assert_eq!(event.name, "log.record");
+    assert_eq!(event.name, "log");
     assert_eq!(event.source.get("component"), Some("db::pool"));
     assert_eq!(event.body["level"], "warn");
     assert_eq!(event.context.get("request_id"), Some("req-42"));
@@ -76,7 +76,7 @@ fn file_and_line_are_independent() {
     let memory = MemorySink::new();
     let ctx = Emitter::builder().sink(memory.clone()).build().scope();
     let translator = Translator::new();
-    ctx.run_sync(|| {
+    ctx.run(|| {
         translator.log(&log::Record::builder().file(Some("pool.rs")).build());
         translator.log(&log::Record::builder().line(Some(7)).build());
         let fields = [("code.file.path", kv::Value::from("driver.rs"))];
@@ -109,7 +109,7 @@ fn all_levels_reach_sinks_and_override_conflicting_fields() {
         .sink(memory.clone())
         .build()
         .scope()
-        .run_sync(|| {
+        .run(|| {
             let entries = [("level", kv::Value::from(42))];
             for level in [
                 Level::Error,
@@ -168,7 +168,7 @@ fn filtering_and_formatting_cannot_emit_additional_events() {
     let named = Emitter::builder()
         .sink(memory.clone().filter_name(|name| name == "done"))
         .build();
-    named.scope().run_sync(|| {
+    named.scope().run(|| {
         assert!(!translator.enabled(record.metadata()));
         translator.log(&record);
     });
@@ -180,7 +180,7 @@ fn filtering_and_formatting_cannot_emit_additional_events() {
             event.source.get("component") != Some("ignored")
         }))
         .build();
-    emitter.scope().run_sync(|| {
+    emitter.scope().run(|| {
         let ignored = record.to_builder().target("ignored").build();
         assert!(translator.enabled(ignored.metadata()));
         translator.log(&ignored);
@@ -191,7 +191,7 @@ fn filtering_and_formatting_cannot_emit_additional_events() {
     let events = memory.take();
     assert_eq!(events.len(), 2);
     assert_eq!(probe.0.get(), 4);
-    assert_eq!(events[0].name, "log.record");
+    assert_eq!(events[0].name, "log");
     assert_eq!(events[0].source.get("component"), Some("db::pool"));
     assert_eq!(events[0].body["message"], "pool ready");
     assert_eq!(events[0].body["status"], "ready");

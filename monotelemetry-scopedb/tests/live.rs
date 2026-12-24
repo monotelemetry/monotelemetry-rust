@@ -3,7 +3,7 @@ use std::env;
 use monotelemetry::Emitter;
 use monotelemetry::MemorySink;
 use monotelemetry::Timestamp;
-use monotelemetry_scopedb::ScopeDbSink;
+use monotelemetry_scopedb::ScopeDBSink;
 use monotelemetry_scopedb::scopedb_client::Client;
 use monotelemetry_scopedb::scopedb_client::Value;
 use monotelemetry_w3c::Propagator;
@@ -15,7 +15,7 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
         .api_key(env::var("SCOPEDB_API_KEY")?)
         .build()?;
     let table = client.table(env::var("SCOPEDB_TABLE")?);
-    let sink = ScopeDbSink::new(table.clone())?;
+    let sink = ScopeDBSink::new(table.clone())?;
     let memory = MemorySink::new();
     let emitter = |service| {
         Emitter::builder()
@@ -33,7 +33,7 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
         .with("post_id", "P42")
         .with("user_id", "U7")
         .with("session_id", "S1");
-    comments.run_sync(|| {
+    comments.run(|| {
         monotelemetry::event!(
             "comment.posted",
             replies = 3,
@@ -49,7 +49,7 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
     let indexer = emitter("indexer").scope();
     let incoming = propagator.extract(indexer.context(), headers.baggage.as_deref(), None);
     assert_eq!(incoming.get("session_id"), None);
-    indexer.with_context(incoming).run_sync(|| {
+    indexer.with_context(incoming).run(|| {
         let _span = tracing::info_span!("index", shard = 7).entered();
         tracing::info!(name: "comment.indexed", tokens = 12);
     });
@@ -63,6 +63,7 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
         .await?
         .into_objects()?;
     let expected = memory.take();
+    assert!(expected.iter().all(|e| e.context.get("span_id").is_none()));
     assert_eq!(rows.len(), 5);
     assert_eq!(expected.len(), rows.len());
     for event in expected {

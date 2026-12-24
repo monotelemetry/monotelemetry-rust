@@ -1,0 +1,102 @@
+#![forbid(unsafe_code)]
+
+use std::io;
+
+use monotelemetry::Baggage;
+use monotelemetry::Event;
+use monotelemetry::Sink;
+use monotelemetry_batch::Batch;
+use serde::Serialize;
+use serde_json::Map;
+use serde_json::Value;
+use serde_json::json;
+
+use crate::sql_api::SqlApi;
+
+mod sql_api;
+
+pub struct SnowflakeConfig<'a> {
+    pub endpoint: &'a str,
+    pub token: &'a str,
+    pub warehouse: &'a str,
+    pub database: &'a str,
+    pub schema: &'a str,
+    pub table: &'a str,
+}
+
+#[derive(Clone)]
+pub struct SnowflakeSink {
+    batch: Batch,
+}
+
+#[derive(Serialize)]
+struct Row<'a> {
+    time: i128,
+    name: &'a str,
+    source: &'a Baggage,
+    context: &'a Baggage,
+    body: &'a Map<String, Value>,
+}
+
+impl SnowflakeSink {
+    pub fn new(config: SnowflakeConfig<'_>) -> io::Result<Self> {
+        let api = SqlApi::new(config.endpoint, config.token)?;
+        let insert = json!({
+            "statement": "INSERT INTO IDENTIFIER(?) (time, name, source, context, body)
+                SELECT TO_TIMESTAMP_NTZ(value:time::NUMBER, 9), value:name::STRING,
+                       value:source, value:context, value:body
+                FROM TABLE(FLATTEN(INPUT => PARSE_JSON(?)))",
+            "warehouse": config.warehouse,
+            "database": config.database,
+            "schema": config.schema,
+            "bindings": {
+                "1": { "type": "TEXT", "value": config.table },
+                "2": { "type": "TEXT" }
+            }
+        });
+        let batch = Batch::new("monotelemetry-snowflake", move |events| {
+            let mut rows = Vec::with_capacity(events.len());
+            for event in events {
+                rows.push(Row {
+                    time: event.time.as_nanosecond(),
+                    name: &event.name,
+                    source: &event.source,
+                    context: &event.context,
+                    body: &event.body,
+                });
+            }
+            let mut request = insert.clone();
+            request["bindings"]["2"]["value"] = Value::String(serde_json::to_string(&rows)?);
+            let result = api.execute(request)?;
+            if let Some(count) = result["stats"].get("numRowsInserted") {
+                let count = match count {
+                    Value::String(value) => value.parse().ok(),
+                    _ => count.as_u64(),
+                };
+                if count != Some(events.len() as u64) {
+                    return Err(io::Error::other("unexpected Snowflake insert count"));
+                }
+            }
+            Ok(())
+        })?;
+        Ok(Self { batch })
+    }
+
+    pub async fn flush(&self) -> io::Result<()> {
+        self.batch.flush().await
+    }
+
+    pub async fn shutdown(&self) -> io::Result<()> {
+        self.batch.shutdown().await
+    }
+
+    pub fn dropped(&self) -> u64 {
+        self.batch.dropped()
+    }
+}
+
+impl Sink for SnowflakeSink {
+    fn emit(&self, event: &Event<'_>) {
+        self.batch.emit(event);
+    }
+}

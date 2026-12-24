@@ -9,6 +9,7 @@ use monotelemetry::Event;
 use monotelemetry::Scope;
 use monotelemetry::Sink;
 use monotelemetry::Value;
+use monotelemetry_batch::attach_trace;
 pub use scopedb_client;
 use scopedb_client::AppendDeliveryReport;
 use scopedb_client::AppendFailurePolicy;
@@ -21,12 +22,12 @@ use serde_json::Value as Json;
 use tokio::runtime::Builder;
 
 #[derive(Clone)]
-pub struct ScopeDbSink {
+pub struct ScopeDBSink {
     stream: AppendStream,
     stop: tokio::sync::mpsc::Sender<()>,
 }
 
-impl ScopeDbSink {
+impl ScopeDBSink {
     pub fn new(table: Table) -> io::Result<Self> {
         Self::from_builder(
             table
@@ -84,8 +85,14 @@ impl ScopeDbSink {
     }
 }
 
-impl Sink for ScopeDbSink {
+impl Sink for ScopeDBSink {
     fn emit(&self, event: &Event<'_>) {
+        let mut context = event.context.clone();
+        attach_trace(&mut context);
+        let event = &Event {
+            context: &context,
+            ..*event
+        };
         if event.body.iter().all(|(_, value)| match value {
             Value::Uint(n) => i64::try_from(n).is_ok(),
             Value::Object(_) | Value::Array(_) | Value::Serde(_) => false,

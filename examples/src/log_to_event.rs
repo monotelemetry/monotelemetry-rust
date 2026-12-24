@@ -15,7 +15,7 @@ fn main() {
         .source("service", "api")
         .sink(TerminalSink::new().filter(|event| event.source.get("component") != Some("db::wire")))
         .build();
-    emitter.scope().with("request_id", "req-1").run_sync(|| {
+    emitter.scope().with("request_id", "req-1").run(|| {
         query();
         monotelemetry::event!("order.loaded", order_id = 42);
     });

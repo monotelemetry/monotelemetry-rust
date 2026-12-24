@@ -18,11 +18,15 @@ impl CommandTest {
         for pkg in [
             "monotelemetry",
             "monotelemetry-baggage",
+            "monotelemetry-batch",
+            "monotelemetry-clickhouse",
+            "monotelemetry-duckdb",
             "monotelemetry-log",
             "monotelemetry-macros",
             "monotelemetry-otel",
             "monotelemetry-scopedb",
             "monotelemetry-snapshot",
+            "monotelemetry-snowflake",
             "monotelemetry-tracing",
             "monotelemetry-w3c",
         ] {

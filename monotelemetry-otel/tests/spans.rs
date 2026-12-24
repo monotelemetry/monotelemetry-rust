@@ -13,6 +13,7 @@ use opentelemetry::Context;
 use opentelemetry::InstrumentationScope;
 use opentelemetry::KeyValue;
 use opentelemetry::logs::AnyValue;
+use opentelemetry::logs::Severity;
 use opentelemetry::trace::Span as _;
 use opentelemetry::trace::SpanKind;
 use opentelemetry::trace::Status;
@@ -56,11 +57,11 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
         .with("post_id", "P42")
         .with("trace_id", "application-trace")
         .with("span_id", "application-span")
-        .run_sync(|| tracer.start("POST"));
+        .run(|| tracer.start("POST"));
     let parent_id = parent.span_context().span_id().to_string();
     provider.force_flush().unwrap();
     let root = Context::new().with_span(parent);
-    let mut child = app.scope().with("user_id", "U7").run_sync(|| {
+    let mut child = app.scope().with("user_id", "U7").run(|| {
         tracer
             .span_builder("insert")
             .with_start_time(start)
@@ -96,11 +97,11 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
     child.set_attribute(KeyValue::new("mtel.body", "reserved"));
     child.set_attribute(KeyValue::new("rows", 0_i64));
     let unrelated = app.scope().with("user_id", "U8");
-    std::thread::spawn(move || unrelated.run_sync(|| child.end_with_timestamp(end)))
+    std::thread::spawn(move || unrelated.run(|| child.end_with_timestamp(end)))
         .join()
         .unwrap();
     root.span().add_event(
-        "log.record",
+        "log",
         vec![
             KeyValue::new("level", "error"),
             KeyValue::new("message", "queued"),
@@ -116,7 +117,7 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
     assert_eq!(events[0].name, "span.started");
     assert_eq!(events[1].name, "span.started");
     assert_eq!(events[3].name, "span.ended");
-    assert_eq!(events[4].name, "log.record");
+    assert_eq!(events[4].name, "log");
     assert_eq!(events[4].body["level"], "error");
     assert_eq!(events[4].body["message"], "queued");
     assert_eq!(events[5].name, "span.ended");
@@ -178,6 +179,12 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
         let linked = record.trace_context().unwrap();
         assert_eq!(linked.trace_id, trace.trace_id());
         assert_eq!(linked.span_id.to_string(), parent_id);
+        if i == 4 {
+            assert_eq!(record.severity_number(), Some(Severity::Error));
+            assert_eq!(record.severity_text(), Some("ERROR"));
+            assert_eq!(record.body(), Some(&AnyValue::from("queued")));
+            continue;
+        }
         assert!(record.severity_number().is_none());
         assert!(record.severity_text().is_none());
         assert!(record.body().is_none());
@@ -201,7 +208,7 @@ fn dynamic_span_event_names_keep_colliding_attributes_separate() {
     let provider = SdkTracerProvider::builder()
         .with_span_processor(SpanEvents::default())
         .build();
-    app.scope().run_sync(|| {
+    app.scope().run(|| {
         let mut span = provider.tracer("worker").start("sync");
         span.add_event(
             String::from("job.sent"),

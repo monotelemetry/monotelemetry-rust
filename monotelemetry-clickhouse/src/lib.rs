@@ -1,0 +1,102 @@
+#![forbid(unsafe_code)]
+
+use std::io;
+use std::time::Duration;
+
+pub use clickhouse;
+use clickhouse::Client;
+use clickhouse::error::Error;
+use monotelemetry::Event;
+use monotelemetry::Sink;
+use monotelemetry_batch::Batch;
+use tokio::runtime::Builder;
+
+#[derive(Clone)]
+pub struct ClickHouseSink {
+    batch: Batch,
+}
+
+impl ClickHouseSink {
+    pub fn new(client: Client, table: &str) -> io::Result<Self> {
+        if table.is_empty()
+            || table.as_bytes()[0].is_ascii_digit()
+            || !table
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected an unqualified ClickHouse table name",
+            ));
+        }
+        let client = client
+            .with_header("Connection", "close")
+            .with_setting("param_table", table)
+            .with_setting("async_insert", "0")
+            .with_setting("wait_end_of_query", "1")
+            .with_setting("date_time_input_format", "best_effort")
+            .with_setting("date_time_overflow_behavior", "throw")
+            .with_setting("input_format_json_read_objects_as_strings", "1");
+        let mut runtime = None;
+        let batch = Batch::new("monotelemetry-clickhouse", move |events| {
+            const TIMEOUT: Duration = Duration::from_secs(5);
+            const INSERT: &str = "INSERT INTO {table:Identifier} (time, name, source, context, body) \
+                                  FORMAT JSONEachRow";
+            let mut data = Vec::new();
+            for event in events {
+                serde_json::to_writer(&mut data, event)?;
+                data.push(b'\n');
+            }
+            let runtime = match &runtime {
+                Some(runtime) => runtime,
+                None => runtime.insert(Builder::new_current_thread().enable_all().build()?),
+            };
+            runtime.block_on(async {
+                let mut insert = client
+                    .insert_formatted_with(INSERT)
+                    .with_timeouts(Some(TIMEOUT), Some(TIMEOUT));
+                insert.send(data.into()).await.map_err(insert_error)?;
+                insert.end().await.map_err(insert_error)
+            })
+        })?;
+        Ok(Self { batch })
+    }
+
+    pub async fn flush(&self) -> io::Result<()> {
+        self.batch.flush().await
+    }
+
+    pub async fn shutdown(&self) -> io::Result<()> {
+        self.batch.shutdown().await
+    }
+
+    pub fn dropped(&self) -> u64 {
+        self.batch.dropped()
+    }
+}
+
+impl Sink for ClickHouseSink {
+    fn emit(&self, event: &Event<'_>) {
+        self.batch.emit(event);
+    }
+}
+
+fn insert_error(error: Error) -> io::Error {
+    match error {
+        Error::TimedOut => io::Error::new(io::ErrorKind::TimedOut, "ClickHouse insert timed out"),
+        Error::BadResponse(message) => {
+            if let Some(code) = message.strip_prefix("Code: ")
+                && let Some((code, _)) = code.split_once('.')
+                && let Ok(code) = code.parse::<u32>()
+            {
+                return io::Error::other(format!("ClickHouse rejected insert (code {code})"));
+            }
+            io::Error::other("ClickHouse rejected insert")
+        }
+        Error::InvalidParams(_) => io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid ClickHouse connection parameters",
+        ),
+        _ => io::Error::other("ClickHouse insert failed"),
+    }
+}

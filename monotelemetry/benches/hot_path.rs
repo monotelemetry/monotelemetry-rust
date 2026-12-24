@@ -68,7 +68,7 @@ fn main() {
         .sink(CountingSink(AtomicU64::new(0)).filter_name(|name| name != "query.plan"))
         .build();
     let query = emitter.scope().with("query_id", "q42");
-    query.run_sync(|| {
+    query.run(|| {
         bench("filtered_name", 1_000_000, || {
             monotelemetry::event!(
                 "query.plan",
@@ -110,7 +110,7 @@ fn main() {
     for i in 0..16 {
         request = request.with(format!("field_{i}"), i);
     }
-    request.run_sync(|| {
+    request.run(|| {
         bench("event_with_large_source", 500_000, || {
             monotelemetry::event!("partition.read", rows = black_box(42u64));
         });
@@ -135,7 +135,7 @@ fn main() {
         .source("service", "query")
         .sink(JsonSink::new(DiscardWriter))
         .build();
-    json.scope().with("query_id", "q42").run_sync(|| {
+    json.scope().with("query_id", "q42").run(|| {
         bench("json_sink_ndjson", 200_000, || {
             monotelemetry::event!(
                 "query.finished",

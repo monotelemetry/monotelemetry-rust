@@ -7,6 +7,7 @@ use axum::http::Request;
 use axum::http::Response;
 use axum::routing::get;
 use monotelemetry::Emitter;
+use monotelemetry::InScope;
 use monotelemetry::MemorySink;
 use monotelemetry::Scope;
 use monotelemetry_w3c::Propagator;
@@ -49,15 +50,14 @@ async fn response_frames_and_cancellation_keep_the_request_scope() {
         .unwrap();
     let response = app.oneshot(request).await.unwrap();
     let mut body = response.into_body().into_data_stream();
-    Scope::current()
-        .with("comment_id", "C10")
-        .bind(async move {
-            assert_eq!(body.next().await.unwrap().unwrap(), "first");
-            assert_eq!(Scope::current().get("comment_id"), Some("C10"));
-            drop(body);
-            assert_eq!(Scope::current().get("comment_id"), Some("C10"));
-        })
-        .await;
+    async move {
+        assert_eq!(body.next().await.unwrap().unwrap(), "first");
+        assert_eq!(Scope::current().get("comment_id"), Some("C10"));
+        drop(body);
+        assert_eq!(Scope::current().get("comment_id"), Some("C10"));
+    }
+    .with_scope(Scope::current().with("comment_id", "C10"))
+    .await;
 
     let events = events.take();
     assert_eq!(events.len(), 3);
@@ -95,8 +95,8 @@ async fn client_injects_before_the_buffer_dispatches_to_a_worker() {
     let call = || client.clone().oneshot(Request::new(()));
     let scope = Scope::current().with("private", "local");
     let (a, b) = tokio::join!(
-        scope.with("comment_id", "C9").bind(call()),
-        scope.with("comment_id", "C10").bind(call()),
+        call().with_scope(scope.with("comment_id", "C9")),
+        call().with_scope(scope.with("comment_id", "C10")),
     );
     for (response, id) in [(a.unwrap(), "C9"), (b.unwrap(), "C10")] {
         assert_eq!(response.headers()["baggage"], format!("comment_id={id}"));
@@ -113,7 +113,7 @@ async fn client_injects_before_the_buffer_dispatches_to_a_worker() {
     let mut request = Request::new(());
     scope
         .with("comment_id", "C11")
-        .run_sync(|| propagation.inject_request(&mut request));
+        .run(|| propagation.inject_request(&mut request));
     assert_eq!(
         buffered.oneshot(request).await.unwrap().headers()["baggage"],
         "comment_id=C11"

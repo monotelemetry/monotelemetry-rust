@@ -70,7 +70,7 @@ fn otel_suppression_skips_field_evaluation_without_silencing_other_sinks() {
     {
         let _guard = opentelemetry::Context::enter_telemetry_suppressed_scope();
         let mut evaluated = false;
-        only_otel.scope().run_sync(|| {
+        only_otel.scope().run(|| {
             monotelemetry::event!(
                 "export",
                 bytes = {
@@ -80,11 +80,9 @@ fn otel_suppression_skips_field_evaluation_without_silencing_other_sinks() {
             );
         });
         assert!(!evaluated);
-        both.scope().run_sync(|| monotelemetry::event!("transport"));
+        both.scope().run(|| monotelemetry::event!("transport"));
     }
-    only_otel
-        .scope()
-        .run_sync(|| monotelemetry::event!("business"));
+    only_otel.scope().run(|| monotelemetry::event!("business"));
 
     let events = memory.take();
     assert_eq!(events.len(), 1);
@@ -122,7 +120,7 @@ fn application_controls_a_shared_provider_across_scopes() {
         .sink(OtelSink::new(app.clone(), provider.clone()))
         .build();
     shop.scope()
-        .run_sync(|| monotelemetry::event!("checkout.finished"));
+        .run(|| monotelemetry::event!("checkout.finished"));
     drop(shop);
     let emitter = Emitter::builder()
         .source("env", "prod")
@@ -131,7 +129,7 @@ fn application_controls_a_shared_provider_across_scopes() {
         .build();
     emitter
         .scope()
-        .run_sync(|| monotelemetry::event!("audit.append"));
+        .run(|| monotelemetry::event!("audit.append"));
 
     provider.force_flush().unwrap();
     let logs = exporter.get_emitted_logs().unwrap();
@@ -186,7 +184,7 @@ fn callsite_fields_in_source_context_and_body_remain_independent() {
             .with("source", "upstream")
             .with("component", "outside")
             .with("code.line.number", "shadowed")
-            .run_sync(|| {
+            .run(|| {
                 line.set(line!() + 1);
                 monotelemetry::event!("native");
                 monotelemetry::event!(
@@ -288,7 +286,7 @@ fn typed_fields_and_trace_context_reach_the_exporter_without_duplicate_keys() {
             .with("span_id", "22".repeat(8))
             .with("trace_flags", "01")
             .with("code.file.path", "shadowed")
-            .run_sync(|| {
+            .run(|| {
                 monotelemetry::event!(
                     "checkout.finished",
                     message = "processed 2",
@@ -353,12 +351,12 @@ fn only_the_active_span_is_linked_regardless_of_event_fields() {
     let active = span.span_context().clone();
     let _guard = opentelemetry::Context::current_with_span(span).attach();
     let records = capture(|ctx| {
-        ctx.run_sync(|| monotelemetry::event!("auto"));
-        ctx.with("trace_id", active.trace_id()).run_sync(|| {
+        ctx.run(|| monotelemetry::event!("auto"));
+        ctx.with("trace_id", active.trace_id()).run(|| {
             monotelemetry::event!("matching", span_id = "aaaaaaaaaaaaaaaa");
         });
         ctx.with("trace_id", "11".repeat(16))
-            .run_sync(|| monotelemetry::event!("different"));
+            .run(|| monotelemetry::event!("different"));
     });
     assert_eq!(records.len(), 3);
     for record in &records {
@@ -378,12 +376,12 @@ fn only_the_active_span_is_linked_regardless_of_event_fields() {
     let _invalid = opentelemetry::Context::current()
         .with_remote_span_context(SpanContext::NONE)
         .attach();
-    let records = capture(|ctx| ctx.run_sync(|| monotelemetry::event!("invalid")));
+    let records = capture(|ctx| ctx.run(|| monotelemetry::event!("invalid")));
     assert!(records[0].trace_context().is_none());
 }
 
 #[test]
-fn native_logs_and_domain_events_with_identical_fields_export_differently() {
+fn explicit_log_records_use_the_same_level_and_message_as_native_logs() {
     let levels = [
         (log::Level::Trace, Severity::Trace),
         (log::Level::Debug, Severity::Debug),
@@ -393,7 +391,7 @@ fn native_logs_and_domain_events_with_identical_fields_export_differently() {
     ];
     let translator = monotelemetry_log::Translator::new();
     let records = capture(|ctx| {
-        ctx.run_sync(|| {
+        ctx.run(|| {
             for (level, _) in levels {
                 translator.log(
                     &log::Record::builder()
@@ -403,44 +401,49 @@ fn native_logs_and_domain_events_with_identical_fields_export_differently() {
                         .build(),
                 );
                 monotelemetry::event!(
-                    "log.record",
+                    "log",
                     level = level.as_str().to_lowercase(),
                     message = "queued"
                 );
             }
+            monotelemetry::event!("request", level = "warn", message = "queued");
+            monotelemetry::event!("log", level = "warn");
+            monotelemetry::event!("log", level = "audit", message = "queued");
             monotelemetry::event!("request", level = "audit");
             monotelemetry::event!("request", level = 42);
             monotelemetry::event!("request");
+            monotelemetry::event!("log.record", level = "warn", message = "queued");
         });
     });
-    assert_eq!(records.len(), 13);
+    assert_eq!(records.len(), 17);
     for ([log, event], (level, severity)) in records.as_chunks::<2>().0.iter().zip(levels) {
         assert_eq!(log.event_name(), event.event_name());
         assert_eq!(group(log, "mtel.body"), group(event, "mtel.body"));
         assert_eq!(log.body(), Some(&AnyValue::from("queued")));
         assert_eq!(log.severity_number(), Some(severity));
         assert_eq!(log.severity_text(), Some(level.as_str()));
-        assert!(event.body().is_none());
-        assert!(event.severity_number().is_none());
-        assert!(event.severity_text().is_none());
+        assert_eq!(event.body(), log.body());
+        assert_eq!(event.severity_number(), log.severity_number());
+        assert_eq!(event.severity_text(), log.severity_text());
     }
     for record in &records[10..] {
+        assert!(record.body().is_none());
         assert!(record.severity_number().is_none());
         assert!(record.severity_text().is_none());
     }
     assert_eq!(
-        group(&records[10], "mtel.body")["level"],
+        group(&records[13], "mtel.body")["level"],
         AnyValue::from("audit")
     );
-    assert_eq!(group(&records[11], "mtel.body")["level"], AnyValue::Int(42));
-    assert!(!group(&records[12], "mtel.body").contains_key("level"));
+    assert_eq!(group(&records[14], "mtel.body")["level"], AnyValue::Int(42));
+    assert!(!group(&records[15], "mtel.body").contains_key("level"));
 }
 
 #[test]
 fn log_errors_are_distinct_from_lookalike_fields() {
     let translator = monotelemetry_log::Translator::new();
     let records = capture(|scope| {
-        scope.run_sync(|| {
+        scope.run(|| {
             let error = std::io::Error::other("offline");
             for value in [
                 log::kv::Value::from_dyn_error(&error),
@@ -494,7 +497,7 @@ fn direct_emission_uses_the_native_name_and_preserves_invalid_ids_and_large_inte
                 "db.pool",
                 Fields(&[("total", Value::Uint(u64::MAX)), ("missing", Value::Null)]),
             );
-        ctx.run_sync(|| monotelemetry::event!("db.pool"));
+        ctx.run(|| monotelemetry::event!("db.pool"));
     });
     assert_eq!(records.len(), 2);
     for record in &records {
@@ -564,7 +567,7 @@ fn rewritten_logs_only_export_the_remaining_error_field() {
         provider.clone(),
     );
     let app = Emitter::builder().sink(Filter(sink)).build();
-    app.scope().run_sync(|| {
+    app.scope().run(|| {
         let error = std::io::Error::other("offline");
         monotelemetry_log::Translator::new().log(
             &log::Record::builder()

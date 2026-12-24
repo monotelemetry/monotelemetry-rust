@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use monotelemetry::Emitter;
 use monotelemetry::Scope;
-use monotelemetry_scopedb::ScopeDbSink;
+use monotelemetry_scopedb::ScopeDBSink;
 use monotelemetry_scopedb::scopedb_client::Client;
 use tokio::net::TcpListener;
 
@@ -13,7 +13,7 @@ async fn global_translators_do_not_recapture_the_transport() {
     let client = Client::builder(format!("http://{}", listener.local_addr().unwrap()))
         .build()
         .unwrap();
-    let sink = ScopeDbSink::new(client.table("events")).unwrap();
+    let sink = ScopeDBSink::new(client.table("events")).unwrap();
     monotelemetry_log::Translator::new().install().unwrap();
     monotelemetry_tracing::Translator::new().install().unwrap();
     Emitter::builder()

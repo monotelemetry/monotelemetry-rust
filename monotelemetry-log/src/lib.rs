@@ -27,14 +27,14 @@ impl log::Log for Translator {
         let Some(scope) = Scope::current_if_enabled() else {
             return false;
         };
-        scope.prepare("log.record").is_some()
+        scope.prepare("log").is_some()
     }
 
     fn log(&self, record: &log::Record<'_>) {
         let Some(scope) = Scope::current_if_enabled() else {
             return;
         };
-        let Some(pending) = scope.prepare("log.record") else {
+        let Some(pending) = scope.prepare("log") else {
             return;
         };
         let fields = Scope::suppress(|| {

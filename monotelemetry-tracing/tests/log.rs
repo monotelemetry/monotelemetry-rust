@@ -11,7 +11,7 @@ use tracing_subscriber::layer::SubscriberExt as _;
 fn log_records_have_the_same_name_and_fields_through_either_route() {
     let memory = MemorySink::new();
     let emitter = Emitter::builder()
-        .sink(memory.clone().filter_name(|name| name == "log.record"))
+        .sink(memory.clone().filter_name(|name| name == "log"))
         .build();
     let subscriber = tracing_subscriber::registry().with(Translator::new().layer());
     let direct = monotelemetry_log::Translator::new();
@@ -25,7 +25,7 @@ fn log_records_have_the_same_name_and_fields_through_either_route() {
         .args(format_args!("connection lost"))
         .build();
     tracing::subscriber::with_default(subscriber, || {
-        emitter.scope().with("request", "req-1").run_sync(|| {
+        emitter.scope().with("request", "req-1").run(|| {
             direct.log(&record);
             assert!(forwarded.enabled(record.metadata()));
             forwarded.log(&record);
@@ -41,7 +41,7 @@ fn log_records_have_the_same_name_and_fields_through_either_route() {
     assert_eq!(events.len(), 3);
     assert_eq!(events[2].source.get("component"), Some("http"));
     assert_eq!(events[2].body["level"], "trace");
-    assert_eq!(events[0].name, "log.record");
+    assert_eq!(events[0].name, "log");
     assert_eq!(events[0].source.get("component"), Some("sqlx::pool"));
     assert_eq!(events[1].name, events[0].name);
     assert_eq!(events[1].context.get("request"), Some("req-1"));
@@ -57,7 +57,7 @@ fn source_and_body_fields_are_independent_across_translators() {
     let ctx = Emitter::builder().sink(memory.clone()).build().scope();
     let subscriber = tracing_subscriber::registry().with(Translator::new().layer());
     tracing::subscriber::with_default(subscriber, || {
-        ctx.run_sync(|| {
+        ctx.run(|| {
             tracing::info!(
                 target: "db::pool",
                 target = "orders",
@@ -106,7 +106,7 @@ fn source_and_body_fields_are_independent_across_translators() {
             .starts_with(concat!(file!(), ":"))
     );
     for event in events {
-        assert_eq!(event.name, "log.record");
+        assert_eq!(event.name, "log");
         assert_eq!(event.source.get("component"), Some("db::pool"));
         assert_eq!(event.body["target"], "orders");
         assert_eq!(event.body["source"], "customer");
@@ -134,7 +134,7 @@ fn probes_and_sink_order_do_not_change_event_filtering() {
             let index = AtomicUsize::new(0);
             let sampled = kept
                 .clone()
-                .filter_name(|name| name == "log.record")
+                .filter_name(|name| name == "log")
                 .filter(move |_| index.fetch_add(1, Ordering::Relaxed).is_multiple_of(2));
             let builder = Emitter::builder();
             let emitter = if first {
@@ -143,9 +143,9 @@ fn probes_and_sink_order_do_not_change_event_filtering() {
                 builder.sink(all.clone()).sink(sampled)
             }
             .build();
-            emitter.scope().run_sync(|| {
+            emitter.scope().run(|| {
                 for _ in 0..10 {
-                    monotelemetry::event!("log.record");
+                    monotelemetry::event!("log");
                 }
                 let record = log::Record::builder()
                     .level(log::Level::Warn)
@@ -177,7 +177,7 @@ fn a_custom_sink_reads_the_same_scalar_types_from_all_three_sources() {
 
     impl monotelemetry::Sink for Check {
         fn emit(&self, event: &monotelemetry::Event<'_>) {
-            assert_eq!(event.name, "log.record");
+            assert_eq!(event.name, "log");
             let component = if self.0.load(Ordering::Relaxed) == 0 {
                 module_path!()
             } else {
@@ -197,8 +197,8 @@ fn a_custom_sink_reads_the_same_scalar_types_from_all_three_sources() {
     let emitter = Emitter::builder().sink(Check(count.clone())).build();
     let subscriber = tracing_subscriber::registry().with(Translator::new().layer());
     tracing::subscriber::with_default(subscriber, || {
-        emitter.scope().run_sync(|| {
-            monotelemetry::event!("log.record", rows = 7u64, cached = true, cost = 0.125, status = "ok");
+        emitter.scope().run(|| {
+            monotelemetry::event!("log", rows = 7u64, cached = true, cost = 0.125, status = "ok");
             tracing::info!(target: "db::query", rows = 7u64, cached = true, cost = 0.125, status = "ok");
             let entries = [
                 ("rows", log::kv::Value::from(7u64)),

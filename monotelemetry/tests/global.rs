@@ -1,4 +1,5 @@
 use monotelemetry::Emitter;
+use monotelemetry::InScope;
 use monotelemetry::MemorySink;
 use monotelemetry::Scope;
 use monotelemetry::SetGlobalEmitterError;
@@ -16,7 +17,7 @@ async fn global_emitter_is_only_used_outside_explicit_scopes() {
     let scoped = Emitter::builder()
         .sink(local.clone().filter_name(|name| name == "setup"))
         .build();
-    scoped.scope().with("request_id", "setup").run_sync(|| {
+    scoped.scope().with("request_id", "setup").run(|| {
         app.install().unwrap();
         assert_eq!(scoped.install(), Err(SetGlobalEmitterError));
         monotelemetry::event!("excluded.by.local");
@@ -25,21 +26,21 @@ async fn global_emitter_is_only_used_outside_explicit_scopes() {
 
     monotelemetry::event!("startup", level = "info");
     let request = Scope::current().with("request_id", "q42");
-    request
-        .bind(async {
-            tokio::spawn(async { monotelemetry::event!("background", level = "info") })
-                .await
-                .unwrap();
-            std::thread::spawn(|| monotelemetry::event!("thread"))
-                .join()
-                .unwrap();
-            Scope::default().run_sync(|| {
-                assert!(Scope::current_if_enabled().is_none());
-                monotelemetry::event!("suppressed", level = "error");
-            });
-            monotelemetry::event!("request");
-        })
-        .await;
+    async {
+        tokio::spawn(async { monotelemetry::event!("background", level = "info") })
+            .await
+            .unwrap();
+        std::thread::spawn(|| monotelemetry::event!("thread"))
+            .join()
+            .unwrap();
+        Scope::default().run(|| {
+            assert!(Scope::current_if_enabled().is_none());
+            monotelemetry::event!("suppressed", level = "error");
+        });
+        monotelemetry::event!("request");
+    }
+    .with_scope(request)
+    .await;
     monotelemetry::event!("shutdown", level = "info");
 
     let events = local.take();

@@ -39,7 +39,7 @@ fn main() {
             audit.clone().filter_name(|name| name == "payment.finished"),
         ))
         .build();
-    emitter.scope().with("order_id", "ord-42").run_sync(|| {
+    emitter.scope().with("order_id", "ord-42").run(|| {
         monotelemetry::event!("payment.retry", level = "warn", attempt = 2);
         monotelemetry::event!(
             "payment.finished",

@@ -1,0 +1,24 @@
+[package]
+name = "monotelemetry-duckdb"
+version = "0.1.0"
+
+description = "Write MonoTelemetry events to DuckDB."
+keywords = ["observability", "duckdb", "monotelemetry", "telemetry"]
+
+categories.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+duckdb = { workspace = true }
+monotelemetry = { workspace = true }
+monotelemetry-batch = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }
+
+[lints]
+workspace = true

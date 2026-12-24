@@ -217,21 +217,25 @@ async fn run(http: OnRuntime) {
         [],
         Some("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"),
     );
-    request
-        .with_context(incoming)
-        .bind(async {
-            monotelemetry::event!("ingest.started", level = "info");
-            log::info!(target: "db::pool", rows = 1_000u64; "read batch");
-            let refresh = async {
-                let _span = tracing::info_span!("refresh", pool = "ingest").entered();
-                let error = std::io::Error::other("offline");
-                tracing::warn!(name: "retry", target: "db::pool", attempt = 1u64, cause = &error as &dyn std::error::Error);
-                tracing::warn!(target: "db::pool", "waiting for connection");
-            };
-            tokio::spawn(refresh.in_scope()).await.unwrap();
-            monotelemetry::event!("ingest.finished", outcome = "ok", rows = 1_000u64);
-        })
-        .await;
+    async {
+        monotelemetry::event!("ingest.started", level = "info");
+        log::info!(target: "db::pool", rows = 1_000u64; "read batch");
+        let refresh = async {
+            let _span = tracing::info_span!("refresh", pool = "ingest").entered();
+            let error = std::io::Error::other("offline");
+            tracing::warn!(
+                name: "retry",
+                target: "db::pool",
+                attempt = 1u64,
+                cause = &error as &dyn std::error::Error
+            );
+            tracing::warn!(target: "db::pool", "waiting for connection");
+        };
+        tokio::spawn(refresh.in_scope()).await.unwrap();
+        monotelemetry::event!("ingest.finished", outcome = "ok", rows = 1_000u64);
+    }
+    .with_scope(request.with_context(incoming))
+    .await;
 
     let mut events = memory.take();
     tokio::task::spawn_blocking(move || {
@@ -274,10 +278,10 @@ async fn run(http: OnRuntime) {
     events.retain(|event| event.context.get("trace_id").is_some());
     let expected = [
         ("ingest.started", ""),
-        ("log.record", "INFO"),
+        ("log", "INFO"),
         ("span.started", ""),
         ("retry", "WARN"),
-        ("log.record", "WARN"),
+        ("log", "WARN"),
         ("span.ended", ""),
         ("ingest.finished", ""),
     ];
@@ -319,7 +323,7 @@ async fn run(http: OnRuntime) {
                 .iter()
                 .all(|attr| attr.key != "event.name")
         );
-        let component = if matches!(name, "log.record" | "retry") {
+        let component = if matches!(name, "log" | "retry") {
             "db::pool"
         } else {
             module_path!()

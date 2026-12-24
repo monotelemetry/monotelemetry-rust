@@ -48,25 +48,25 @@ async fn main() -> Result<(), tower::BoxError> {
         .with("post_id", "P42")
         .with("comment_id", "C9");
     let recipients = ["U2", "U5"];
-    comment
-        .bind(async {
-            monotelemetry::event!(
-                "comment.posted",
-                characters = 128,
-                mentions = recipients.len()
-            );
-            for recipient_id in recipients {
-                monotelemetry::event!("mention.queued", recipient_id);
-            }
-            for recipient_id in recipients {
-                let request = Request::post(format!("http://{address}/notify/{recipient_id}"))
-                    .body(Body::empty())?;
-                let response = client.clone().oneshot(request).await?;
-                assert!(response.status().is_success());
-            }
-            Ok::<_, tower::BoxError>(())
-        })
-        .await?;
+    async {
+        monotelemetry::event!(
+            "comment.posted",
+            characters = 128,
+            mentions = recipients.len()
+        );
+        for recipient_id in recipients {
+            monotelemetry::event!("mention.queued", recipient_id);
+        }
+        for recipient_id in recipients {
+            let request = Request::post(format!("http://{address}/notify/{recipient_id}"))
+                .body(Body::empty())?;
+            let response = client.clone().oneshot(request).await?;
+            assert!(response.status().is_success());
+        }
+        Ok::<_, tower::BoxError>(())
+    }
+    .with_scope(comment.clone())
+    .await?;
     server.abort();
 
     let events = sent.take();

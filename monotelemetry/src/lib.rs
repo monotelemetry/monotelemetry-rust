@@ -6,6 +6,7 @@ pub use monotelemetry_baggage::Baggage;
 mod scope;
 pub use self::scope::InScope;
 pub use self::scope::Scope;
+pub use self::scope::ScopeGuard;
 pub use self::scope::Scoped;
 
 mod emitter;

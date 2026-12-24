@@ -28,7 +28,7 @@ fn sinks_can_exclude_specific_levels_without_losing_unleveled_events() {
         .build();
     let subscriber = registry().with(Translator::new().layer());
     with_default(subscriber, || {
-        emitter.scope().run_sync(|| {
+        emitter.scope().run(|| {
             tracing::trace!("trace");
             tracing::debug!("debug");
             tracing::info!("info");
@@ -93,7 +93,7 @@ fn the_translator_does_not_filter_sibling_layers() {
         .sink(
             memory
                 .clone()
-                .filter_name(|name| name == "log.record")
+                .filter_name(|name| name == "log")
                 .filter(|event| {
                     event.source.get("component") == Some("db::pool")
                         && matches!(event.body.get("level"), Some(Value::Str("info")))
@@ -107,7 +107,7 @@ fn the_translator_does_not_filter_sibling_layers() {
         let request = tracing::info_span!("request", request_id = tracing::field::Empty);
         request.record("request_id", "r1");
         record();
-        emitter.scope().run_sync(|| {
+        emitter.scope().run(|| {
             let _request = request.enter();
             let session = tracing::info_span!("session", user_id = tracing::field::Empty);
             session.record("user_id", 42);
@@ -122,7 +122,7 @@ fn the_translator_does_not_filter_sibling_layers() {
         assert_eq!(sibling.events.swap(0, Ordering::Relaxed), 5);
         let events = memory.take();
         assert_eq!(events.len(), 1);
-        assert_eq!(events[0].name, "log.record");
+        assert_eq!(events[0].name, "log");
         assert_eq!(events[0].source.get("component"), Some("db::pool"));
         assert_eq!(events[0].body["user_id"], 42);
         assert!(!events[0].body.contains_key("request_id"));
@@ -143,7 +143,7 @@ fn explicit_names_and_raw_targets_are_independent() {
     let emitter = Emitter::builder().sink(memory.clone()).build();
     let subscriber = registry().with(Translator::new().layer());
     with_default(subscriber, || {
-        emitter.scope().run_sync(|| {
+        emitter.scope().run(|| {
             tracing::info!(target: "sqlx::pool", "ready");
             tracing::info!(name: "acquire", target: "sqlx::pool", duration_ms = 12);
             tracing::info!(name: "sqlx::pool::release", target: "sqlx::pool", "released");
@@ -155,7 +155,7 @@ fn explicit_names_and_raw_targets_are_independent() {
     assert_eq!(
         events.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
         [
-            "log.record",
+            "log",
             "acquire",
             "sqlx::pool::release",
             "sqlx.pool",
@@ -184,7 +184,7 @@ fn events_inherit_span_fields_with_the_nearest_value_taking_precedence() {
     let emitter = Emitter::builder().sink(memory.clone()).build();
     let subscriber = registry().with(Translator::new().layer());
     with_default(subscriber, || {
-        emitter.scope().run_sync(|| {
+        emitter.scope().run(|| {
             let _request = tracing::info_span!(
                 "request",
                 request_id = "r1",
@@ -207,10 +207,12 @@ fn events_inherit_span_fields_with_the_nearest_value_taking_precedence() {
     assert_eq!(events[1].name, "span.started");
     assert_eq!(events[4].name, "span.ended");
     assert_eq!(events[5].name, "span.ended");
-    assert_eq!(
-        events[1].body["parent_span_id"],
-        events[0].context.get("span_id").unwrap()
-    );
+    for event in &events {
+        assert!(event.context.get("span_id").is_none());
+        assert!(event.context.get("trace_id").is_none());
+        assert!(!event.body.contains_key("parent_span_id"));
+        assert!(!event.body.contains_key("links"));
+    }
     assert_eq!(events[1].context, events[2].context);
     assert_eq!(events[1].context, events[4].context);
     assert_eq!(events[0].context, events[5].context);
@@ -231,7 +233,7 @@ fn inherited_fields_follow_the_event_parent() {
     let emitter = Emitter::builder().sink(memory.clone()).build();
     let subscriber = registry().with(Translator::new().layer());
     with_default(subscriber, || {
-        emitter.scope().run_sync(|| {
+        emitter.scope().run(|| {
             let parent = tracing::info_span!("request", request_id = "r1");
             let _other = tracing::info_span!("worker", worker_id = 2).entered();
             tracing::info!(parent: &parent, "started");
@@ -259,7 +261,7 @@ fn tracing_keeps_the_application_span_id() {
     let emitter = Emitter::builder().sink(memory.clone()).build();
     let subscriber = registry().with(Translator::new().layer());
     with_default(subscriber, || {
-        emitter.scope().with("span_id", "local").run_sync(|| {
+        emitter.scope().with("span_id", "local").run(|| {
             let _request = tracing::info_span!("request").entered();
             tracing::warn!("missing");
         });
@@ -283,10 +285,10 @@ fn suppressed_span_updates_clear_stale_values_without_formatting() {
     let emitter = Emitter::builder().sink(memory.clone()).build();
     let subscriber = registry().with(Translator::new().layer());
     with_default(subscriber, || {
-        emitter.scope().run_sync(|| {
+        emitter.scope().run(|| {
             let span = tracing::info_span!("checkout", order = "A", keep = "yes");
             let _enter = span.enter();
-            Scope::default().run_sync(|| {
+            Scope::default().run(|| {
                 span.record("order", tracing::field::debug(Suppressed));
             });
             tracing::info!(target: "shop::orders", "finished");
@@ -297,7 +299,7 @@ fn suppressed_span_updates_clear_stale_values_without_formatting() {
     assert_eq!(events[0].body["attributes"]["order"], "A");
     assert!(events[2].body["attributes"].get("order").is_none());
     let events = &events[1..2];
-    assert_eq!(events[0].name, "log.record");
+    assert_eq!(events[0].name, "log");
     assert_eq!(events[0].source.get("component"), Some("shop::orders"));
     assert_eq!(events[0].body["keep"], "yes");
     assert!(!events[0].body.contains_key("order"));

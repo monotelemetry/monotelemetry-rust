@@ -1,0 +1,26 @@
+[package]
+name = "monotelemetry-snowflake"
+version = "0.1.0"
+
+description = "Write MonoTelemetry events to Snowflake."
+keywords = ["observability", "snowflake", "monotelemetry", "telemetry"]
+
+categories.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+monotelemetry = { workspace = true }
+monotelemetry-batch = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+ureq = { workspace = true }
+
+[dev-dependencies]
+axum = { workspace = true, features = ["http1", "tokio"] }
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync"] }
+
+[lints]
+workspace = true

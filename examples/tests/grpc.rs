@@ -1,6 +1,7 @@
 use std::pin::Pin;
 
 use monotelemetry::Emitter;
+use monotelemetry::InScope;
 use monotelemetry::MemorySink;
 use monotelemetry::Scope;
 use monotelemetry_w3c::Propagator;
@@ -86,8 +87,8 @@ async fn grpc_isolates_concurrent_calls_and_reuses_the_channel() {
         .with("debug", "rejected by server")
         .with("tenant_id", "remote");
     tokio::join!(
-        parent.with("request_id", "a,1").bind(check("a")),
-        parent.with("request_id", "b=2").bind(check("b")),
+        check("a").with_scope(parent.with("request_id", "a,1")),
+        check("b").with_scope(parent.with("request_id", "b=2")),
     );
     check("c").await;
 
@@ -102,9 +103,9 @@ async fn grpc_isolates_concurrent_calls_and_reuses_the_channel() {
     }
 
     let mut client = client;
-    let mut updates = parent
-        .with("request_id", "C9")
-        .bind(client.watch(HealthCheckRequest::default()))
+    let mut updates = client
+        .watch(HealthCheckRequest::default())
+        .with_scope(parent.with("request_id", "C9"))
         .await
         .unwrap()
         .into_inner();

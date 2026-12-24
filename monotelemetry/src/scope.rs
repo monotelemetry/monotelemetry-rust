@@ -1,7 +1,9 @@
 use std::cell::RefCell;
 use std::fmt;
 use std::future::Future;
+use std::marker::PhantomData;
 use std::pin::Pin;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::task;
 use std::task::Poll;
@@ -10,12 +12,13 @@ use futures_core::Stream;
 
 use crate::Baggage;
 use crate::Emitter;
+use crate::Event;
 use crate::Fields;
 use crate::PendingEvent;
 use crate::emitter::GLOBAL;
 
 thread_local! {
-    static CURRENT: RefCell<Option<Scope>> = const { RefCell::new(None) };
+    static CURRENT: RefCell<Vec<Option<Scope>>> = const { RefCell::new(Vec::new()) };
     static EMITTING: RefCell<Option<Origin>> = const { RefCell::new(None) };
 }
 
@@ -28,8 +31,25 @@ pub enum Origin {
     },
 }
 
-pub fn origin() -> Origin {
-    EMITTING.with_borrow(Clone::clone).unwrap_or(Origin::Event)
+pub fn origin(event: &Event<'_>) -> Origin {
+    if let Some(log @ Origin::Log { .. }) = EMITTING.with_borrow(Clone::clone) {
+        return log;
+    }
+    if event.name != "log" || event.body.get("message").and_then(|v| v.as_str()).is_none() {
+        return Origin::Event;
+    }
+    let level = match event.body.get("level").and_then(|v| v.as_str()) {
+        Some("trace") => "TRACE",
+        Some("debug") => "DEBUG",
+        Some("info") => "INFO",
+        Some("warn") => "WARN",
+        Some("error") => "ERROR",
+        _ => return Origin::Event,
+    };
+    Origin::Log {
+        level,
+        error_key: None,
+    }
 }
 
 pub(crate) struct Emitting;
@@ -62,6 +82,28 @@ pub struct Scope {
     context: Baggage,
 }
 
+#[must_use = "Keep the guard alive for the synchronous scope. Drop it before awaiting."]
+pub struct ScopeGuard {
+    index: Option<usize>,
+    thread: PhantomData<Rc<()>>,
+}
+
+impl Drop for ScopeGuard {
+    fn drop(&mut self) {
+        let Some(index) = self.index else {
+            return;
+        };
+        let _ = CURRENT.try_with(|slot| {
+            let mut stack = slot.borrow_mut();
+            let scope = stack[index].take();
+            while matches!(stack.last(), Some(None)) {
+                stack.pop();
+            }
+            scope
+        });
+    }
+}
+
 impl Scope {
     pub(crate) fn new(emitter: Emitter) -> Self {
         Self {
@@ -90,7 +132,10 @@ impl Scope {
         CURRENT
             .try_with(|slot| {
                 let active = slot.borrow();
-                let scope = active.as_ref().or_else(|| GLOBAL.get())?;
+                let scope = active
+                    .last()
+                    .and_then(Option::as_ref)
+                    .or_else(|| GLOBAL.get())?;
                 enabled(&scope.emitter).then(|| scope.clone())
             })
             .ok()
@@ -123,25 +168,22 @@ impl Scope {
         self.context.get(key)
     }
 
-    pub fn run_sync<R>(&self, f: impl FnOnce() -> R) -> R {
-        struct Restore(Option<Scope>);
-
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                let _ = CURRENT.try_with(|slot| slot.replace(self.0.take()));
-            }
+    pub fn enter(&self) -> ScopeGuard {
+        let index = CURRENT.try_with(|slot| {
+            let mut stack = slot.borrow_mut();
+            let index = stack.len();
+            stack.push(Some(self.clone()));
+            index
+        });
+        ScopeGuard {
+            index: index.ok(),
+            thread: PhantomData,
         }
+    }
 
-        let _restore = CURRENT.try_with(|slot| Restore(slot.replace(Some(self.clone()))));
+    pub fn run<R>(&self, f: impl FnOnce() -> R) -> R {
+        let _guard = self.enter();
         f()
-    }
-
-    pub fn run_async<F: Future>(&self, f: impl FnOnce() -> F) -> Scoped<F> {
-        self.bind(self.run_sync(f))
-    }
-
-    pub fn bind<T: InScope<K>, K: ?Sized>(&self, task: T) -> T::Scoped {
-        task.with_scope(self.clone())
     }
 
     pub fn prepare(&self, name: &'static str) -> Option<PendingEvent<'_>> {
@@ -188,7 +230,7 @@ where
     type Scoped = Box<dyn FnOnce() -> R + Send + 'a>;
 
     fn with_scope(self, scope: Scope) -> Self::Scoped {
-        Box::new(move || scope.run_sync(self))
+        Box::new(move || scope.run(self))
     }
 }
 
@@ -203,7 +245,7 @@ pin_project_lite::pin_project! {
     impl<T> PinnedDrop for Scoped<T> {
         fn drop(this: Pin<&mut Self>) {
             let mut this = this.project();
-            this.scope.run_sync(|| this.inner.set(None));
+            this.scope.run(|| this.inner.set(None));
         }
     }
 }
@@ -226,8 +268,7 @@ impl<F: Future> Future for Scoped<F> {
 
     fn poll(self: Pin<&mut Self>, cx: &mut task::Context<'_>) -> Poll<F::Output> {
         let this = self.project();
-        this.scope
-            .run_sync(|| this.inner.as_pin_mut().unwrap().poll(cx))
+        this.scope.run(|| this.inner.as_pin_mut().unwrap().poll(cx))
     }
 }
 
@@ -237,11 +278,10 @@ impl<S: Stream> Stream for Scoped<S> {
     fn poll_next(self: Pin<&mut Self>, cx: &mut task::Context<'_>) -> Poll<Option<Self::Item>> {
         let this = self.project();
         this.scope
-            .run_sync(|| this.inner.as_pin_mut().unwrap().poll_next(cx))
+            .run(|| this.inner.as_pin_mut().unwrap().poll_next(cx))
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        self.scope
-            .run_sync(|| self.inner.as_ref().unwrap().size_hint())
+        self.scope.run(|| self.inner.as_ref().unwrap().size_hint())
     }
 }

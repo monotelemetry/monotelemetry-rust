@@ -18,7 +18,7 @@ fn main() {
             !matches!(event.body.get("level"), Some(Value::Str("debug" | "trace")))
         }))
         .build();
-    emitter.scope().with("request_id", "req-1").run_sync(|| {
+    emitter.scope().with("request_id", "req-1").run(|| {
         acquire();
         monotelemetry::event!("order.started", order_id = 42);
     });

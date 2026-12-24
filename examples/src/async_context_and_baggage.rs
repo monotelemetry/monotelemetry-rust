@@ -1,6 +1,7 @@
 use std::time::Instant;
 
 use monotelemetry::Emitter;
+use monotelemetry::InScope;
 use monotelemetry::JsonSink;
 use monotelemetry::MemorySink;
 use monotelemetry::Scope;
@@ -22,7 +23,7 @@ async fn main() {
         .scope()
         .with("query_id", "q42")
         .with("session_id", "local");
-    request.bind(execute(worker)).await;
+    execute(worker).with_scope(request).await;
 
     let events = output.take();
     assert_eq!(events.len(), 3);
@@ -47,7 +48,7 @@ async fn execute(worker: Emitter) {
         headers.traceparent.as_deref(),
     );
     let scan = worker.with_context(remote).with("partition_id", "scan-7");
-    let result = tokio::spawn(scan.bind(read_partition())).await;
+    let result = tokio::spawn(read_partition().with_scope(scan)).await;
     let outcome = if result.is_ok() { "ok" } else { "failed" };
     monotelemetry::event!(
         "query.finished",

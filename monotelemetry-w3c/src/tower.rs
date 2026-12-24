@@ -12,6 +12,7 @@ use http::Response;
 use http_body::Body;
 use http_body::Frame;
 use http_body::SizeHint;
+use monotelemetry::InScope;
 use monotelemetry::Scope;
 use monotelemetry::Scoped;
 use tower_layer::Layer;
@@ -114,7 +115,7 @@ where
             }
         };
         ResponseFuture {
-            inner: scope.run_async(|| self.inner.call(request)),
+            inner: scope.run(|| self.inner.call(request).in_scope()),
         }
     }
 }
@@ -152,7 +153,7 @@ pin_project_lite::pin_project! {
     impl<B> PinnedDrop for ScopedBody<B> {
         fn drop(this: Pin<&mut Self>) {
             let mut this = this.project();
-            this.scope.run_sync(|| this.inner.set(None));
+            this.scope.run(|| this.inner.set(None));
         }
     }
 }
@@ -167,17 +168,16 @@ impl<B: Body> Body for ScopedBody<B> {
     ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
         let this = self.project();
         this.scope
-            .run_sync(|| this.inner.as_pin_mut().unwrap().poll_frame(cx))
+            .run(|| this.inner.as_pin_mut().unwrap().poll_frame(cx))
     }
 
     fn is_end_stream(&self) -> bool {
         self.scope
-            .run_sync(|| self.inner.as_ref().unwrap().is_end_stream())
+            .run(|| self.inner.as_ref().unwrap().is_end_stream())
     }
 
     fn size_hint(&self) -> SizeHint {
-        self.scope
-            .run_sync(|| self.inner.as_ref().unwrap().size_hint())
+        self.scope.run(|| self.inner.as_ref().unwrap().size_hint())
     }
 }
 
