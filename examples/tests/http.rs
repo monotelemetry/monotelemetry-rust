@@ -113,7 +113,7 @@ async fn client_injects_before_the_buffer_dispatches_to_a_worker() {
     let mut request = Request::new(());
     scope
         .with("comment_id", "C11")
-        .run(|| propagation.inject_request(&mut request));
+        .run_sync(|| propagation.inject_request(&mut request));
     assert_eq!(
         buffered.oneshot(request).await.unwrap().headers()["baggage"],
         "comment_id=C11"

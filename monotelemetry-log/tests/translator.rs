@@ -44,7 +44,7 @@ fn typed_records_respect_native_severity_name_and_context() {
     Translator::new().install().unwrap();
     let translator = log::logger();
     assert!(!translator.enabled(record.metadata()));
-    emitter.scope().with("request_id", "req-42").run(|| {
+    emitter.scope().with("request_id", "req-42").run_sync(|| {
         assert!(translator.enabled(record.metadata()));
         translator.log(&record);
         assert!(log::log_enabled!(target: "db::query", Level::Trace));
@@ -76,7 +76,7 @@ fn file_and_line_are_independent() {
     let memory = MemorySink::new();
     let ctx = Emitter::builder().sink(memory.clone()).build().scope();
     let translator = Translator::new();
-    ctx.run(|| {
+    ctx.run_sync(|| {
         translator.log(&log::Record::builder().file(Some("pool.rs")).build());
         translator.log(&log::Record::builder().line(Some(7)).build());
         let fields = [("code.file.path", kv::Value::from("driver.rs"))];
@@ -109,7 +109,7 @@ fn all_levels_reach_sinks_and_override_conflicting_fields() {
         .sink(memory.clone())
         .build()
         .scope()
-        .run(|| {
+        .run_sync(|| {
             let entries = [("level", kv::Value::from(42))];
             for level in [
                 Level::Error,
@@ -168,7 +168,7 @@ fn filtering_and_formatting_cannot_emit_additional_events() {
     let named = Emitter::builder()
         .sink(memory.clone().filter_name(|name| name == "done"))
         .build();
-    named.scope().run(|| {
+    named.scope().run_sync(|| {
         assert!(!translator.enabled(record.metadata()));
         translator.log(&record);
     });
@@ -180,7 +180,7 @@ fn filtering_and_formatting_cannot_emit_additional_events() {
             event.source.get("component") != Some("ignored")
         }))
         .build();
-    emitter.scope().run(|| {
+    emitter.scope().run_sync(|| {
         let ignored = record.to_builder().target("ignored").build();
         assert!(translator.enabled(ignored.metadata()));
         translator.log(&ignored);

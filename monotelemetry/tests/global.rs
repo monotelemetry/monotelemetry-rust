@@ -16,7 +16,7 @@ async fn global_emitter_is_only_used_outside_explicit_scopes() {
     let scoped = Emitter::builder()
         .sink(local.clone().filter_name(|name| name == "setup"))
         .build();
-    scoped.scope().with("request_id", "setup").run(|| {
+    scoped.scope().with("request_id", "setup").run_sync(|| {
         app.install().unwrap();
         assert_eq!(scoped.install(), Err(SetGlobalEmitterError));
         monotelemetry::event!("excluded.by.local");
@@ -33,7 +33,7 @@ async fn global_emitter_is_only_used_outside_explicit_scopes() {
             std::thread::spawn(|| monotelemetry::event!("thread"))
                 .join()
                 .unwrap();
-            Scope::default().run(|| {
+            Scope::default().run_sync(|| {
                 assert!(Scope::current_if_enabled().is_none());
                 monotelemetry::event!("suppressed", level = "error");
             });

@@ -26,7 +26,7 @@ fn only_name_filters_skip_evaluation_and_forwarded_logs_arrive_once() {
                 }),
         )
         .build();
-    emitter.scope().with("request_id", "req-42").run(|| {
+    emitter.scope().with("request_id", "req-42").run_sync(|| {
         let span = tracing::info_span!("session", tenant = "acme", phase = tracing::field::Empty);
         let _enter = span.enter();
         span.record("phase", "commit");

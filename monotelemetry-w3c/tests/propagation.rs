@@ -30,7 +30,7 @@ fn only_selected_context_crosses_the_boundary() {
     local
         .with_context(incoming)
         .with("partition_id", "scan-7")
-        .run(|| monotelemetry::event!("partition.read"));
+        .run_sync(|| monotelemetry::event!("partition.read"));
     let events = memory.take();
     let event = &events[0];
     assert_eq!(event.source.get("service"), Some("worker"));
@@ -67,7 +67,7 @@ fn traceparent_is_opt_in_and_remote_span_is_not_local() {
     assert_eq!(ctx.get("span_id"), None);
     local
         .with_context(ctx.clone())
-        .run(|| monotelemetry::event!("request.received"));
+        .run_sync(|| monotelemetry::event!("request.received"));
     let event = memory.take().pop().unwrap();
     assert_eq!(event.context.len(), 2);
     assert_eq!(prop.inject(&ctx), Headers::default());

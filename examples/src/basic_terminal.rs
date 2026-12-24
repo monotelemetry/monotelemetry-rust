@@ -28,7 +28,7 @@ fn main() {
     let query = monotelemetry::Scope::current()
         .with("tenant_id", "acme")
         .with("query_id", "q42");
-    query.run(|| {
+    query.run_sync(|| {
         let started = Instant::now();
         event!("query.started", route = "/queries/{id}");
         event!(

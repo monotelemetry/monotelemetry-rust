@@ -152,7 +152,7 @@ pin_project_lite::pin_project! {
     impl<B> PinnedDrop for ScopedBody<B> {
         fn drop(this: Pin<&mut Self>) {
             let mut this = this.project();
-            this.scope.run(|| this.inner.set(None));
+            this.scope.run_sync(|| this.inner.set(None));
         }
     }
 }

@@ -104,10 +104,6 @@ impl Scope {
         self.context.get(key)
     }
 
-    pub fn run(&self, f: impl FnOnce()) {
-        self.run_sync(f);
-    }
-
     pub fn run_sync<R>(&self, f: impl FnOnce() -> R) -> R {
         struct Restore(Option<Scope>);
 
@@ -188,7 +184,7 @@ pin_project_lite::pin_project! {
     impl<T> PinnedDrop for Scoped<T> {
         fn drop(this: Pin<&mut Self>) {
             let mut this = this.project();
-            this.scope.run(|| this.inner.set(None));
+            this.scope.run_sync(|| this.inner.set(None));
         }
     }
 }

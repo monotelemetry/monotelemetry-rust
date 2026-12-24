@@ -28,7 +28,7 @@ fn sinks_can_exclude_specific_levels_without_losing_unleveled_events() {
         .build();
     let subscriber = registry().with(Translator::new().layer());
     with_default(subscriber, || {
-        emitter.scope().run(|| {
+        emitter.scope().run_sync(|| {
             tracing::trace!("trace");
             tracing::debug!("debug");
             tracing::info!("info");
@@ -107,7 +107,7 @@ fn the_translator_does_not_filter_sibling_layers() {
         let request = tracing::info_span!("request", request_id = tracing::field::Empty);
         request.record("request_id", "r1");
         record();
-        emitter.scope().run(|| {
+        emitter.scope().run_sync(|| {
             let _request = request.enter();
             let session = tracing::info_span!("session", user_id = tracing::field::Empty);
             session.record("user_id", 42);
@@ -143,7 +143,7 @@ fn explicit_names_and_raw_targets_are_independent() {
     let emitter = Emitter::builder().sink(memory.clone()).build();
     let subscriber = registry().with(Translator::new().layer());
     with_default(subscriber, || {
-        emitter.scope().run(|| {
+        emitter.scope().run_sync(|| {
             tracing::info!(target: "sqlx::pool", "ready");
             tracing::info!(name: "acquire", target: "sqlx::pool", duration_ms = 12);
             tracing::info!(name: "sqlx::pool::release", target: "sqlx::pool", "released");
@@ -184,7 +184,7 @@ fn events_inherit_span_fields_with_the_nearest_value_taking_precedence() {
     let emitter = Emitter::builder().sink(memory.clone()).build();
     let subscriber = registry().with(Translator::new().layer());
     with_default(subscriber, || {
-        emitter.scope().run(|| {
+        emitter.scope().run_sync(|| {
             let _request = tracing::info_span!(
                 "request",
                 request_id = "r1",
@@ -218,7 +218,7 @@ fn inherited_fields_follow_the_event_parent() {
     let emitter = Emitter::builder().sink(memory.clone()).build();
     let subscriber = registry().with(Translator::new().layer());
     with_default(subscriber, || {
-        emitter.scope().run(|| {
+        emitter.scope().run_sync(|| {
             let parent = tracing::info_span!("request", request_id = "r1");
             let _other = tracing::info_span!("worker", worker_id = 2).entered();
             tracing::info!(parent: &parent, "started");
@@ -247,10 +247,10 @@ fn suppressed_span_updates_clear_stale_values_without_formatting() {
     let emitter = Emitter::builder().sink(memory.clone()).build();
     let subscriber = registry().with(Translator::new().layer());
     with_default(subscriber, || {
-        emitter.scope().run(|| {
+        emitter.scope().run_sync(|| {
             let span = tracing::info_span!("checkout", order = "A", keep = "yes");
             let _enter = span.enter();
-            Scope::default().run(|| {
+            Scope::default().run_sync(|| {
                 span.record("order", tracing::field::debug(Suppressed));
             });
             tracing::info!(target: "shop::orders", "finished");

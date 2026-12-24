@@ -60,7 +60,7 @@ fn otel_suppression_skips_field_evaluation_without_silencing_other_sinks() {
     {
         let _guard = opentelemetry::Context::enter_telemetry_suppressed_scope();
         let mut evaluated = false;
-        only_otel.scope().run(|| {
+        only_otel.scope().run_sync(|| {
             monotelemetry::event!(
                 "export",
                 bytes = {
@@ -70,9 +70,11 @@ fn otel_suppression_skips_field_evaluation_without_silencing_other_sinks() {
             );
         });
         assert!(!evaluated);
-        both.scope().run(|| monotelemetry::event!("transport"));
+        both.scope().run_sync(|| monotelemetry::event!("transport"));
     }
-    only_otel.scope().run(|| monotelemetry::event!("business"));
+    only_otel
+        .scope()
+        .run_sync(|| monotelemetry::event!("business"));
 
     let events = memory.take();
     assert_eq!(events.len(), 1);
@@ -100,14 +102,14 @@ fn application_controls_a_shared_provider_across_scopes() {
         .sink(OtelSink::new(app.clone(), provider.clone()))
         .build();
     shop.scope()
-        .run(|| monotelemetry::event!("checkout.finished"));
+        .run_sync(|| monotelemetry::event!("checkout.finished"));
     drop(shop);
     let emitter = Emitter::builder()
         .sink(OtelSink::new(audit.clone(), provider.clone()))
         .build();
     emitter
         .scope()
-        .run(|| monotelemetry::event!("audit.append"));
+        .run_sync(|| monotelemetry::event!("audit.append"));
 
     provider.force_flush().unwrap();
     let logs = exporter.get_emitted_logs().unwrap();
@@ -138,7 +140,7 @@ fn callsites_are_per_record_and_explicit_body_attributes_take_precedence() {
             .with("source", "upstream")
             .with("component", "outside")
             .with("code.line.number", "shadowed")
-            .run(|| {
+            .run_sync(|| {
                 line.set(line!() + 1);
                 monotelemetry::event!("native");
                 monotelemetry::event!(
@@ -208,7 +210,7 @@ fn typed_fields_and_trace_context_reach_the_exporter_without_duplicate_keys() {
             .with("span_id", "22".repeat(8))
             .with("trace_flags", "01")
             .with("code.file.path", "shadowed")
-            .run(|| {
+            .run_sync(|| {
                 monotelemetry::event!(
                     "checkout.finished",
                     message = "processed 2",
@@ -262,12 +264,12 @@ fn only_an_active_span_from_the_same_trace_is_linked() {
     let active = span.span_context().clone();
     let _guard = opentelemetry::Context::current_with_span(span).attach();
     let records = capture(|ctx| {
-        ctx.run(|| monotelemetry::event!("auto"));
-        ctx.with("trace_id", active.trace_id()).run(|| {
+        ctx.run_sync(|| monotelemetry::event!("auto"));
+        ctx.with("trace_id", active.trace_id()).run_sync(|| {
             monotelemetry::event!("matching", span_id = "aaaaaaaaaaaaaaaa");
         });
         ctx.with("trace_id", "11".repeat(16))
-            .run(|| monotelemetry::event!("different"));
+            .run_sync(|| monotelemetry::event!("different"));
     });
     assert_eq!(records.len(), 3);
     for record in &records[..2] {
@@ -288,7 +290,7 @@ fn only_an_active_span_from_the_same_trace_is_linked() {
 #[test]
 fn levels_are_optional_and_only_conventional_strings_set_severity() {
     let records = capture(|ctx| {
-        ctx.run(|| {
+        ctx.run_sync(|| {
             for level in ["trace", "debug", "info", "warn", "error", "audit"] {
                 monotelemetry::event!("request", level);
             }
@@ -327,7 +329,7 @@ fn direct_emission_uses_the_native_name_and_preserves_invalid_ids_and_large_inte
                 "db.pool",
                 Fields(&[("total", Value::Uint(u64::MAX)), ("missing", Value::Null)]),
             );
-        ctx.run(|| monotelemetry::event!("db.pool"));
+        ctx.run_sync(|| monotelemetry::event!("db.pool"));
     });
     assert_eq!(records.len(), 2);
     for record in &records {

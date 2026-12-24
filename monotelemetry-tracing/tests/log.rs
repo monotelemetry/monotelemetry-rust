@@ -25,7 +25,7 @@ fn log_records_have_the_same_name_and_fields_through_either_route() {
         .args(format_args!("connection lost"))
         .build();
     tracing::subscriber::with_default(subscriber, || {
-        emitter.scope().with("request", "req-1").run(|| {
+        emitter.scope().with("request", "req-1").run_sync(|| {
             direct.log(&record);
             assert!(forwarded.enabled(record.metadata()));
             forwarded.log(&record);
@@ -57,7 +57,7 @@ fn source_and_body_fields_are_independent_across_translators() {
     let ctx = Emitter::builder().sink(memory.clone()).build().scope();
     let subscriber = tracing_subscriber::registry().with(Translator::new().layer());
     tracing::subscriber::with_default(subscriber, || {
-        ctx.run(|| {
+        ctx.run_sync(|| {
             tracing::info!(
                 target: "db::pool",
                 target = "orders",
@@ -143,7 +143,7 @@ fn probes_and_sink_order_do_not_change_event_filtering() {
                 builder.sink(all.clone()).sink(sampled)
             }
             .build();
-            emitter.scope().run(|| {
+            emitter.scope().run_sync(|| {
                 for _ in 0..10 {
                     monotelemetry::event!("log.record");
                 }
@@ -197,7 +197,7 @@ fn a_custom_sink_reads_the_same_scalar_types_from_all_three_sources() {
     let emitter = Emitter::builder().sink(Check(count.clone())).build();
     let subscriber = tracing_subscriber::registry().with(Translator::new().layer());
     tracing::subscriber::with_default(subscriber, || {
-        emitter.scope().run(|| {
+        emitter.scope().run_sync(|| {
             monotelemetry::event!("log.record", rows = 7u64, cached = true, cost = 0.125, status = "ok");
             tracing::info!(target: "db::query", rows = 7u64, cached = true, cost = 0.125, status = "ok");
             let entries = [
