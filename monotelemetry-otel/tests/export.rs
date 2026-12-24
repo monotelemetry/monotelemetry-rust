@@ -8,10 +8,10 @@ use monotelemetry::Value;
 use monotelemetry_otel::OtelSink;
 use opentelemetry::InstrumentationScope;
 use opentelemetry::Key;
-use opentelemetry::SpanId;
 use opentelemetry::logs::AnyValue;
 use opentelemetry::logs::Severity;
 use opentelemetry::trace::Span as _;
+use opentelemetry::trace::SpanContext;
 use opentelemetry::trace::TraceContextExt as _;
 use opentelemetry::trace::Tracer as _;
 use opentelemetry::trace::TracerProvider as _;
@@ -267,10 +267,7 @@ fn typed_fields_and_trace_context_reach_the_exporter_without_duplicate_keys() {
         .into_iter()
         .collect::<AnyValue>();
     for record in records {
-        let trace = record.trace_context().unwrap();
-        assert_eq!(trace.trace_id.to_bytes(), [0x11; 16]);
-        assert_eq!(trace.span_id, SpanId::INVALID);
-        assert!(trace.trace_flags.unwrap().is_sampled());
+        assert!(record.trace_context().is_none());
         let attrs = attributes(&record);
         assert_eq!(attrs.len(), 5);
         assert_eq!(
@@ -291,7 +288,7 @@ fn typed_fields_and_trace_context_reach_the_exporter_without_duplicate_keys() {
 }
 
 #[test]
-fn only_an_active_span_from_the_same_trace_is_linked() {
+fn only_the_active_span_is_linked_regardless_of_event_fields() {
     let provider = SdkTracerProvider::builder().build();
     let span = provider.tracer("app").start("request");
     let active = span.span_context().clone();
@@ -305,7 +302,7 @@ fn only_an_active_span_from_the_same_trace_is_linked() {
             .run_sync(|| monotelemetry::event!("different"));
     });
     assert_eq!(records.len(), 3);
-    for record in &records[..2] {
+    for record in &records {
         let trace = record.trace_context().unwrap();
         assert_eq!(trace.trace_id, active.trace_id());
         assert_eq!(trace.span_id, active.span_id());
@@ -315,9 +312,15 @@ fn only_an_active_span_from_the_same_trace_is_linked() {
         group(&records[1], "mtel.body")["span_id"],
         AnyValue::from("aaaaaaaaaaaaaaaa")
     );
-    let trace = records[2].trace_context().unwrap();
-    assert_eq!(trace.trace_id.to_bytes(), [0x11; 16]);
-    assert_eq!(trace.span_id, SpanId::INVALID);
+    assert_eq!(
+        group(&records[2], "mtel.context")["trace_id"],
+        AnyValue::from("11".repeat(16))
+    );
+    let _invalid = opentelemetry::Context::current()
+        .with_remote_span_context(SpanContext::NONE)
+        .attach();
+    let records = capture(|ctx| ctx.run_sync(|| monotelemetry::event!("invalid")));
+    assert!(records[0].trace_context().is_none());
 }
 
 #[test]

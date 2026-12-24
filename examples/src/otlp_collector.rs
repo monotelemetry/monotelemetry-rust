@@ -252,7 +252,11 @@ async fn run(http: OnRuntime) {
     }
     assert!(saw_reqwest);
 
-    records.retain(|record| !record.trace_id.is_empty());
+    records.retain(|record| {
+        group(record, "mtel.context")
+            .iter()
+            .any(|a| a.key == "trace_id")
+    });
     events.retain(|event| event.context.get("trace_id").is_some());
     let expected = [
         ("ingest.started", "INFO"),
@@ -282,7 +286,6 @@ async fn run(http: OnRuntime) {
         attribute(group(&records[2], "mtel.body"), "attempt"),
         &Value::IntValue(1)
     );
-    assert_eq!(records[0].trace_id.len(), 16);
     for (i, (name, severity)) in expected.into_iter().enumerate() {
         let record = &records[i];
         assert!(
@@ -314,9 +317,13 @@ async fn run(http: OnRuntime) {
             &Value::IntValue(line)
         );
         assert_eq!(record.severity_text, severity);
-        assert_eq!(record.trace_id, records[0].trace_id);
+        assert_eq!(
+            attribute(group(record, "mtel.context"), "trace_id"),
+            &Value::StringValue("4bf92f3577b34da6a3ce929d0e0e4736".into())
+        );
+        assert!(record.trace_id.is_empty());
         assert_eq!(events[i].context, events[0].context);
-        assert!(record.span_id.iter().all(|byte| *byte == 0));
+        assert!(record.span_id.is_empty());
         assert_eq!(events[i].name, name);
         assert_eq!(events[i].source.get("service"), Some("ingest"));
         println!("{record:?}");

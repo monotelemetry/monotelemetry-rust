@@ -4,9 +4,6 @@ use monotelemetry::Sink;
 pub use opentelemetry;
 use opentelemetry::InstrumentationScope;
 use opentelemetry::KeyValue;
-use opentelemetry::SpanId;
-use opentelemetry::TraceFlags;
-use opentelemetry::TraceId;
 use opentelemetry::logs::AnyValue;
 use opentelemetry::logs::LogRecord as _;
 use opentelemetry::logs::Logger as _;
@@ -82,28 +79,6 @@ impl Sink for OtelSink {
         record.set_timestamp(event.time.into());
         record.set_event_name(event.name);
 
-        if let Some(raw) = hex(event.context.get("trace_id"), 32)
-            && let Ok(id) = TraceId::from_hex(raw)
-            && id != TraceId::INVALID
-        {
-            let trace = id;
-            let mut flags = None;
-            if let Some(raw) = hex(event.context.get("trace_flags"), 2)
-                && let Ok(bits) = u8::from_str_radix(raw, 16)
-            {
-                flags = Some(TraceFlags::new(bits));
-            }
-            opentelemetry::Context::map_current(|context| {
-                let span = context.span();
-                let active = span.span_context();
-                if active.is_valid() && !active.is_remote() && active.trace_id() == trace {
-                    record.set_trace_context(trace, active.span_id(), Some(active.trace_flags()));
-                } else {
-                    record.set_trace_context(trace, SpanId::INVALID, flags);
-                }
-            });
-        }
-
         let mut body = std::collections::HashMap::with_capacity(event.body.len());
         for (key, field) in event.body.unique() {
             let value = field.to_owned_value();
@@ -144,12 +119,21 @@ impl Sink for OtelSink {
                 record.add_attribute("code.file.path", location.to_owned());
             }
         }
+        let context = opentelemetry::Context::current();
+        let span = context.span();
+        let active = span.span_context();
+        let _guard;
+        if active.is_valid() {
+            record.set_trace_context(
+                active.trace_id(),
+                active.span_id(),
+                Some(active.trace_flags()),
+            );
+        } else if context.has_active_span() {
+            _guard = opentelemetry::Context::new().attach();
+        }
         self.logger.emit(record);
     }
-}
-
-fn hex(value: Option<&str>, len: usize) -> Option<&str> {
-    value.filter(|s| s.len() == len && s.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 fn severity(value: &Value) -> Option<Severity> {
