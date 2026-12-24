@@ -5,6 +5,7 @@ members = [
   "monotelemetry-log",
   "monotelemetry-macros",
   "monotelemetry-otel",
+  "monotelemetry-scopedb",
   "monotelemetry-snapshot",
   "monotelemetry-tracing",
   "monotelemetry-w3c",
@@ -71,6 +72,7 @@ opentelemetry_sdk = { version = "0.33.1", default-features = false, features = [
 pin-project-lite = { version = "0.2.19" }
 prost = { version = "0.14.1", default-features = false, features = ["std"] }
 reqwest = { version = "0.13.5", default-features = false }
+scopedb-client = { version = "0.8.0" }
 serde = { version = "1.0.229", default-features = false, features = ["std"] }
 serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 tokio = { version = "1.53.3", default-features = false }
@@ -91,6 +93,7 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
 ] }
 ureq = { version = "3.6", default-features = false, features = ["rustls"] }
 which = { version = "8.0.0" }
+zstd = { version = "0.14" }
 
 [workspace.lints.rust]
 unknown_lints = "deny"

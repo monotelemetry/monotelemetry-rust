@@ -21,6 +21,7 @@ impl CommandTest {
             "monotelemetry-log",
             "monotelemetry-macros",
             "monotelemetry-otel",
+            "monotelemetry-scopedb",
             "monotelemetry-snapshot",
             "monotelemetry-tracing",
             "monotelemetry-w3c",

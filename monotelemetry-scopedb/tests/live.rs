@@ -1,0 +1,85 @@
+use std::env;
+
+use monotelemetry::Emitter;
+use monotelemetry::MemorySink;
+use monotelemetry::Timestamp;
+use monotelemetry_scopedb::ScopeDbSink;
+use monotelemetry_scopedb::scopedb_client::Client;
+use monotelemetry_scopedb::scopedb_client::Value;
+use monotelemetry_w3c::Propagator;
+
+#[tokio::test]
+#[ignore]
+async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
+    let client = Client::builder(env::var("SCOPEDB_ENDPOINT")?)
+        .api_key(env::var("SCOPEDB_API_KEY")?)
+        .build()?;
+    let table = client.table(env::var("SCOPEDB_TABLE")?);
+    let sink = ScopeDbSink::new(table.clone())?;
+    let memory = MemorySink::new();
+    let emitter = |service| {
+        Emitter::builder()
+            .source("service", service)
+            .sink(memory.clone())
+            .sink(sink.clone())
+            .build()
+    };
+    monotelemetry_log::Translator::new().install()?;
+    monotelemetry_tracing::Translator::new().install()?;
+    let run_id = Timestamp::now().as_nanosecond().to_string();
+    let comments = emitter("comments")
+        .scope()
+        .with("run_id", &run_id)
+        .with("post_id", "P42")
+        .with("user_id", "U7")
+        .with("session_id", "S1");
+    comments.run_sync(|| {
+        monotelemetry::event!(
+            "comment.posted",
+            replies = 3,
+            flags = { public: true },
+            tags = ["a", "中文"],
+            ids = [u64::MAX, 7]
+        );
+        log::warn!(target: "comments", "moderation pending");
+    });
+    assert_eq!(sink.flush().await?.committed_rows, 2);
+    let propagator = Propagator::new(["run_id", "post_id", "user_id"]);
+    let headers = propagator.inject(comments.context());
+    let indexer = emitter("indexer").scope();
+    let incoming = propagator.extract(indexer.context(), headers.baggage.as_deref(), None);
+    assert_eq!(incoming.get("session_id"), None);
+    indexer.with_context(incoming).run_sync(|| {
+        let _span = tracing::info_span!("index", shard = 7).entered();
+        tracing::info!(name: "comment.indexed", tokens = 12);
+    });
+    assert_eq!(sink.shutdown().await?.committed_rows, 3);
+    assert_eq!(sink.stats().committed_rows, 5);
+    let rows = client
+        .query(format!(
+            "FROM {} WHERE context['run_id'] = '{run_id}' SELECT time, name, source, context, body",
+            table.identifier()
+        ))
+        .await?
+        .into_objects()?;
+    let expected = memory.take();
+    assert_eq!(rows.len(), 5);
+    assert_eq!(expected.len(), rows.len());
+    for event in expected {
+        let name = Value::String(event.name.clone());
+        let row = rows.iter().find(|row| row["name"] == name).unwrap();
+        assert_eq!(row["time"], Value::Timestamp(event.time));
+        let mut json = serde_json::to_value(&event)?;
+        if event.name == "comment.posted" {
+            json["body"]["ids"][0] = u64::MAX.to_string().into();
+        }
+        for field in ["source", "context", "body"] {
+            let Value::Object(raw) = &row[field] else {
+                panic!("expected object in {field}")
+            };
+            assert!(!raw.contains("$serde_json::"));
+            assert_eq!(serde_json::from_str::<serde_json::Value>(raw)?, json[field]);
+        }
+    }
+    Ok(())
+}

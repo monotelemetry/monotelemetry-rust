@@ -1,0 +1,31 @@
+[package]
+name = "monotelemetry-scopedb"
+version = "0.1.0"
+
+description = "Write MonoTelemetry events to ScopeDB."
+keywords = ["observability", "scopedb", "monotelemetry", "telemetry"]
+
+categories.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+monotelemetry = { workspace = true }
+scopedb-client = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["net", "rt", "sync", "time"] }
+
+[dev-dependencies]
+axum = { workspace = true, features = ["http1", "tokio"] }
+log = { workspace = true }
+monotelemetry-log = { workspace = true }
+monotelemetry-tracing = { workspace = true }
+monotelemetry-w3c = { workspace = true }
+tokio = { workspace = true, features = ["macros"] }
+tracing = { workspace = true }
+zstd = { workspace = true }
+
+[lints]
+workspace = true
