@@ -201,15 +201,27 @@ fn events_inherit_span_fields_with_the_nearest_value_taking_precedence() {
         });
     });
     let events = memory.take();
-    assert_eq!(events.len(), 2);
-    let body = &events[0].body;
+    assert_eq!(events.len(), 6);
+    assert_eq!(events[0].name, "span.started");
+    assert_eq!(events[1].name, "span.started");
+    assert_eq!(events[4].name, "span.ended");
+    assert_eq!(events[5].name, "span.ended");
+    assert_eq!(
+        events[1].body["parent_span_id"],
+        events[0].context.get("span_id").unwrap()
+    );
+    assert_eq!(events[1].context, events[2].context);
+    assert_eq!(events[1].context, events[4].context);
+    assert_eq!(events[0].context, events[5].context);
+    assert_eq!(events[4].body["attributes"]["order"], 2);
+    let body = &events[2].body;
     assert_eq!(body["request_id"], "r1");
     assert_eq!(body["level"], "warn");
     assert_eq!(body["order"], 2);
     assert_eq!(body["region"], "eu");
     assert_eq!(body["tenant"], "event");
     assert!(!body.contains_key("message"));
-    assert!(events[1].body.is_empty());
+    assert!(events[3].body.is_empty());
 }
 
 #[test]
@@ -228,7 +240,12 @@ fn inherited_fields_follow_the_event_parent() {
         });
     });
     let events = memory.take();
-    assert_eq!(events.len(), 3);
+    assert_eq!(events.len(), 7);
+    assert_eq!(events[6].body["attributes"]["request_id"], "r2");
+    assert_eq!(events[2].context, events[0].context);
+    assert_eq!(events[3].context, events[0].context);
+    assert!(events[4].context.get("span_id").is_none());
+    let events = &events[2..5];
     assert_eq!(events[0].body["request_id"], "r1");
     assert_eq!(events[1].body["request_id"], "r2");
     assert!(!events[2].body.contains_key("request_id"));
@@ -257,7 +274,10 @@ fn suppressed_span_updates_clear_stale_values_without_formatting() {
         });
     });
     let events = memory.take();
-    assert_eq!(events.len(), 1);
+    assert_eq!(events.len(), 3);
+    assert_eq!(events[0].body["attributes"]["order"], "A");
+    assert!(events[2].body["attributes"].get("order").is_none());
+    let events = &events[1..2];
     assert_eq!(events[0].name, "log.record");
     assert_eq!(events[0].source.get("component"), Some("shop::orders"));
     assert_eq!(events[0].body["keep"], "yes");

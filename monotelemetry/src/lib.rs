@@ -29,6 +29,7 @@ pub use self::value::display;
 pub mod __private {
     pub use monotelemetry_macros::__fields;
 
+    pub use crate::emitter::emit_at;
     pub use crate::emitter::emit_record;
     pub use crate::emitter::emit_static;
     pub use crate::value::ToValue;

@@ -19,6 +19,11 @@ use serde_json::Value;
 #[cfg(feature = "otlp")]
 mod http;
 
+#[cfg(feature = "trace")]
+mod span;
+#[cfg(feature = "trace")]
+pub use span::SpanEvents;
+
 #[derive(Clone, Debug)]
 pub struct OtelSink {
     logger: SdkLogger,

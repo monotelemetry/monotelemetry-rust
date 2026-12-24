@@ -28,6 +28,7 @@ otlp = [
   "dep:opentelemetry-otlp",
   "dep:ureq",
 ]
+trace = ["opentelemetry_sdk/trace"]
 
 [dependencies]
 async-trait = { workspace = true, optional = true }

@@ -261,29 +261,34 @@ async fn run(http: OnRuntime) {
     let expected = [
         ("ingest.started", "INFO"),
         ("log.record", "INFO"),
+        ("span.started", ""),
         ("retry", "WARN"),
         ("log.record", "WARN"),
+        ("span.ended", ""),
         ("ingest.finished", ""),
     ];
     assert_eq!(records.len(), expected.len());
     assert_eq!(events.len(), expected.len());
     assert_eq!(events[0].body["level"], "info");
     assert_eq!(events[1].body["level"], "info");
-    assert_eq!(events[2].body["level"], "warn");
     assert_eq!(events[3].body["level"], "warn");
-    assert!(events[4].body.get("level").is_none());
+    assert_eq!(events[4].body["level"], "warn");
+    assert!(events[6].body.get("level").is_none());
     assert_eq!(events[1].body["rows"], 1_000);
-    assert_eq!(events[2].body["pool"], "ingest");
+    assert_eq!(events[3].body["pool"], "ingest");
+    assert_eq!(events[2].body["span_name"], "refresh");
+    assert_eq!(events[2].context, events[3].context);
+    assert_eq!(events[2].context, events[5].context);
     assert_eq!(
         attribute(group(&records[1], "mtel.body"), "rows"),
         &Value::IntValue(1_000)
     );
     assert_eq!(
-        attribute(group(&records[2], "mtel.body"), "pool"),
+        attribute(group(&records[3], "mtel.body"), "pool"),
         &Value::StringValue("ingest".into())
     );
     assert_eq!(
-        attribute(group(&records[2], "mtel.body"), "attempt"),
+        attribute(group(&records[3], "mtel.body"), "attempt"),
         &Value::IntValue(1)
     );
     for (i, (name, severity)) in expected.into_iter().enumerate() {
@@ -322,7 +327,10 @@ async fn run(http: OnRuntime) {
             &Value::StringValue("4bf92f3577b34da6a3ce929d0e0e4736".into())
         );
         assert!(record.trace_id.is_empty());
-        assert_eq!(events[i].context, events[0].context);
+        assert_eq!(
+            events[i].context.get("trace_id"),
+            events[0].context.get("trace_id")
+        );
         assert!(record.span_id.is_empty());
         assert_eq!(events[i].name, name);
         assert_eq!(events[i].source.get("service"), Some("ingest"));

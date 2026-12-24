@@ -85,15 +85,15 @@ pub struct PendingEvent<'a> {
 impl PendingEvent<'_> {
     pub fn emit(self, body: Fields<'_>) {
         let source = self.source.base();
-        self.dispatch(source, body);
+        self.dispatch(source, body, Timestamp::now());
     }
 
-    fn dispatch(self, source: &Baggage, body: Fields<'_>) {
+    fn dispatch(self, source: &Baggage, body: Fields<'_>, time: Timestamp) {
         let Some(_guard) = Emitting::enter() else {
             return;
         };
         let event = Event {
-            time: Timestamp::now(),
+            time,
             name: self.name,
             source,
             context: self.context,
@@ -115,7 +115,12 @@ pub fn emit_static(
     body: Fields<'_>,
 ) {
     let source = pending.source.bind(values);
-    pending.dispatch(&source, body);
+    pending.dispatch(&source, body, Timestamp::now());
+}
+
+pub fn emit_at(pending: PendingEvent<'_>, time: Timestamp, component: &str, body: Fields<'_>) {
+    let source = pending.source.base().with("component", component);
+    pending.dispatch(&source, body, time);
 }
 
 pub fn emit_record(
@@ -148,7 +153,7 @@ pub fn emit_record(
                 .filter(|(_, value)| !value.is_empty()),
         ),
     };
-    pending.dispatch(&source, body);
+    pending.dispatch(&source, body, Timestamp::now());
 }
 
 #[derive(Default)]

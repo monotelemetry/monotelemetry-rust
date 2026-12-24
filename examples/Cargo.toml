@@ -43,7 +43,7 @@ tracing = { workspace = true }
 [dev-dependencies]
 actix-web = { workspace = true, features = ["macros"] }
 awc = { workspace = true }
-monotelemetry-otel = { workspace = true, features = ["otlp"] }
+monotelemetry-otel = { workspace = true, features = ["otlp", "trace"] }
 monotelemetry-w3c = { workspace = true, features = ["actix"] }
 tokio-stream = { workspace = true, features = ["net"] }
 tonic = { workspace = true, features = ["router", "transport"] }

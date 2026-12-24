@@ -117,6 +117,42 @@ impl Visit for Keys {
     }
 }
 
+struct ActiveSpan {
+    scope: Scope,
+    parent: Option<String>,
+    links: Vec<String>,
+}
+
+impl ActiveSpan {
+    fn emit(&self, name: &'static str, meta: &Metadata<'_>, fields: &Recorded) {
+        let Some(pending) = self.scope.prepare(name) else {
+            return;
+        };
+        let mut body = vec![
+            ("span_name", Value::Str(meta.name())),
+            ("kind", Value::Str("internal")),
+            ("attributes", Value::serde(&fields.0)),
+        ];
+        if let Some(id) = &self.parent {
+            body.push(("parent_span_id", Value::Str(id)));
+        }
+        if name == "span.ended" {
+            body.push(("status", Value::Str("unset")));
+        }
+        if !self.links.is_empty() {
+            body.push(("links", Value::serde(&self.links)));
+        }
+        monotelemetry::__private::emit_record(
+            pending,
+            meta.target(),
+            meta.module_path(),
+            meta.file(),
+            meta.line(),
+            Fields(&body),
+        );
+    }
+}
+
 struct TranslationLayer;
 
 impl<S> Layer<S> for TranslationLayer
@@ -124,9 +160,9 @@ where
     S: Subscriber + for<'a> LookupSpan<'a>,
 {
     fn on_new_span(&self, attrs: &span::Attributes<'_>, id: &span::Id, ctx: layer::Context<'_, S>) {
-        if Scope::current_if_enabled().is_none() {
+        let Some(scope) = Scope::current_if_enabled() else {
             return;
-        }
+        };
         let Some(span) = ctx.span(id) else {
             return;
         };
@@ -135,7 +171,36 @@ where
         }
         let mut fields = Recorded::default();
         Scope::suppress(|| attrs.record(&mut fields));
-        span.extensions_mut().insert(fields);
+        let active = ActiveSpan {
+            scope: scope.with("span_id", format_args!("{:016x}", id.into_u64())),
+            parent: span.parent().map(|p| format!("{:016x}", p.id().into_u64())),
+            links: Vec::new(),
+        };
+        active.emit("span.started", span.metadata(), &fields);
+        let mut extensions = span.extensions_mut();
+        extensions.insert(active);
+        extensions.insert(fields);
+    }
+
+    fn on_follows_from(&self, id: &span::Id, follows: &span::Id, ctx: layer::Context<'_, S>) {
+        if let Some(span) = ctx.span(id)
+            && let Some(active) = span.extensions_mut().get_mut::<ActiveSpan>()
+        {
+            active.links.push(format!("{:016x}", follows.into_u64()));
+        }
+    }
+
+    fn on_close(&self, id: span::Id, ctx: layer::Context<'_, S>) {
+        let Some(span) = ctx.span(&id) else {
+            return;
+        };
+        let mut extensions = span.extensions_mut();
+        let Some(active) = extensions.remove::<ActiveSpan>() else {
+            return;
+        };
+        let fields = extensions.remove::<Recorded>().unwrap_or_default();
+        drop(extensions);
+        active.emit("span.ended", span.metadata(), &fields);
     }
 
     fn on_record(&self, id: &span::Id, values: &span::Record<'_>, ctx: layer::Context<'_, S>) {
@@ -165,6 +230,10 @@ where
     fn on_event(&self, event: &tracing_core::Event<'_>, ctx: layer::Context<'_, S>) {
         let Some(scope) = Scope::current_if_enabled() else {
             return;
+        };
+        let scope = match ctx.event_span(event) {
+            Some(span) => scope.with("span_id", format_args!("{:016x}", span.id().into_u64())),
+            None => scope,
         };
         let normalized = event.normalized_metadata();
         let meta = normalized.as_ref().unwrap_or_else(|| event.metadata());
