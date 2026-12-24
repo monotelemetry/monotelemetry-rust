@@ -15,8 +15,24 @@ rust-version.workspace = true
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
+[features]
+tower = [
+  "dep:http",
+  "dep:http-body",
+  "dep:monotelemetry",
+  "dep:pin-project-lite",
+  "dep:tower-layer",
+  "dep:tower-service",
+]
+
 [dependencies]
+http = { workspace = true, optional = true }
+http-body = { workspace = true, optional = true }
+monotelemetry = { workspace = true, optional = true }
 monotelemetry-baggage = { workspace = true }
+pin-project-lite = { workspace = true, optional = true }
+tower-layer = { workspace = true, optional = true }
+tower-service = { workspace = true, optional = true }
 
 [dev-dependencies]
 monotelemetry = { workspace = true }

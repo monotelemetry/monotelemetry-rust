@@ -18,6 +18,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 [dependencies]
 erased-serde = { workspace = true }
 fastrand = { workspace = true }
+futures-core = { workspace = true }
 jiff = { workspace = true }
 monotelemetry-baggage = { workspace = true, features = ["serde"] }
 monotelemetry-macros = { workspace = true }
@@ -27,6 +28,7 @@ serde_json = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync"] }
+tokio-stream = { workspace = true }
 
 [lints]
 workspace = true

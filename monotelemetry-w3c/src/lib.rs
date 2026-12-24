@@ -92,3 +92,14 @@ impl Propagator {
         context
     }
 }
+
+#[cfg(feature = "tower")]
+mod tower;
+#[cfg(feature = "tower")]
+pub use self::tower::PropagationLayer;
+#[cfg(feature = "tower")]
+pub use self::tower::PropagationService;
+#[cfg(feature = "tower")]
+pub use self::tower::ResponseFuture;
+#[cfg(feature = "tower")]
+pub use self::tower::ScopedBody;

@@ -6,6 +6,8 @@ use std::pin::Pin;
 use std::task;
 use std::task::Poll;
 
+use futures_core::Stream;
+
 use crate::Baggage;
 use crate::Emitter;
 use crate::Fields;
@@ -35,6 +37,7 @@ impl Drop for Emitting {
 }
 
 #[derive(Clone, Default)]
+#[must_use = "Scope is immutable. Run or bind work with the returned scope."]
 pub struct Scope {
     emitter: Emitter,
     context: Baggage,
@@ -101,7 +104,11 @@ impl Scope {
         self.context.get(key)
     }
 
-    pub fn run<R>(&self, f: impl FnOnce() -> R) -> R {
+    pub fn run(&self, f: impl FnOnce()) {
+        self.run_sync(f);
+    }
+
+    pub fn run_sync<R>(&self, f: impl FnOnce() -> R) -> R {
         struct Restore(Option<Scope>);
 
         impl Drop for Restore {
@@ -114,11 +121,12 @@ impl Scope {
         f()
     }
 
-    pub fn bind<F: Future>(&self, future: F) -> impl Future<Output = F::Output> + use<F> {
-        Bound {
-            scope: self.clone(),
-            future: Some(future),
-        }
+    pub fn run_async<F: Future>(&self, f: impl FnOnce() -> F) -> Scoped<F> {
+        self.bind(self.run_sync(f))
+    }
+
+    pub fn bind<T: InScope<K>, K: ?Sized>(&self, task: T) -> T::Scoped {
+        task.with_scope(self.clone())
     }
 
     pub fn prepare(&self, name: &'static str) -> Option<PendingEvent<'_>> {
@@ -132,27 +140,93 @@ impl Scope {
     }
 }
 
+pub trait InScope<K: ?Sized = ()>: Sized {
+    type Scoped;
+
+    fn with_scope(self, scope: Scope) -> Self::Scoped;
+
+    fn in_scope(self) -> Self::Scoped {
+        self.with_scope(Scope::current())
+    }
+}
+
+impl<F: Future> InScope for F {
+    type Scoped = Scoped<F>;
+
+    fn with_scope(self, scope: Scope) -> Self::Scoped {
+        Scoped::new(scope, self)
+    }
+}
+
+impl<S: Stream> InScope<dyn Stream<Item = S::Item>> for S {
+    type Scoped = Scoped<S>;
+
+    fn with_scope(self, scope: Scope) -> Self::Scoped {
+        Scoped::new(scope, self)
+    }
+}
+
+impl<'a, F, R> InScope<dyn FnOnce() -> R + Send + 'a> for F
+where
+    F: FnOnce() -> R + Send + 'a,
+{
+    type Scoped = Box<dyn FnOnce() -> R + Send + 'a>;
+
+    fn with_scope(self, scope: Scope) -> Self::Scoped {
+        Box::new(move || scope.run_sync(self))
+    }
+}
+
 pin_project_lite::pin_project! {
-    struct Bound<F> {
+    #[must_use]
+    pub struct Scoped<T> {
         scope: Scope,
         #[pin]
-        future: Option<F>,
+        inner: Option<T>,
     }
 
-    impl<F> PinnedDrop for Bound<F> {
+    impl<T> PinnedDrop for Scoped<T> {
         fn drop(this: Pin<&mut Self>) {
             let mut this = this.project();
-            this.scope.run(|| this.future.set(None));
+            this.scope.run(|| this.inner.set(None));
         }
     }
 }
 
-impl<F: Future> Future for Bound<F> {
+impl<T> Scoped<T> {
+    fn new(scope: Scope, inner: T) -> Self {
+        Self {
+            scope,
+            inner: Some(inner),
+        }
+    }
+
+    pub fn scope(&self) -> &Scope {
+        &self.scope
+    }
+}
+
+impl<F: Future> Future for Scoped<F> {
     type Output = F::Output;
 
     fn poll(self: Pin<&mut Self>, cx: &mut task::Context<'_>) -> Poll<F::Output> {
         let this = self.project();
         this.scope
-            .run(|| this.future.as_pin_mut().unwrap().poll(cx))
+            .run_sync(|| this.inner.as_pin_mut().unwrap().poll(cx))
+    }
+}
+
+impl<S: Stream> Stream for Scoped<S> {
+    type Item = S::Item;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut task::Context<'_>) -> Poll<Option<Self::Item>> {
+        let this = self.project();
+        this.scope
+            .run_sync(|| this.inner.as_pin_mut().unwrap().poll_next(cx))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.scope
+            .run_sync(|| self.inner.as_ref().unwrap().size_hint())
     }
 }

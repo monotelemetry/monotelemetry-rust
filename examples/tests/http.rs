@@ -1,0 +1,121 @@
+use std::convert::Infallible;
+
+use axum::Router;
+use axum::body::Body;
+use axum::body::to_bytes;
+use axum::http::Request;
+use axum::http::Response;
+use axum::routing::get;
+use monotelemetry::Emitter;
+use monotelemetry::MemorySink;
+use monotelemetry::Scope;
+use monotelemetry_w3c::Propagator;
+use tokio_stream::StreamExt;
+use tower::ServiceBuilder;
+use tower::ServiceExt;
+use tower::service_fn;
+
+#[tokio::test]
+async fn response_frames_and_cancellation_keep_the_request_scope() {
+    struct Watch;
+
+    impl Drop for Watch {
+        fn drop(&mut self) {
+            monotelemetry::event!("watch.closed");
+        }
+    }
+
+    async fn watch() -> Body {
+        let watch = Watch;
+        monotelemetry::event!("watch.opened");
+        Body::from_stream(tokio_stream::iter(["first", "second"]).map(move |chunk| {
+            let _watch = &watch;
+            monotelemetry::event!("watch.sent", chunk);
+            Ok::<_, Infallible>(chunk)
+        }))
+    }
+
+    let events = MemorySink::new();
+    let service = Emitter::builder()
+        .source("service", "comments")
+        .sink(events.clone())
+        .build();
+    let app = Router::new()
+        .route("/", get(watch))
+        .layer(Propagator::new(["comment_id"]).server_layer(service.scope()));
+    let request = Request::get("/")
+        .header("baggage", "comment_id=C9,other=ignored")
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    let mut body = response.into_body().into_data_stream();
+    Scope::current()
+        .with("comment_id", "C10")
+        .bind(async move {
+            assert_eq!(body.next().await.unwrap().unwrap(), "first");
+            assert_eq!(Scope::current().get("comment_id"), Some("C10"));
+            drop(body);
+            assert_eq!(Scope::current().get("comment_id"), Some("C10"));
+        })
+        .await;
+
+    let events = events.take();
+    assert_eq!(events.len(), 3);
+    for (event, name) in events
+        .iter()
+        .zip(["watch.opened", "watch.sent", "watch.closed"])
+    {
+        assert_eq!(event.name, name);
+        assert_eq!(event.source.get("service"), Some("comments"));
+        assert_eq!(event.context.get("comment_id"), Some("C9"));
+        assert_eq!(event.context.len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn client_injects_before_the_buffer_dispatches_to_a_worker() {
+    let propagation = Propagator::new(["comment_id"]);
+    let echo = service_fn(|request: Request<()>| async move {
+        let stream = tokio_stream::once(()).map(|()| {
+            Ok::<_, Infallible>(
+                Scope::current()
+                    .get("comment_id")
+                    .unwrap_or_default()
+                    .to_owned(),
+            )
+        });
+        let mut response = Response::new(Body::from_stream(stream));
+        *response.headers_mut() = request.into_parts().0.headers;
+        Ok::<_, Infallible>(response)
+    });
+    let client = ServiceBuilder::new()
+        .layer(propagation.client_layer())
+        .buffer(2)
+        .service(echo);
+    let call = || client.clone().oneshot(Request::new(()));
+    let scope = Scope::current().with("private", "local");
+    let (a, b) = tokio::join!(
+        scope.with("comment_id", "C9").bind(call()),
+        scope.with("comment_id", "C10").bind(call()),
+    );
+    for (response, id) in [(a.unwrap(), "C9"), (b.unwrap(), "C10")] {
+        assert_eq!(response.headers()["baggage"], format!("comment_id={id}"));
+        let body = Body::new(response.into_body());
+        assert_eq!(to_bytes(body, 64).await.unwrap(), id);
+        assert!(Scope::current().get("comment_id").is_none());
+    }
+    assert!(!call().await.unwrap().headers().contains_key("baggage"));
+
+    let buffered = ServiceBuilder::new()
+        .buffer(2)
+        .layer(propagation.client_layer())
+        .service(echo);
+    let mut request = Request::new(());
+    scope
+        .with("comment_id", "C11")
+        .run(|| propagation.inject_request(&mut request));
+    assert_eq!(
+        buffered.oneshot(request).await.unwrap().headers()["baggage"],
+        "comment_id=C11"
+    );
+}

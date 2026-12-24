@@ -4,7 +4,9 @@ pub use jiff::Timestamp;
 pub use monotelemetry_baggage::Baggage;
 
 mod scope;
+pub use self::scope::InScope;
 pub use self::scope::Scope;
+pub use self::scope::Scoped;
 
 mod emitter;
 pub use self::emitter::Emitter;
@@ -46,3 +48,11 @@ mod macros;
 
 mod visit;
 pub use self::visit::ValueVisitor;
+
+pub fn init(service: &str) -> Result<(), SetGlobalEmitterError> {
+    Emitter::builder()
+        .source("service", service)
+        .sink(JsonSink::stdout())
+        .build()
+        .install()
+}

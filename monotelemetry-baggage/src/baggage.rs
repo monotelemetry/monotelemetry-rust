@@ -225,6 +225,7 @@ enum Storage {
 }
 
 #[derive(Clone, Default)]
+#[must_use = "Baggage is immutable. Use the returned value to keep the changes."]
 pub struct Baggage(Storage);
 
 impl PartialEq for Baggage {

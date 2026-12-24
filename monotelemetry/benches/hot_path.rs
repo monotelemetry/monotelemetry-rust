@@ -94,11 +94,11 @@ fn main() {
         });
 
         bench("current_context", 1_000_000, || {
-            black_box(Scope::current());
+            let _ = black_box(Scope::current());
         });
 
         bench("context_with_field", 100_000, || {
-            black_box(query.with("fragment_id", black_box(42)));
+            let _ = black_box(query.with("fragment_id", black_box(42)));
         });
     });
 
@@ -115,7 +115,7 @@ fn main() {
             monotelemetry::event!("partition.read", rows = black_box(42u64));
         });
         bench("extend_large_context", 100_000, || {
-            black_box(request.with("fragment_id", black_box(42)));
+            let _ = black_box(request.with("fragment_id", black_box(42)));
         });
     });
 

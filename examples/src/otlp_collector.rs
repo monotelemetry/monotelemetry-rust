@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use flate2::read::GzDecoder;
 use monotelemetry::Emitter;
+use monotelemetry::InScope;
 use monotelemetry::MemorySink;
 use monotelemetry::Scope;
 use monotelemetry::Sink;
@@ -203,13 +204,12 @@ async fn run(http: OnRuntime) {
         .bind(async {
             monotelemetry::event!("ingest.started", level = "info");
             log::info!(target: "db::pool", rows = 1_000u64; "read batch");
-            tokio::spawn(Scope::current().bind(async {
+            let refresh = async {
                 let _span = tracing::info_span!("refresh", pool = "ingest").entered();
                 tracing::warn!(name: "retry", target: "db::pool", attempt = 1u64);
                 tracing::warn!(target: "db::pool", "waiting for connection");
-            }))
-            .await
-            .unwrap();
+            };
+            tokio::spawn(refresh.in_scope()).await.unwrap();
             monotelemetry::event!("ingest.finished", outcome = "ok", rows = 1_000u64);
         })
         .await;

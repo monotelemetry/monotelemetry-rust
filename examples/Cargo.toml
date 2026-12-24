@@ -8,14 +8,20 @@ rust-version.workspace = true
 
 [dependencies]
 async-trait = { workspace = true }
+axum = { workspace = true, features = ["http1", "tokio"] }
 flate2 = { workspace = true }
+hyper-util = { workspace = true, features = [
+  "client-legacy",
+  "http1",
+  "tokio",
+] }
 log = { workspace = true, features = ["kv", "std"] }
 monotelemetry = { workspace = true }
 monotelemetry-log = { workspace = true }
 monotelemetry-otel = { workspace = true }
 monotelemetry-snapshot = { workspace = true }
 monotelemetry-tracing = { workspace = true }
-monotelemetry-w3c = { workspace = true }
+monotelemetry-w3c = { workspace = true, features = ["tower"] }
 opentelemetry-http = { workspace = true, features = ["reqwest"] }
 opentelemetry-otlp = { workspace = true, features = ["gzip-http"] }
 opentelemetry-proto = { workspace = true }
@@ -31,11 +37,21 @@ tokio = { workspace = true, features = [
   "sync",
   "time",
 ] }
+tower = { workspace = true, features = ["buffer", "util"] }
 tracing = { workspace = true }
+
+[dev-dependencies]
+tokio-stream = { workspace = true, features = ["net"] }
+tonic = { workspace = true, features = ["router", "transport"] }
+tonic-health = { workspace = true }
 
 [[example]]
 name = "basic_terminal"
 path = "src/basic_terminal.rs"
+
+[[example]]
+name = "comment_notifications"
+path = "src/comment_notifications.rs"
 
 [[example]]
 name = "async_context_and_baggage"

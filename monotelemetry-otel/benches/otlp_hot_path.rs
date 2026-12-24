@@ -49,7 +49,7 @@ fn bench_concurrent_producers(threads: usize, iters: usize) {
         for _ in 0..threads {
             let context = context.clone();
             handles.push(s.spawn(move || {
-                context.run(|| {
+                context.run_sync(|| {
                     let mut local = Vec::with_capacity(iters);
                     for i in 0..iters {
                         let t0 = Instant::now();
