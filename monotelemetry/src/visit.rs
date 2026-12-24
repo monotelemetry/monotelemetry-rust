@@ -165,6 +165,7 @@ struct Walker<'a, V> {
 enum ContainerKind<T> {
     Array(T),
     Object(T),
+    JsonNumber,
     Skipped,
 }
 
@@ -242,7 +243,7 @@ impl<V: ValueVisitor> Container<'_, '_, V> {
             return Err(V::Error::custom("map key without value"));
         }
         match self.kind {
-            ContainerKind::Skipped => return Ok(()),
+            ContainerKind::Skipped | ContainerKind::JsonNumber => return Ok(()),
             ContainerKind::Array(state) => self.walk.visitor.visit_seq_end(state)?,
             ContainerKind::Object(state) => self.walk.visitor.visit_map_end(state)?,
         }
@@ -427,9 +428,17 @@ impl<'a, 'v, V: ValueVisitor> Serializer for &'a mut Walker<'v, V> {
 
     fn serialize_struct(
         self,
-        _: &'static str,
+        name: &'static str,
         len: usize,
     ) -> Result<Self::SerializeStruct, V::Error> {
+        if name == "$serde_json::private::Number" && len == 1 && !self.key {
+            return Ok(Container {
+                walk: self,
+                kind: ContainerKind::JsonNumber,
+                variant: None,
+                pending_key: false,
+            });
+        }
         self.serialize_map(Some(len))
     }
 
@@ -514,6 +523,19 @@ macro_rules! object {
             fn serialize_field<T: Serialize + ?Sized>(&mut self, key: &'static str, value: &T) -> Result<(), V::Error> {
                 if matches!(self.kind, ContainerKind::Skipped) {
                     return Ok(());
+                }
+                if matches!(self.kind, ContainerKind::JsonNumber) {
+                    let raw = serde_json::to_value(value).map_err(V::Error::custom)?;
+                    let Some(number) = raw.as_str() else {
+                        return Err(V::Error::custom("expected a JSON number"));
+                    };
+                    if let Ok(integer) = number.parse::<i128>() {
+                        return self.walk.serialize_i128(integer);
+                    }
+                    if number.contains(['.', 'e', 'E']) {
+                        return self.walk.serialize_f64(number.parse().map_err(V::Error::custom)?);
+                    }
+                    return self.walk.serialize_str(number);
                 }
                 self.walk.visitor.visit_map_key(key)?;
                 self.walk.child(value)

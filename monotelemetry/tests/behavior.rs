@@ -626,6 +626,7 @@ fn json_and_memory_share_one_typed_record() {
         monotelemetry::event!(
             "query.finished",
             stats,
+            numbers = serde_json::json!([7, -2, 0.125, u64::MAX]),
             r#type = "read",
             name,
             service = "body",
@@ -636,6 +637,11 @@ fn json_and_memory_share_one_typed_record() {
     });
     let bytes = output.0.lock().unwrap();
     assert_eq!(bytes.iter().filter(|&&b| b == b'\n').count(), 2);
+    assert!(
+        !std::str::from_utf8(&bytes)
+            .unwrap()
+            .contains("$serde_json::")
+    );
     let records: Vec<_> = serde_json::Deserializer::from_slice(&bytes)
         .into_iter::<OwnedEvent>()
         .collect::<Result<_, _>>()
@@ -648,6 +654,10 @@ fn json_and_memory_share_one_typed_record() {
     assert_eq!(record.body["service"], "body");
     assert_eq!(record.body["stats"]["rows"], u64::MAX);
     assert_eq!(record.body["stats"]["buckets"][2], 5);
+    assert_eq!(
+        record.body["numbers"],
+        serde_json::json!([7, -2, 0.125, u64::MAX])
+    );
     assert_eq!(record.body["type"], "read");
     assert_eq!(record.body["label"], "abc\n");
     assert_eq!(records[1].name, "query.diagnostic");
