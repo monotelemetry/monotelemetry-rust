@@ -29,12 +29,12 @@ use serde_json::json;
 
 pub struct Original {
     pub scope: InstrumentationScope,
-    pub event: bool,
+    pub flat: bool,
 }
 
 struct Started {
     scope: Scope,
-    fields: Map<String, Json>,
+    initial: Option<SpanData>,
 }
 
 #[derive(Default)]
@@ -66,26 +66,22 @@ impl SpanProcessor for SpanEvents {
         }
         let started = Started {
             scope,
-            fields: details(&data),
+            initial: Some(data),
         };
         self.scopes.lock().unwrap().insert(key, started);
     }
 
     fn on_end(&self, span: SpanData) {
         let key = (span.span_context.trace_id(), span.span_context.span_id());
-        let Some(Started { scope, fields }) = self.scopes.lock().unwrap().remove(&key) else {
+        let Some(Started { scope, initial }) = self.scopes.lock().unwrap().remove(&key) else {
             return;
         };
-        emit(
-            &scope,
-            &span,
-            "span.started",
-            span.start_time,
-            fields,
-            false,
-        );
+        if let Some(data) = initial {
+            emit_start(&scope, &data);
+        }
         for event in span.events.iter() {
-            let mut body = attributes(&event.attributes);
+            let attrs = attributes(&event.attributes);
+            let mut body = Map::new();
             let name = match &event.name {
                 Cow::Borrowed(name) => *name,
                 Cow::Owned(name) => {
@@ -94,10 +90,18 @@ impl SpanProcessor for SpanEvents {
                 }
             };
             if event.dropped_attributes_count > 0 {
-                body.entry("dropped_attributes_count")
-                    .or_insert(event.dropped_attributes_count.into());
+                body.insert(
+                    "dropped_attributes_count".into(),
+                    event.dropped_attributes_count.into(),
+                );
             }
-            emit(&scope, &span, name, event.timestamp, body, true);
+            let flat = body.is_empty();
+            if flat {
+                body = attrs;
+            } else {
+                body.insert("attributes".into(), attrs.into());
+            }
+            emit(&scope, &span, name, event.timestamp, body, flat);
         }
         let mut body = details(&span);
         let status = match &span.status {
@@ -149,13 +153,38 @@ impl SpanProcessor for SpanEvents {
     }
 
     fn force_flush(&self) -> OTelSdkResult {
+        let mut pending = Vec::new();
+        for started in self.scopes.lock().unwrap().values_mut() {
+            if let Some(data) = started.initial.take() {
+                pending.push((started.scope.clone(), data));
+            }
+        }
+        for (scope, data) in pending {
+            emit_start(&scope, &data);
+        }
         Ok(())
     }
 
     fn shutdown_with_timeout(&self, _: Duration) -> OTelSdkResult {
-        self.scopes.lock().unwrap().clear();
+        let pending = std::mem::take(&mut *self.scopes.lock().unwrap());
+        for started in pending.into_values() {
+            if let Some(data) = started.initial {
+                emit_start(&started.scope, &data);
+            }
+        }
         Ok(())
     }
+}
+
+fn emit_start(scope: &Scope, span: &SpanData) {
+    emit(
+        scope,
+        span,
+        "span.started",
+        span.start_time,
+        details(span),
+        false,
+    );
 }
 
 fn details(data: &SpanData) -> Map<String, Json> {
@@ -219,7 +248,7 @@ fn emit(
     name: &'static str,
     time: SystemTime,
     body: Map<String, Json>,
-    event: bool,
+    flat: bool,
 ) {
     let Some(pending) = scope.prepare(name) else {
         return;
@@ -227,7 +256,7 @@ fn emit(
     let Ok(time) = Timestamp::try_from(time) else {
         return;
     };
-    let attrs = if event {
+    let attrs = if flat {
         Some(&body)
     } else {
         body.get("attributes").and_then(Json::as_object)
@@ -250,7 +279,7 @@ fn emit(
         .with_remote_span_context(span.span_context.clone())
         .with_value(Original {
             scope: span.instrumentation_scope.clone(),
-            event,
+            flat,
         })
         .attach();
     monotelemetry::__private::emit_at(

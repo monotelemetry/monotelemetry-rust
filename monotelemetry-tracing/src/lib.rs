@@ -275,13 +275,9 @@ where
             }
         }
         let mut body = Vec::with_capacity(fields.values.len() + 1);
-        let mut error_index = None;
         for (&key, value) in &fields.values {
             if key == "level" {
                 continue;
-            }
-            if fields.error == Some(key) {
-                error_index = Some(body.len());
             }
             body.push((key, Value::from(value)));
         }
@@ -297,7 +293,7 @@ where
             pending,
             Origin::Log {
                 level: meta.level().as_str(),
-                error_index,
+                error_key: fields.error.filter(|key| *key != "level").map(Into::into),
             },
             meta.target(),
             meta.module_path(),

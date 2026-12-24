@@ -42,15 +42,13 @@ impl OtelSink {
             .timeout_global(Some(TIMEOUT))
             .build()
             .into();
-        let endpoint = endpoint.trim_end_matches('/');
-        let endpoint = match endpoint.strip_suffix("/v1/logs") {
-            Some(base) => base,
-            None => endpoint,
-        };
+        let (base, query) = endpoint.split_at(endpoint.find('?').unwrap_or(endpoint.len()));
+        let base = base.trim_end_matches('/');
+        let base = base.strip_suffix("/v1/logs").unwrap_or(base);
         let exporter = LogExporter::builder()
             .with_http()
             .with_http_client(Transport(agent))
-            .with_endpoint(format!("{endpoint}/v1/logs"))
+            .with_endpoint(format!("{base}/v1/logs{query}"))
             .build()?;
         let provider = SdkLoggerProvider::builder()
             .with_resource(resource(source))

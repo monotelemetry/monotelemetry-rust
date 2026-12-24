@@ -1,8 +1,8 @@
-use std::cell::Cell;
 use std::cell::RefCell;
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task;
 use std::task::Poll;
 
@@ -16,31 +16,36 @@ use crate::emitter::GLOBAL;
 
 thread_local! {
     static CURRENT: RefCell<Option<Scope>> = const { RefCell::new(None) };
-    static EMITTING: Cell<Option<Origin>> = const { Cell::new(None) };
+    static EMITTING: RefCell<Option<Origin>> = const { RefCell::new(None) };
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum Origin {
     Event,
     Log {
         level: &'static str,
-        error_index: Option<usize>,
+        error_key: Option<Arc<str>>,
     },
 }
 
 pub fn origin() -> Origin {
-    EMITTING.get().unwrap_or(Origin::Event)
+    EMITTING.with_borrow(Clone::clone).unwrap_or(Origin::Event)
 }
 
 pub(crate) struct Emitting;
 
 impl Emitting {
     pub fn enter(origin: Origin) -> Option<Self> {
-        if EMITTING.get().is_some() {
-            return None;
-        }
-        EMITTING.set(Some(origin));
-        Some(Self)
+        EMITTING
+            .try_with(|slot| {
+                let mut active = slot.borrow_mut();
+                if active.is_some() {
+                    return None;
+                }
+                *active = Some(origin);
+                Some(Self)
+            })
+            .ok()?
     }
 }
 
@@ -70,7 +75,7 @@ impl Scope {
     }
 
     pub fn current_if_enabled() -> Option<Self> {
-        if EMITTING.get().is_some() {
+        if EMITTING.try_with(|slot| slot.borrow().is_some()).ok()? {
             return None;
         }
         Self::current_if(Emitter::enabled)

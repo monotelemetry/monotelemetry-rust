@@ -43,10 +43,10 @@ impl log::Log for Translator {
             entries.0
         });
         let mut body = Vec::with_capacity(fields.len() + 2);
-        let mut error_index = None;
+        let mut error_key = None;
         for (key, (value, is_error)) in &fields {
-            if *is_error && error_index.is_none() {
-                error_index = Some(body.len());
+            if *is_error && error_key.is_none() {
+                error_key = Some(key.as_str().into());
             }
             body.push((key.as_str(), Value::from(value)));
         }
@@ -71,7 +71,7 @@ impl log::Log for Translator {
             pending,
             monotelemetry::__private::Origin::Log {
                 level: record.level().as_str(),
-                error_index,
+                error_key,
             },
             record.target(),
             record.module_path(),

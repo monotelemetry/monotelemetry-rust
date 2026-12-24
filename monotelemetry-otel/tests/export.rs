@@ -2,9 +2,11 @@ use std::collections::HashMap;
 
 use log::Log as _;
 use monotelemetry::Emitter;
+use monotelemetry::Event;
 use monotelemetry::Fields;
 use monotelemetry::MemorySink;
 use monotelemetry::Scope;
+use monotelemetry::Sink;
 use monotelemetry::Value;
 use monotelemetry_otel::OtelSink;
 use opentelemetry::InstrumentationScope;
@@ -532,4 +534,52 @@ fn name_and_callsite_attributes_are_exported_verbatim() {
     assert!(matches!(body["callsite"], AnyValue::Map(_)));
     assert!(!attrs.contains_key("code.file.path"));
     assert!(!attrs.contains_key("code.line.number"));
+}
+
+#[test]
+fn rewritten_logs_only_export_the_remaining_error_field() {
+    struct Filter(OtelSink);
+
+    impl Sink for Filter {
+        fn emit(&self, event: &Event<'_>) {
+            let fields = [
+                ("other", Value::Str("unrelated")),
+                ("err", Value::Str("filtered")),
+            ];
+            for body in [&fields[..], &fields[..1]] {
+                self.0.emit(&Event {
+                    body: Fields(body),
+                    ..*event
+                });
+            }
+        }
+    }
+
+    let exporter = InMemoryLogExporter::default();
+    let provider = SdkLoggerProvider::builder()
+        .with_simple_exporter(exporter.clone())
+        .build();
+    let sink = OtelSink::new(
+        InstrumentationScope::builder("app").build(),
+        provider.clone(),
+    );
+    let app = Emitter::builder().sink(Filter(sink)).build();
+    app.scope().run_sync(|| {
+        let error = std::io::Error::other("offline");
+        monotelemetry_log::Translator::new().log(
+            &log::Record::builder()
+                .level(log::Level::Error)
+                .key_values(&[("err", log::kv::Value::from_dyn_error(&error))])
+                .args(format_args!("retry"))
+                .build(),
+        );
+    });
+    let logs = exporter.get_emitted_logs().unwrap();
+    assert_eq!(logs.len(), 2);
+    assert_eq!(
+        attributes(&logs[0].record)["exception.message"],
+        &AnyValue::from("filtered")
+    );
+    assert!(!attributes(&logs[1].record).contains_key("exception.message"));
+    provider.shutdown().unwrap();
 }

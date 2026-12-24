@@ -15,6 +15,7 @@ pub use opentelemetry_sdk;
 use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::logs::SdkLogger;
 use opentelemetry_sdk::logs::SdkLoggerProvider;
+use opentelemetry_sdk::resource::EnvResourceDetector;
 use serde_json::Value;
 
 #[cfg(feature = "otlp")]
@@ -81,7 +82,15 @@ pub fn resource(source: &Baggage) -> Resource {
             attributes.push(KeyValue::new(name, value.to_owned()));
         }
     }
-    Resource::builder().with_attributes(attributes).build()
+    let mut builder = Resource::builder()
+        .with_attributes(attributes)
+        .with_detector(Box::new(EnvResourceDetector::new()));
+    if let Ok(name) = std::env::var("OTEL_SERVICE_NAME")
+        && !name.is_empty()
+    {
+        builder = builder.with_service_name(name);
+    }
+    builder.build()
 }
 
 impl Sink for OtelSink {
@@ -104,7 +113,7 @@ impl Sink for OtelSink {
                 any_value(field.to_owned_value(), MAX_DEPTH),
             );
         }
-        if let Origin::Log { level, error_index } = origin {
+        if let Origin::Log { level, error_key } = origin {
             record.set_severity_text(level);
             if let Some(number) = severity(level) {
                 record.set_severity_number(number);
@@ -112,9 +121,8 @@ impl Sink for OtelSink {
             if let Some(message) = body.get("message") {
                 record.set_body(message.clone());
             }
-            if let Some(index) = error_index
-                && let Some((key, _)) = event.body.0.get(index)
-                && let Some(message) = body.get(*key)
+            if let Some(key) = error_key
+                && let Some(message) = body.get(key.as_ref())
             {
                 record.add_attribute("exception.message", message.clone());
             }
@@ -129,7 +137,7 @@ impl Sink for OtelSink {
         #[cfg(feature = "trace")]
         let location = match original {
             Some(original) => {
-                let attrs = match (original.event, body.get("attributes")) {
+                let attrs = match (original.flat, body.get("attributes")) {
                     (true, _) => Some(&body),
                     (false, Some(AnyValue::Map(attrs))) => Some(attrs.as_ref()),
                     _ => None,

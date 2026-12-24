@@ -4,18 +4,37 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::body::Bytes;
+use axum::http::Uri;
 use axum::routing::post;
 use monotelemetry::Emitter;
 use monotelemetry::Scope;
 use monotelemetry_otel::OtelSink;
 use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest;
+use opentelemetry_proto::tonic::common::v1::any_value::Value;
 use prost::Message;
 use tokio::sync::oneshot;
 
 #[test]
 fn exporter_traffic_does_not_generate_more_events() {
+    if std::env::var_os("MTEL_COLLECTOR_TEST").is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .env("MTEL_COLLECTOR_TEST", "1")
+            .env("OTEL_SERVICE_NAME", "configured")
+            .env(
+                "OTEL_RESOURCE_ATTRIBUTES",
+                "service.name=other,cloud.region=west",
+            )
+            .args(["--exact", "exporter_traffic_does_not_generate_more_events"])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let endpoint = format!("http://{}/v1/logs", listener.local_addr().unwrap());
+    let endpoint = format!(
+        "http://{}/ingest/v1/logs?tenant=abc",
+        listener.local_addr().unwrap()
+    );
     listener.set_nonblocking(true).unwrap();
     let (events, observed) = mpsc::channel();
     let (stop, stopped) = oneshot::channel();
@@ -27,10 +46,23 @@ fn exporter_traffic_does_not_generate_more_events() {
                 .unwrap()
                 .block_on(async {
                     let collector = Router::new().route(
-                        "/v1/logs",
-                        post(move |body: Bytes| {
+                        "/ingest/v1/logs",
+                        post(move |uri: Uri, body: Bytes| {
+                            assert_eq!(uri.query(), Some("tenant=abc"));
                             let batch = ExportLogsServiceRequest::decode(body).unwrap();
                             for resource in batch.resource_logs {
+                                let attrs = resource.resource.unwrap().attributes;
+                                for (key, expected) in [
+                                    ("service.name", "configured"),
+                                    ("cloud.region", "west"),
+                                    ("service.version", "1"),
+                                ] {
+                                    let field = attrs.iter().find(|a| a.key == key).unwrap();
+                                    assert_eq!(
+                                        field.value.as_ref().unwrap().value,
+                                        Some(Value::StringValue(expected.into()))
+                                    );
+                                }
                                 for scope in resource.scope_logs {
                                     for record in scope.log_records {
                                         events.send(record.event_name).unwrap();
@@ -48,7 +80,10 @@ fn exporter_traffic_does_not_generate_more_events() {
                 });
         });
     });
-    let app = Emitter::builder().source("service", "comments");
+    let app = Emitter::builder()
+        .source("service", "comments")
+        .source("region", "east")
+        .source("version", "1");
     let sink = OtelSink::http(app.source_fields(), &endpoint).unwrap();
     app.sink(sink.clone()).build().install().unwrap();
     monotelemetry_tracing::Translator::new().install().unwrap();
