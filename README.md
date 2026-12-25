@@ -97,7 +97,7 @@ Install ecosystem adapters so dependency logs and cross-service requests share t
 
 | Crate                      | Path                      | Purpose                                                                           |
 | :------------------------- | :------------------------ | :-------------------------------------------------------------------------------- |
-| `monotelemetry`            | `monotelemetry`           | Core event model, `Emitter`, `Scope`, `Value`, `Sink`, built-in sinks, `event!`.  |
+| `monotelemetry`            | `libs/core`               | Core event model, `Emitter`, `Scope`, `Value`, `Sink`, built-in sinks, `event!`.  |
 | `monotelemetry-otel`       | `integrations/otel`       | OTLP log exporter (`OtelSink`) and OpenTelemetry span processor (`SpanEvents`).   |
 | `monotelemetry-clickhouse` | `integrations/clickhouse` | Batched event sink and table schema for ClickHouse (`ClickHouseSink`).            |
 | `monotelemetry-duckdb`     | `integrations/duckdb`     | Batched event sink and table schema for DuckDB (`DuckDBSink`).                    |
@@ -109,7 +109,7 @@ Install ecosystem adapters so dependency logs and cross-service requests share t
 | `monotelemetry-snapshot`   | `integrations/snapshot`   | Periodic component snapshot scheduler and atomic counters/gauges.                 |
 | `monotelemetry-baggage`    | `libs/baggage`            | Zero-dependency immutable W3C Baggage map and HTTP header codec.                  |
 | `monotelemetry-batch`      | `libs/batch`              | Shared background batch delivery worker and OpenTelemetry trace context helper.   |
-| `monotelemetry-macros`     | `macros`                  | Procedural macro field parser backing `monotelemetry::event!`.                    |
+| `monotelemetry-macros`     | `libs/macros`             | Procedural macro field parser backing `monotelemetry::event!`.                    |
 
 ## Examples
 
