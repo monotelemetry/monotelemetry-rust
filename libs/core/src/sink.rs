@@ -54,42 +54,6 @@ pub trait Sink: Send + Sync + 'static {
     }
 
     fn emit(&self, event: &Event<'_>);
-
-    fn filter_name<F>(self, accepts: F) -> NameFiltered<Self, F>
-    where
-        Self: Sized,
-        F: Fn(&str) -> bool + Send + Sync + 'static,
-    {
-        NameFiltered {
-            sink: self,
-            accepts,
-        }
-    }
-
-    fn filter<F>(self, accepts: F) -> Filtered<Self, F>
-    where
-        Self: Sized,
-        F: Fn(&Event<'_>) -> bool + Send + Sync + 'static,
-    {
-        Filtered {
-            sink: self,
-            accepts,
-        }
-    }
-
-    fn sample(self, probability: f64) -> Sampled<Self>
-    where
-        Self: Sized,
-    {
-        assert!(
-            (0.0..=1.0).contains(&probability),
-            "sampling probability must be between 0 and 1"
-        );
-        Sampled {
-            sink: self,
-            probability,
-        }
-    }
 }
 
 impl<S: Sink + ?Sized> Sink for Arc<S> {
@@ -127,13 +91,43 @@ impl<A: Sink, B: Sink> Sink for (A, B) {
     }
 }
 
+pub struct MultiSink {
+    sinks: Vec<Box<dyn Sink>>,
+}
+
+impl MultiSink {
+    pub fn new(sinks: Vec<Box<dyn Sink>>) -> Self {
+        Self { sinks }
+    }
+}
+
+impl Sink for MultiSink {
+    fn enabled(&self, name: &str) -> bool {
+        self.sinks.iter().any(|sink| sink.enabled(name))
+    }
+
+    fn emit(&self, event: &Event<'_>) {
+        for sink in &self.sinks {
+            if sink.enabled(event.name) {
+                sink.emit(event);
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
-pub struct NameFiltered<S, F> {
+pub struct NameFilterSink<S, F> {
     sink: S,
     accepts: F,
 }
 
-impl<S: Sink, F: Fn(&str) -> bool + Send + Sync + 'static> Sink for NameFiltered<S, F> {
+impl<S: Sink, F: Fn(&str) -> bool + Send + Sync + 'static> NameFilterSink<S, F> {
+    pub fn new(sink: S, accepts: F) -> Self {
+        Self { sink, accepts }
+    }
+}
+
+impl<S: Sink, F: Fn(&str) -> bool + Send + Sync + 'static> Sink for NameFilterSink<S, F> {
     fn enabled(&self, name: &str) -> bool {
         (self.accepts)(name) && self.sink.enabled(name)
     }
@@ -146,36 +140,24 @@ impl<S: Sink, F: Fn(&str) -> bool + Send + Sync + 'static> Sink for NameFiltered
 }
 
 #[derive(Clone)]
-pub struct Filtered<S, F> {
+pub struct FilterSink<S, F> {
     sink: S,
     accepts: F,
 }
 
-impl<S: Sink, F: Fn(&Event<'_>) -> bool + Send + Sync + 'static> Sink for Filtered<S, F> {
+impl<S: Sink, F: Fn(&Event<'_>) -> bool + Send + Sync + 'static> FilterSink<S, F> {
+    pub fn new(sink: S, accepts: F) -> Self {
+        Self { sink, accepts }
+    }
+}
+
+impl<S: Sink, F: Fn(&Event<'_>) -> bool + Send + Sync + 'static> Sink for FilterSink<S, F> {
     fn enabled(&self, name: &str) -> bool {
         self.sink.enabled(name)
     }
 
     fn emit(&self, event: &Event<'_>) {
         if (self.accepts)(event) {
-            self.sink.emit(event);
-        }
-    }
-}
-
-#[derive(Clone)]
-pub struct Sampled<S> {
-    sink: S,
-    probability: f64,
-}
-
-impl<S: Sink> Sink for Sampled<S> {
-    fn enabled(&self, name: &str) -> bool {
-        self.probability > 0.0 && self.sink.enabled(name)
-    }
-
-    fn emit(&self, event: &Event<'_>) {
-        if self.probability == 1.0 || fastrand::f64() < self.probability {
             self.sink.emit(event);
         }
     }
@@ -309,6 +291,14 @@ impl TerminalSink {
             let _ = write!(line, "{label:5}");
         }
         write_label(line, event.name);
+        for (key, value) in event.body.unique() {
+            if key == "level" && level.is_some() {
+                continue;
+            }
+            write_label(line, key);
+            line.push(b'=');
+            json::write_value(line, value);
+        }
         for (key, value) in event.source.unique() {
             if self.show_source || matches!(key, "component" | "location") {
                 write_label(line, key);
@@ -319,14 +309,6 @@ impl TerminalSink {
         for (key, value) in event.context.iter() {
             write_label(line, key);
             let _ = write!(line, "={value:?}");
-        }
-        for (key, value) in event.body.unique() {
-            if key == "level" && level.is_some() {
-                continue;
-            }
-            write_label(line, key);
-            line.push(b'=');
-            json::write_value(line, value);
         }
         line.push(b'\n');
     }

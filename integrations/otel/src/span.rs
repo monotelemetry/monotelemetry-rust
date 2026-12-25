@@ -48,7 +48,7 @@ pub struct Original {
 
 struct Started {
     scope: Scope,
-    initial: Option<SpanData>,
+    initial: SpanData,
 }
 
 #[derive(Default)]
@@ -73,14 +73,14 @@ impl SpanProcessor for SpanEvents {
         let context = &data.span_context;
         let key = (context.trace_id(), context.span_id());
         if scope.get("trace_id").is_none() {
-            scope = scope.with("trace_id", key.0);
+            scope = scope.with("trace_id", key.0.to_string());
         }
         if scope.get("span_id").is_none() {
-            scope = scope.with("span_id", key.1);
+            scope = scope.with("span_id", key.1.to_string());
         }
         let started = Started {
             scope,
-            initial: Some(data),
+            initial: data,
         };
         self.scopes.lock().unwrap().insert(key, started);
     }
@@ -90,9 +90,14 @@ impl SpanProcessor for SpanEvents {
         let Some(Started { scope, initial }) = self.scopes.lock().unwrap().remove(&key) else {
             return;
         };
-        if let Some(data) = initial {
-            emit_start(&scope, &data);
-        }
+        emit(
+            &scope,
+            &initial,
+            "span.started",
+            initial.start_time,
+            details(&initial),
+            false,
+        );
         for event in span.events.iter() {
             let attrs = attributes(&event.attributes);
             let mut body = Map::new();
@@ -167,38 +172,13 @@ impl SpanProcessor for SpanEvents {
     }
 
     fn force_flush(&self) -> OTelSdkResult {
-        let mut pending = Vec::new();
-        for started in self.scopes.lock().unwrap().values_mut() {
-            if let Some(data) = started.initial.take() {
-                pending.push((started.scope.clone(), data));
-            }
-        }
-        for (scope, data) in pending {
-            emit_start(&scope, &data);
-        }
         Ok(())
     }
 
     fn shutdown_with_timeout(&self, _: Duration) -> OTelSdkResult {
-        let pending = std::mem::take(&mut *self.scopes.lock().unwrap());
-        for started in pending.into_values() {
-            if let Some(data) = started.initial {
-                emit_start(&started.scope, &data);
-            }
-        }
+        self.scopes.lock().unwrap().clear();
         Ok(())
     }
-}
-
-fn emit_start(scope: &Scope, span: &SpanData) {
-    emit(
-        scope,
-        span,
-        "span.started",
-        span.start_time,
-        details(span),
-        false,
-    );
 }
 
 fn details(data: &SpanData) -> Map<String, Json> {
@@ -212,6 +192,10 @@ fn details(data: &SpanData) -> Map<String, Json> {
     let mut body = Map::new();
     body.insert("span_name".into(), data.name.as_ref().into());
     body.insert("kind".into(), kind.into());
+    body.insert(
+        "trace_flags".into(),
+        data.span_context.trace_flags().to_u8().into(),
+    );
     if data.parent_span_id != SpanId::INVALID {
         body.insert(
             "parent_span_id".into(),

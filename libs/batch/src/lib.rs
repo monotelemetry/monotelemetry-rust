@@ -25,13 +25,10 @@ use std::time::Instant;
 
 use flume::RecvTimeoutError;
 use flume::Sender;
-use monotelemetry::Baggage;
 use monotelemetry::Event;
 use monotelemetry::OwnedEvent;
 use monotelemetry::Scope;
 use monotelemetry::Sink;
-use opentelemetry::Context;
-use opentelemetry::trace::TraceContextExt as _;
 use tokio::sync::oneshot;
 use tokio::sync::watch;
 
@@ -103,8 +100,7 @@ impl Batch {
 
 impl Sink for Batch {
     fn emit(&self, event: &Event<'_>) {
-        let mut row = event.to_owned();
-        attach_trace(&mut row.context);
+        let row = event.to_owned();
         let queue = self.0.queue.lock().unwrap();
         if let Some(queue) = &*queue
             && queue.try_send(Message::Row(row)).is_ok()
@@ -113,22 +109,6 @@ impl Sink for Batch {
         }
         self.0.dropped.fetch_add(1, Ordering::Relaxed);
     }
-}
-
-pub fn attach_trace(fields: &mut Baggage) {
-    Context::map_current(|cx| {
-        let span = cx.span();
-        let id = span.span_context();
-        if !id.is_valid() {
-            return;
-        }
-        if fields.get("trace_id").is_none() {
-            *fields = fields.with("trace_id", id.trace_id());
-        }
-        if fields.get("span_id").is_none() {
-            *fields = fields.with("span_id", id.span_id());
-        }
-    });
 }
 
 fn run(

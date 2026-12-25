@@ -24,7 +24,8 @@ use monotelemetry::InScope;
 use monotelemetry::JsonSink;
 use monotelemetry::MemorySink;
 use monotelemetry::Scope;
-use monotelemetry_w3c::Propagator;
+use monotelemetry_propagation::client_layer;
+use monotelemetry_propagation::server_layer;
 use tokio::net::TcpListener;
 use tower::ServiceBuilder;
 use tower::ServiceExt;
@@ -39,7 +40,6 @@ async fn notify(Path(recipient_id): Path<String>) {
 #[tokio::main]
 async fn main() -> Result<(), tower::BoxError> {
     monotelemetry::init("comments")?;
-    let propagation = Propagator::new(["user_id", "post_id", "comment_id"]);
     let sent = MemorySink::new();
     let notifications = Emitter::builder()
         .source("service", "notifications")
@@ -48,13 +48,13 @@ async fn main() -> Result<(), tower::BoxError> {
         .build();
     let app = Router::new()
         .route("/notify/{recipient_id}", post(notify))
-        .layer(propagation.server_layer(notifications.scope()));
+        .layer(server_layer(notifications.scope()));
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
     let server = tokio::spawn(async move { axum::serve(listener, app).await });
 
     let client = ServiceBuilder::new()
-        .layer(propagation.client_layer())
+        .layer(client_layer())
         .buffer(16)
         .service(Client::builder(TokioExecutor::new()).build_http::<Body>());
     let comment = Scope::current()

@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use monotelemetry::Emitter;
-use monotelemetry::Sink;
+use monotelemetry::FilterSink;
 use monotelemetry::TerminalSink;
 use monotelemetry_log::Translator;
 
@@ -27,7 +27,7 @@ fn main() {
     Translator::new().install().unwrap();
     let emitter = Emitter::builder()
         .source("service", "api")
-        .sink(TerminalSink::new().filter(|event| {
+        .sink(FilterSink::new(TerminalSink::new(), |event| {
             event.source.get("component").and_then(|v| v.as_str()) != Some("db::wire")
         }))
         .build();

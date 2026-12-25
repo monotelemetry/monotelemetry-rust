@@ -18,9 +18,10 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
 use monotelemetry::Emitter;
+use monotelemetry::FilterSink;
 use monotelemetry::MemorySink;
+use monotelemetry::NameFilterSink;
 use monotelemetry::Scope;
-use monotelemetry::Sink;
 use monotelemetry::Value;
 use monotelemetry_tracing::Translator;
 use tracing::Subscriber;
@@ -36,7 +37,7 @@ fn sinks_can_exclude_specific_levels_without_losing_unleveled_events() {
     let selected = MemorySink::new();
     let emitter = Emitter::builder()
         .sink(memory.clone())
-        .sink(selected.clone().filter(|event| {
+        .sink(FilterSink::new(selected.clone(), |event| {
             !matches!(event.body.get("level"), Some(Value::Str("trace" | "debug")))
         }))
         .build();
@@ -104,15 +105,13 @@ fn the_translator_does_not_filter_sibling_layers() {
 
     let memory = MemorySink::new();
     let emitter = Emitter::builder()
-        .sink(
-            memory
-                .clone()
-                .filter_name(|name| name == "log")
-                .filter(|event| {
-                    event.source.get("component").and_then(|v| v.as_str()) == Some("db::pool")
-                        && matches!(event.body.get("level"), Some(Value::Str("info")))
-                }),
-        )
+        .sink(FilterSink::new(
+            NameFilterSink::new(memory.clone(), |name| name == "log"),
+            |event| {
+                event.source.get("component").and_then(|v| v.as_str()) == Some("db::pool")
+                    && matches!(event.body.get("level"), Some(Value::Str("info")))
+            },
+        ))
         .build();
     let sibling = Sibling::default();
     let translator = Translator::new();

@@ -36,7 +36,7 @@ async fn writes_to_an_existing_table() -> Result<(), Box<dyn std::error::Error>>
         .sink(sink.clone())
         .build()
         .scope()
-        .with("run_id", Timestamp::now().as_nanosecond())
+        .with("run_id", Timestamp::now().as_nanosecond().to_string())
         .with("user_id", "U7");
     scope.run(|| {
         monotelemetry::event!(

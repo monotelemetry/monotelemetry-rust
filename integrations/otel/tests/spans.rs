@@ -85,12 +85,7 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
     let trace = child.span_context().clone();
     provider.force_flush().unwrap();
     provider.force_flush().unwrap();
-    {
-        let started = exporter.get_emitted_logs().unwrap();
-        assert_eq!(started.len(), 2);
-        assert_eq!(started[1].record.event_name(), Some("span.started"));
-        assert_eq!(started[1].record.timestamp(), Some(start));
-    }
+    assert!(exporter.get_emitted_logs().unwrap().is_empty());
     child.add_link(
         root.span().span_context().clone(),
         vec![KeyValue::new("stale", false)],
@@ -127,27 +122,29 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
     root.span().end();
     let events = memory.take();
     assert_eq!(events.len(), 6);
+    assert_eq!(events[3].name, "span.started");
     assert_eq!(events[0].name, "span.started");
-    assert_eq!(events[1].name, "span.started");
-    assert_eq!(events[3].name, "span.ended");
+    assert_eq!(events[2].name, "span.ended");
     assert_eq!(events[4].name, "log");
     assert_eq!(events[4].body["level"], "error");
     assert_eq!(events[4].body["message"], "queued");
     assert_eq!(events[5].name, "span.ended");
     assert_eq!(events[4].context.get("post_id"), Some("P42"));
-    assert_eq!(events[1].body["kind"], "client");
-    assert_eq!(events[1].body["parent_span_id"], parent_id);
-    assert_eq!(events[1].body["attributes"]["table"], "comments");
-    assert_eq!(events[2].name, "comment.posted");
-    assert_eq!(events[2].body["mentions"], serde_json::json!([1, 2]));
-    assert_eq!(events[3].body["span_name"], "insert");
-    assert_eq!(events[3].body["attributes"]["rows"], 0);
-    assert_eq!(events[3].body["status"], "error");
-    assert_eq!(events[3].body["status_message"], "conflict");
-    assert_eq!(events[3].body["dropped_events_count"], 1);
-    assert_eq!(events[3].body["links"][0]["span_id"], parent_id);
-    assert_eq!(events[3].body["links"][0]["trace_flags"], 1);
-    assert_eq!(events[3].body["links"][0]["attributes"]["stale"], false);
+    assert_eq!(events[0].body["kind"], "client");
+    assert_eq!(events[0].body["trace_flags"], trace.trace_flags().to_u8());
+    assert_eq!(events[2].body["trace_flags"], trace.trace_flags().to_u8());
+    assert_eq!(events[0].body["parent_span_id"], parent_id);
+    assert_eq!(events[0].body["attributes"]["table"], "comments");
+    assert_eq!(events[1].name, "comment.posted");
+    assert_eq!(events[1].body["mentions"], serde_json::json!([1, 2]));
+    assert_eq!(events[2].body["span_name"], "insert");
+    assert_eq!(events[2].body["attributes"]["rows"], 0);
+    assert_eq!(events[2].body["status"], "error");
+    assert_eq!(events[2].body["status_message"], "conflict");
+    assert_eq!(events[2].body["dropped_events_count"], 1);
+    assert_eq!(events[2].body["links"][0]["span_id"], parent_id);
+    assert_eq!(events[2].body["links"][0]["trace_flags"], 1);
+    assert_eq!(events[2].body["links"][0]["attributes"]["stale"], false);
     let records = exporter.get_emitted_logs().unwrap();
     assert_eq!(records.len(), events.len());
     assert!(records.iter().all(|log| log.instrumentation == scope));
@@ -158,9 +155,9 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
         }
         attrs
     };
-    assert_eq!(attrs(3)["error.type"], &AnyValue::from("Conflict"));
-    assert_eq!(attrs(3)["http.response.status_code"], &AnyValue::Int(409));
-    let AnyValue::Map(body) = attrs(3)["body"] else {
+    assert_eq!(attrs(2)["error.type"], &AnyValue::from("Conflict"));
+    assert_eq!(attrs(2)["http.response.status_code"], &AnyValue::Int(409));
+    let AnyValue::Map(body) = attrs(2)["body"] else {
         panic!()
     };
     let AnyValue::Map(original) = &body["attributes"] else {
@@ -172,7 +169,7 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
     assert!(
         matches!(attrs(4)["source"], AnyValue::Map(map) if map.len()==1 && map.contains_key("service"))
     );
-    assert_eq!(events[3].body["attributes"]["body"], "reserved");
+    assert_eq!(events[2].body["attributes"]["body"], "reserved");
     assert_eq!(events[4].source["location"], "src/lib.rs:44");
     assert_eq!(attrs(4)["level"], &AnyValue::from("error"));
     assert_eq!(attrs(4)["message"], &AnyValue::from("queued"));
@@ -180,7 +177,7 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
     assert_eq!(attrs(4)["exception.message"], &AnyValue::from("full"));
     assert_eq!(attrs(4)["code.line.number"], &AnyValue::Int(44));
     assert!(!attrs(4).contains_key("error.type"));
-    for (i, time) in [(1, start), (2, at), (3, end)] {
+    for (i, time) in [(0, start), (1, at), (2, end)] {
         assert_eq!(events[i].source["component"], "publish");
         assert_eq!(events[i].context.get("user_id"), Some("U7"));
         assert!(
@@ -201,7 +198,7 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
         assert_eq!(linked.trace_id, trace.trace_id());
         assert_eq!(linked.span_id, trace.span_id());
     }
-    for i in [0, 4, 5] {
+    for i in [3, 4, 5] {
         assert_eq!(events[i].context.get("trace_id"), Some("application-trace"));
         assert!(
             matches!(attrs(i)["context"], AnyValue::Map(map) if map["trace_id"] == AnyValue::from("application-trace") && map["span_id"] == AnyValue::from("application-span"))

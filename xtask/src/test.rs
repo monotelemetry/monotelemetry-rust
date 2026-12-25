@@ -25,14 +25,19 @@ use crate::run_command;
 pub struct CommandTest {
     #[arg(long, help = "Do not capture test output.")]
     no_capture: bool,
+    #[arg(long, help = "Exclude a package from both test passes.")]
+    exclude: Vec<String>,
 }
 
 impl CommandTest {
     pub fn run(self) {
         for pkg in publishable_packages() {
+            if self.exclude.contains(&pkg) {
+                continue;
+            }
             run_command(make_package_no_default_test_cmd(&pkg, self.no_capture));
         }
-        run_command(make_all_features_test_cmd(self.no_capture));
+        run_command(make_all_features_test_cmd(self.no_capture, &self.exclude));
         for example in example_names() {
             run_command(make_example_cmd(&example));
         }
@@ -66,9 +71,12 @@ fn make_package_no_default_test_cmd(package: &str, no_capture: bool) -> process:
     cmd
 }
 
-fn make_all_features_test_cmd(no_capture: bool) -> process::Command {
+fn make_all_features_test_cmd(no_capture: bool, exclude: &[String]) -> process::Command {
     let mut cmd = cargo();
     cmd.args(["test", "--workspace", "--exclude", "x", "--all-features"]);
+    for package in exclude {
+        cmd.arg("--exclude").arg(package);
+    }
     if no_capture {
         cmd.args(["--", "--nocapture"]);
     }

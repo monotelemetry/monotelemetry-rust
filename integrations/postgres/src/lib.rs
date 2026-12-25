@@ -1,0 +1,104 @@
+// Copyright 2026 MonoTelemetry Developers
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+#![forbid(unsafe_code)]
+
+use std::io;
+use std::sync::Arc;
+use std::time::Duration;
+
+use monotelemetry::Event;
+use monotelemetry::Sink;
+use monotelemetry_batch::Batch;
+use pqb::query::Insert;
+pub use sqlx;
+use sqlx::AssertSqlSafe;
+use sqlx::PgPool;
+use sqlx::types::Json;
+use tokio::runtime::Handle;
+use tokio::time::timeout;
+
+#[derive(Clone)]
+pub struct PostgresSink {
+    batch: Batch,
+}
+
+impl PostgresSink {
+    pub fn new(pool: PgPool, table: &str) -> io::Result<Self> {
+        let sql = insert_sql(table)?;
+        let runtime = Handle::try_current().map_err(io::Error::other)?;
+        let batch = Batch::new("monotelemetry-postgres", move |events| {
+            const TIMEOUT: Duration = Duration::from_secs(10);
+            let result = runtime
+                .block_on(async {
+                    let insert = sqlx::query(AssertSqlSafe(sql.clone())).bind(Json(events));
+                    timeout(TIMEOUT, insert.execute(&pool)).await
+                })
+                .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "PostgreSQL write timed out"))?
+                .map_err(io::Error::other)?;
+            if result.rows_affected() != events.len() as u64 {
+                return Err(io::Error::other("PostgreSQL did not insert the full batch"));
+            }
+            Ok(())
+        })?;
+        Ok(Self { batch })
+    }
+
+    pub async fn flush(&self) -> io::Result<()> {
+        self.batch.flush().await
+    }
+
+    pub async fn shutdown(&self) -> io::Result<()> {
+        self.batch.shutdown().await
+    }
+
+    pub fn dropped(&self) -> u64 {
+        self.batch.dropped()
+    }
+}
+
+impl Sink for PostgresSink {
+    fn emit(&self, event: &Event<'_>) {
+        self.batch.emit(event);
+    }
+}
+
+fn insert_sql(table: &str) -> io::Result<Arc<str>> {
+    let valid = |part: &str| {
+        !part.is_empty()
+            && part.len() <= 63
+            && !part.as_bytes()[0].is_ascii_digit()
+            && part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+    };
+    let insert = match table.split_once('.') {
+        Some((schema, name)) if valid(schema) && valid(name) => {
+            Insert::new().into_table((schema.to_owned(), name.to_owned()))
+        }
+        None if valid(table) => Insert::new().into_table(table.to_owned()),
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid PostgreSQL table name",
+            ));
+        }
+    };
+    let mut sql = insert
+        .columns(["time", "name", "body", "source", "context"])
+        .to_sql();
+    sql.push_str(
+        " SELECT * FROM jsonb_to_recordset($1) AS e(
+            time timestamptz, name text, body jsonb, source jsonb, context jsonb)",
+    );
+    Ok(sql.into())
+}

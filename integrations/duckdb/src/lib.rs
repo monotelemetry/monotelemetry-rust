@@ -44,9 +44,9 @@ impl DuckDBSink {
         }
         let table = parts.join(".");
         let insert = format!(
-            "INSERT INTO {table} (time, name, source, context, body)
+            "INSERT INTO {table} (time, name, body, source, context)
              SELECT (value ->> 'time')::TIMESTAMP_NS, value ->> 'name',
-                    value -> 'source', value -> 'context', value -> 'body'
+                    value -> 'body', value -> 'source', value -> 'context'
              FROM json_each(?)"
         );
         let batch = Batch::new("monotelemetry-duckdb", move |events| {

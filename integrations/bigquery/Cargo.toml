@@ -13,18 +13,12 @@
 # limitations under the License.
 
 [package]
-name = "monotelemetry-snapshot"
+name = "monotelemetry-bigquery"
 version = "0.1.0"
 
-description = "Periodic component snapshots and atomic counters for MonoTelemetry."
-documentation = "https://docs.rs/monotelemetry-snapshot"
-keywords = [
-  "observability",
-  "telemetry",
-  "snapshot",
-  "metrics",
-  "monotelemetry",
-]
+description = "Write MonoTelemetry events to BigQuery."
+documentation = "https://docs.rs/monotelemetry-bigquery"
+keywords = ["observability", "bigquery", "monotelemetry", "telemetry"]
 
 categories.workspace = true
 edition.workspace = true
@@ -39,11 +33,17 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
+gcp_auth = { workspace = true }
 monotelemetry = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+monotelemetry-batch = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["rt", "time", "net"] }
+ureq = { workspace = true }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["test-util"] }
+axum = { workspace = true, features = ["http1", "tokio"] }
+tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]
 workspace = true

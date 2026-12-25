@@ -23,7 +23,6 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-async-trait = { workspace = true }
 axum = { workspace = true, features = ["http1", "tokio"] }
 flate2 = { workspace = true }
 hyper-util = { workspace = true, features = [
@@ -35,11 +34,12 @@ log = { workspace = true, features = ["kv", "std"] }
 monotelemetry = { workspace = true }
 monotelemetry-log = { workspace = true }
 monotelemetry-otel = { workspace = true }
-monotelemetry-snapshot = { workspace = true }
+monotelemetry-propagation = { workspace = true, features = ["tower"] }
 monotelemetry-tracing = { workspace = true }
-monotelemetry-w3c = { workspace = true, features = ["tower"] }
-opentelemetry-http = { workspace = true, features = ["reqwest"] }
-opentelemetry-otlp = { workspace = true, features = ["gzip-http"] }
+opentelemetry-otlp = { workspace = true, features = [
+  "gzip-http",
+  "reqwest-blocking-client",
+] }
 opentelemetry-proto = { workspace = true }
 prost = { workspace = true }
 reqwest = { workspace = true }
@@ -59,8 +59,14 @@ tracing = { workspace = true }
 [dev-dependencies]
 actix-web = { workspace = true, features = ["macros"] }
 awc = { workspace = true }
-monotelemetry-otel = { workspace = true, features = ["otlp", "trace"] }
-monotelemetry-w3c = { workspace = true, features = ["actix"] }
+monotelemetry-otel = { workspace = true, features = ["trace"] }
+monotelemetry-propagation = { workspace = true, features = [
+  "actix",
+  "poem",
+  "reqwest",
+] }
+poem = { workspace = true, features = ["server"] }
+reqwest-middleware = { workspace = true }
 tokio-stream = { workspace = true, features = ["net"] }
 tonic = { workspace = true, features = ["router", "transport"] }
 tonic-health = { workspace = true }
@@ -92,10 +98,6 @@ path = "src/log_to_event.rs"
 [[example]]
 name = "tracing_to_event"
 path = "src/tracing_to_event.rs"
-
-[[example]]
-name = "periodic_snapshot"
-path = "src/periodic_snapshot.rs"
 
 [lints]
 workspace = true

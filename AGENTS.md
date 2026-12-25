@@ -4,14 +4,14 @@ This document is the single source of truth for workspace structure, development
 
 ## Workspace Layout
 
-| Directory              | Package(s)                      | Purpose                                                                                                                                                  |
-| :--------------------- | :------------------------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `libs/core`            | `monotelemetry`                 | Core library: `Emitter`, `Scope`, `Event`, `Fields`, `Value`, `Sink`, built-in sinks, and `event!`.                                                      |
-| `libs/macros`          | `monotelemetry-macros`          | Zero-dependency procedural macro field parser backing `monotelemetry::event!`.                                                                           |
-| `libs/{baggage,batch}` | `monotelemetry-{baggage,batch}` | Support crates shared across the core runtime, propagators, and batched database sinks.                                                                  |
-| `integrations/*`       | `monotelemetry-*`               | Ecosystem bridges (`log`, `tracing`), propagation (`w3c`), diagnostics (`snapshot`), and sinks (`clickhouse`, `duckdb`, `otel`, `scopedb`, `snowflake`). |
-| `examples`             | `examples`                      | Runnable end-to-end scenarios and HTTP, gRPC, Actix, and OTLP integration tests (`publish = false`).                                                     |
-| `xtask`                | `x`                             | Workspace automation entrypoint exposed via the `cargo x` alias in `.cargo/config.toml`.                                                                 |
+| Directory              | Package(s)                      | Purpose                                                                                                                                                           |
+| :--------------------- | :------------------------------ | :---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `libs/core`            | `monotelemetry`                 | Core library: `Emitter`, `Scope`, `Event`, `Fields`, `Value`, `Sink`, built-in sinks, and `event!`.                                                               |
+| `libs/macros`          | `monotelemetry-macros`          | Zero-dependency procedural macro field parser backing `monotelemetry::event!`.                                                                                    |
+| `libs/batch`           | `monotelemetry-batch`           | Shared worker for batched database sinks.                                                                                                                         |
+| `integrations/*`       | `monotelemetry-*`               | Ecosystem bridges (`log`, `tracing`), W3C propagation (`propagation`) and sinks (`bigquery`, `clickhouse`, `duckdb`, `otel`, `postgres`, `scopedb`, `snowflake`). |
+| `examples`             | `examples`                      | Runnable end-to-end scenarios and HTTP, gRPC, Actix, and OTLP integration tests (`publish = false`).                                                              |
+| `xtask`                | `x`                             | Workspace automation entrypoint exposed via the `cargo x` alias in `.cargo/config.toml`.                                                                          |
 
 ## Workflows
 
@@ -25,12 +25,11 @@ cargo x lint               # Run nightly clippy, rustfmt, taplo, typos, hawkeye,
 cargo x lint --fix         # Automatically apply clippy, rustfmt, taplo, and hawkeye fixes
 ```
 
-`cargo x lint` and `cargo x check` require a `nightly` toolchain with `rustfmt` and `clippy`. CI also runs tests on both `stable` and the workspace MSRV (`rust-version` in `Cargo.toml`) across Linux, macOS, and Windows, plus Miri tests on `monotelemetry-baggage`, `monotelemetry`, and `monotelemetry-w3c`:
+`cargo x lint` and `cargo x check` require a `nightly` toolchain with `rustfmt` and `clippy`. CI also runs tests on both `stable` and the workspace MSRV (`rust-version` in `Cargo.toml`) across Linux, macOS, and Windows, with PostgreSQL tested separately at its own MSRV. CI runs Miri on `monotelemetry` and `monotelemetry-propagation`.
 
 ```shell
-MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test --locked -p monotelemetry-baggage --all-features
 MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test --locked -p monotelemetry --all-features
-MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test --locked -p monotelemetry-w3c --all-features
+MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test --locked -p monotelemetry-propagation --all-features
 ```
 
 Declare workspace and external crate dependencies in root `Cargo.toml` with three-component caret requirements (`"X.Y.Z"`, avoiding two-component shorthands or exact `=` pins). Raise external dependency floors in `[workspace.dependencies]` only when a crate requires a new upstream API, bug fix, or security fix; routine updates refresh `Cargo.lock` only (`.github/dependabot.yml` sets `versioning-strategy: increase-if-necessary`).
@@ -40,7 +39,7 @@ Declare workspace and external crate dependencies in root `Cargo.toml` with thre
 - **Safety and lints**: Every library crate forbids unsafe code (`#![forbid(unsafe_code)]`) and inherits `[workspace.lints]` from root `Cargo.toml` (`allow_attributes = "deny"`, `dbg_macro = "deny"`, `unused_must_use = "deny"`). Use `#[expect(..., reason = "...")]` instead of `#[allow(...)]`.
 - **Modules and imports**: Order module headers as inner `#![...]` attributes (`#![cfg_attr(docsrs, feature(doc_cfg))]` on feature-gated crates, `#![forbid(unsafe_code)]`), `//!` crate or module docs, `use` imports (`group_imports = "StdExternalCrate"`, `imports_granularity = "Item"`), `mod` declarations, and items. Group `mod` declarations with blank lines between `pub mod`, private `mod` with immediate `pub use self::...;` re-exports, and implementation-only private `mod` (`#[cfg(test)]` last), sorted alphabetically within each group. Never spell `crate::...`, `super::...`, or `self::...` inline inside expressions or type signatures; import intra-crate items at the module top via `use crate::...;` and reserve `use super::*;` for `#[cfg(test)]` modules.
 - **Visibility**: Keep items private by default, use plain `pub` inside private module trees, and use `pub(crate)` for crate-internal items reachable across modules. Avoid `pub(super)` and `pub(in ...)`, and do not widen visibility solely for tests.
-- **Types, traits, and errors**: Name types and methods by concrete role (`new`, `Default` when parameterless, `with_*` for immutable derivations or alternative inputs, `*Builder` for multi-step setup). Reserve `#[must_use = "..."]` for immutable context/scope values (`Baggage`, `Scope`), RAII guards (`ScopeGuard`, `SnapshotGuard`), background task handles (`SnapshotTask`, `SnapshotScheduler`), and middleware constructors whose omission breaks propagation. Return `Result<_, Error>` or `io::Result<_>` for operational setup, flush, and shutdown failures without panicking on external I/O or malformed wire inputs.
+- **Types, traits, and errors**: Name types and methods by concrete role (`new`, `Default` when parameterless, `with_*` for immutable derivations or alternative inputs, `*Builder` for multi-step setup). Reserve `#[must_use = "..."]` for immutable context/scope values (`Baggage`, `Scope`), RAII guards (`ScopeGuard`), background task handles, and middleware constructors whose omission breaks propagation. Return `Result<_, Error>` or `io::Result<_>` for operational setup, flush, and shutdown failures without panicking on external I/O or malformed wire inputs.
 - **Re-entrancy suppression**: Sinks, bridges, and background export workers that invoke external I/O clients or formatters which might themselves emit `log`, `tracing`, or MonoTelemetry records must wrap those sections in `Scope::suppress(|| ...)` to prevent recursive telemetry loops.
 
 ## Documentation

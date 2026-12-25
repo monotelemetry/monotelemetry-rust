@@ -12,25 +12,33 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::future::Future;
 use std::future::Ready;
 use std::future::ready;
+use std::pin::Pin;
+use std::task::Context;
+use std::task::Poll;
+use std::task::ready;
 
 use actix_http::RequestHeadType;
+use actix_http::body::MessageBody;
 use actix_http::header::HeaderMap;
 use actix_http::header::HeaderName;
 use actix_http::header::HeaderValue;
 use actix_web::dev::Service;
 use actix_web::dev::ServiceRequest;
+use actix_web::dev::ServiceResponse;
 use actix_web::dev::Transform;
 use awc::ConnectRequest;
 use monotelemetry::InScope;
 use monotelemetry::Scope;
 use monotelemetry::Scoped;
 
-use crate::Baggage;
 use crate::Propagator;
+use crate::ScopedBody;
 use crate::TraceParent;
-use crate::additional_baggage;
+use crate::baggage_headers;
+use crate::trace_headers;
 
 #[derive(Clone)]
 pub struct Actix<S = (), L = ()> {
@@ -48,20 +56,24 @@ impl Propagator {
         }
     }
 
-    pub fn actix_client(&self) -> Actix {
-        Actix {
-            inner: (),
-            propagator: self.clone(),
-            local: (),
-        }
+    pub fn actix_client(&self) -> awc::Client {
+        awc::Client::builder()
+            .disable_redirects()
+            .wrap(Actix {
+                inner: (),
+                propagator: self.clone(),
+                local: (),
+            })
+            .finish()
     }
 }
 
-impl<S> Transform<S, ServiceRequest> for Actix<(), Scope>
+impl<S, B> Transform<S, ServiceRequest> for Actix<(), Scope>
 where
-    S: Service<ServiceRequest>,
+    S: Service<ServiceRequest, Response = ServiceResponse<B>>,
+    B: MessageBody,
 {
-    type Response = S::Response;
+    type Response = ServiceResponse<ScopedBody<B>>;
     type Error = S::Error;
     type InitError = ();
     type Transform = Actix<S, Scope>;
@@ -76,30 +88,58 @@ where
     }
 }
 
-impl<S> Service<ServiceRequest> for Actix<S, Scope>
+impl<S, B> Service<ServiceRequest> for Actix<S, Scope>
 where
-    S: Service<ServiceRequest>,
+    S: Service<ServiceRequest, Response = ServiceResponse<B>>,
+    B: MessageBody,
 {
-    type Response = S::Response;
+    type Response = ServiceResponse<ScopedBody<B>>;
     type Error = S::Error;
-    type Future = Scoped<S::Future>;
+    type Future = ActixResponseFuture<S::Future>;
 
     actix_web::dev::forward_ready!(inner);
 
     fn call(&self, req: ServiceRequest) -> Self::Future {
         let headers = req.headers();
-        let incoming = self.propagator.extract(
-            self.local.context(),
+        let (parent, state) = trace_headers(
             headers
-                .get_all(Baggage::BAGGAGE_HEADER)
-                .filter_map(|v| v.to_str().ok()),
-            headers
-                .get(TraceParent::HEADER)
-                .and_then(|v| v.to_str().ok()),
+                .get_all(TraceParent::HEADER)
+                .map(|v| v.to_str().ok()),
+            headers.get_all("tracestate").map(|v| v.to_str().ok()),
         );
-        self.local
-            .with_context(incoming)
-            .run(|| self.inner.call(req).in_scope())
+        let scope = self.propagator.extract(
+            &self.local,
+            headers
+                .get_all(baggage::HEADER_NAME)
+                .filter_map(|v| v.to_str().ok()),
+            parent,
+            state.as_deref(),
+        );
+        ActixResponseFuture {
+            inner: scope.run(|| self.inner.call(req).in_scope()),
+        }
+    }
+}
+
+pin_project_lite::pin_project! {
+    pub struct ActixResponseFuture<F> {
+        #[pin]
+        inner: Scoped<F>,
+    }
+}
+
+impl<F, B, E> Future for ActixResponseFuture<F>
+where
+    F: Future<Output = Result<ServiceResponse<B>, E>>,
+{
+    type Output = Result<ServiceResponse<ScopedBody<B>>, E>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let mut this = self.project();
+        let response = ready!(this.inner.as_mut().poll(cx))?;
+        Poll::Ready(Ok(
+            response.map_body(|_, body| ScopedBody::new(this.inner.scope(), body))
+        ))
     }
 }
 
@@ -131,9 +171,9 @@ impl<S: Service<ConnectRequest>> Service<ConnectRequest> for Actix<S> {
                 Some(head.headers()),
             ),
         };
-        let outgoing = self.propagator.inject(Scope::current().context());
+        let outgoing = self.propagator.inject(&Scope::current());
         if let Some(baggage) = outgoing.baggage {
-            let key = HeaderName::from_static(Baggage::BAGGAGE_HEADER);
+            let key = HeaderName::from_static(baggage::HEADER_NAME);
             if let Some(base) = frozen
                 && !headers.contains_key(&key)
             {
@@ -142,7 +182,7 @@ impl<S: Service<ConnectRequest>> Service<ConnectRequest> for Actix<S> {
                 }
             }
             let existing = headers.get_all(&key).map(|v| v.to_str().ok());
-            if let Some(baggage) = additional_baggage(existing, baggage) {
+            if let Some(baggage) = baggage_headers::additional(existing, baggage) {
                 let mut value = HeaderValue::try_from(baggage).unwrap();
                 value.set_sensitive(true);
                 headers.append(key, value);
@@ -150,12 +190,20 @@ impl<S: Service<ConnectRequest>> Service<ConnectRequest> for Actix<S> {
         }
         if let Some(parent) = outgoing.traceparent
             && !headers.contains_key(TraceParent::HEADER)
-            && !frozen.is_some_and(|h| h.contains_key(TraceParent::HEADER))
+            && !headers.contains_key("tracestate")
+            && !frozen.is_some_and(|h| {
+                h.contains_key(TraceParent::HEADER) || h.contains_key("tracestate")
+            })
         {
             headers.insert(
                 HeaderName::from_static(TraceParent::HEADER),
                 HeaderValue::try_from(parent).unwrap(),
             );
+            if let Some(state) = outgoing.tracestate {
+                let mut value = HeaderValue::try_from(state).unwrap();
+                value.set_sensitive(true);
+                headers.insert(HeaderName::from_static("tracestate"), value);
+            }
         }
         self.inner.call(req)
     }

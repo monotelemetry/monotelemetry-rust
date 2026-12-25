@@ -13,12 +13,12 @@
 # limitations under the License.
 
 [package]
-name = "monotelemetry-baggage"
+name = "monotelemetry-postgres"
 version = "0.1.0"
 
-description = "Zero-dependency W3C Baggage map and HTTP header codec."
-documentation = "https://docs.rs/monotelemetry-baggage"
-keywords = ["baggage", "context", "propagation", "w3c"]
+description = "Write MonoTelemetry events to PostgreSQL."
+documentation = "https://docs.rs/monotelemetry-postgres"
+keywords = ["observability", "postgres", "monotelemetry", "telemetry"]
 
 categories.workspace = true
 edition.workspace = true
@@ -26,21 +26,22 @@ homepage.workspace = true
 license.workspace = true
 readme.workspace = true
 repository.workspace = true
-rust-version.workspace = true
+rust-version = "1.94.0"
 
 [package.metadata.docs.rs]
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
-[features]
-default = []
-serde = ["dep:serde"]
-
 [dependencies]
-serde = { workspace = true, optional = true }
+monotelemetry = { workspace = true }
+monotelemetry-batch = { workspace = true }
+pqb = { workspace = true }
+sqlx = { workspace = true }
+tokio = { workspace = true, features = ["rt", "time"] }
 
 [dev-dependencies]
 serde_json = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]
 workspace = true

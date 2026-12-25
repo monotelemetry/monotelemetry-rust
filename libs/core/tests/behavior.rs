@@ -21,9 +21,12 @@ use std::sync::Mutex;
 use monotelemetry::Baggage;
 use monotelemetry::Emitter;
 use monotelemetry::Event;
+use monotelemetry::FilterSink;
 use monotelemetry::InScope;
 use monotelemetry::JsonSink;
 use monotelemetry::MemorySink;
+use monotelemetry::MultiSink;
+use monotelemetry::NameFilterSink;
 use monotelemetry::OwnedEvent;
 use monotelemetry::Scope;
 use monotelemetry::Sink;
@@ -89,17 +92,15 @@ fn filtering_and_fanout() {
     let storage = Arc::new(Capture::default());
     let all = Arc::new(Capture::default());
     let emitter = Emitter::builder()
-        .sink(
-            finished
-                .clone()
-                .filter_name(|name| name == "query.finished"),
-        )
-        .sink(
-            storage
-                .clone()
-                .filter_name(|name| name.starts_with("storage.")),
-        )
-        .sink(all.clone().filter_name(|name| name != "query.plan"))
+        .sink(NameFilterSink::new(finished.clone(), |name| {
+            name == "query.finished"
+        }))
+        .sink(NameFilterSink::new(storage.clone(), |name| {
+            name.starts_with("storage.")
+        }))
+        .sink(NameFilterSink::new(all.clone(), |name| {
+            name != "query.plan"
+        }))
         .build();
 
     let count = Cell::new(0);
@@ -145,19 +146,18 @@ fn event_filters_run_once_after_name_selection() {
     let seen = inspected.clone();
     let scope = Emitter::builder()
         .source("service", "db")
-        .sink(
-            kept.clone()
-                .filter_name(|name| name == "query")
-                .filter(move |event| {
-                    seen.emit(event);
-                    event.source.get("service").and_then(|v| v.as_str()) == Some("db")
-                        && event.context.get("tenant") == Some("acme")
-                        && matches!(
-                            event.body.get("status"),
-                            Some(monotelemetry::Value::Str("slow"))
-                        )
-                }),
-        )
+        .sink(FilterSink::new(
+            NameFilterSink::new(kept.clone(), |name| name == "query"),
+            move |event| {
+                seen.emit(event);
+                event.source.get("service").and_then(|v| v.as_str()) == Some("db")
+                    && event.context.get("tenant") == Some("acme")
+                    && matches!(
+                        event.body.get("status"),
+                        Some(monotelemetry::Value::Str("slow"))
+                    )
+            },
+        ))
         .build()
         .scope();
     let mut evaluated = false;
@@ -186,10 +186,10 @@ fn both_filters_apply_to_direct_emissions() {
     let right = MemorySink::new();
     let included = |name: &str| name == "included";
     let acme_request = |event: &Event<'_>| event.context.get("tenant") == Some("acme");
-    let a = left.clone().filter(acme_request).filter_name(included);
-    let b = right.clone().filter_name(included).filter(acme_request);
+    let a = NameFilterSink::new(FilterSink::new(left.clone(), acme_request), included);
+    let b = FilterSink::new(NameFilterSink::new(right.clone(), included), acme_request);
     let baggage = Baggage::new();
-    let acme = baggage.with("tenant", "acme");
+    let acme = baggage.clone().with("tenant", "acme");
     for (name, context) in [
         ("ignored", &acme),
         ("included", &baggage),
@@ -217,16 +217,16 @@ fn sink_combinators_preserve_early_filtering_and_independent_routes() {
     let left = MemorySink::new();
     let right = MemorySink::new();
     let never = MemorySink::new();
-    let left_route: Arc<dyn Sink> = Arc::new(left.clone().filter_name(|name| name == "left"));
-    let right_route: Box<dyn Sink> = Box::new(right.clone().filter_name(|name| name == "right"));
+    let left_route: Arc<dyn Sink> =
+        Arc::new(NameFilterSink::new(left.clone(), |name| name == "left"));
+    let right_route: Box<dyn Sink> =
+        Box::new(NameFilterSink::new(right.clone(), |name| name == "right"));
     let ctx = Emitter::builder()
-        .sink((left_route, right_route).sample(1.0))
-        .sink(
-            never
-                .clone()
-                .sample(0.0)
-                .filter(|_| panic!("disabled sink was called")),
-        )
+        .sink(MultiSink::new(vec![Box::new(left_route), right_route]))
+        .sink(FilterSink::new(
+            NameFilterSink::new(never.clone(), |_| false),
+            |_| panic!("disabled sink was called"),
+        ))
         .build()
         .scope();
     let mut evaluations = 0;
@@ -251,39 +251,30 @@ fn sink_combinators_preserve_early_filtering_and_independent_routes() {
 }
 
 #[test]
-fn sampling_only_draws_for_delivered_events_and_applies_to_the_whole_group() {
+fn grouped_sinks_receive_all_matching_events() {
     let left = MemorySink::new();
     let right = MemorySink::new();
     let ctx = Emitter::builder()
-        .sink(
-            (left.clone(), right.clone())
-                .filter_name(|name| name == "read")
-                .sample(0.5)
-                .filter(|event| event.body.get("id").is_some()),
-        )
+        .sink(FilterSink::new(
+            NameFilterSink::new(
+                MultiSink::new(vec![Box::new(left.clone()), Box::new(right.clone())]),
+                |name| name == "read",
+            ),
+            |event| event.body.get("id").is_some(),
+        ))
         .build()
         .scope();
-    let run = |probe: bool| {
-        fastrand::seed(42);
-        ctx.run(|| {
-            for id in 0..100 {
-                if probe {
-                    assert!(ctx.prepare("read").is_some());
-                    monotelemetry::event!("ignored", id);
-                    monotelemetry::event!("read");
-                }
-                monotelemetry::event!("read", id);
-            }
-        });
-        let events = left.take();
-        assert_eq!(events, right.take());
-        assert!(!events.is_empty() && events.len() < 100);
-        events
-            .into_iter()
-            .map(|event| event.body["id"].as_u64().unwrap())
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(run(false), run(true));
+    ctx.run(|| {
+        monotelemetry::event!("read", id = 1);
+        monotelemetry::event!("ignored", id = 2);
+        monotelemetry::event!("read");
+        monotelemetry::event!("read", id = 3);
+    });
+    let events = left.take();
+    assert_eq!(events, right.take());
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].body["id"], 1);
+    assert_eq!(events[1].body["id"], 3);
 }
 
 #[test]
@@ -319,7 +310,7 @@ fn suppression_keeps_context_and_restores_emission_after_nested_calls() {
 fn name_filters_suppress_recursive_events() {
     let memory = MemorySink::new();
     let emitter = Emitter::builder()
-        .sink(memory.clone().filter_name(|name| {
+        .sink(NameFilterSink::new(memory.clone(), |name| {
             Scope::current().run(|| monotelemetry::event!("recursive"));
             name.starts_with("db.")
         }))
@@ -367,8 +358,8 @@ fn source_json_and_context_are_independent() {
     assert_eq!(event.context, context);
     assert_eq!(request.get("region"), None);
     assert_eq!(
-        event.context.encode_baggage().as_deref(),
-        Some("region=eu,request_id=abc")
+        event.context.to_header().unwrap(),
+        "request_id=abc,region=eu"
     );
 }
 
@@ -411,7 +402,7 @@ fn callsite_fields_override_source_defaults_only_for_the_emitting_macro() {
 fn source_fields_are_independent_of_baggage_limits() {
     let memory = MemorySink::new();
     let mut builder = Emitter::builder().source("location", "fallback");
-    for i in 0..Baggage::MAX_ENTRIES {
+    for i in 0..baggage::MAX_MEMBERS {
         builder = builder.source(format!("k{i}"), i);
     }
     let scope = builder.sink(memory.clone()).build().scope();
@@ -419,7 +410,7 @@ fn source_fields_are_independent_of_baggage_limits() {
     let event = memory.take().pop().unwrap();
     assert!(event.context.is_empty());
     let source = event.source;
-    assert_eq!(source.len(), Baggage::MAX_ENTRIES + 2);
+    assert_eq!(source.len(), baggage::MAX_MEMBERS + 2);
     assert_eq!(source["component"], module_path!());
     assert_eq!(source["k1"], 1);
     assert!(
@@ -451,7 +442,7 @@ async fn changing_the_emitter_preserves_the_current_request_and_restores_the_rou
             tokio::task::yield_now().await;
             monotelemetry::event!("db.read");
         }
-        .with_scope(worker.with("shard", 3))
+        .with_scope(worker.with("shard", "3"))
         .await;
         monotelemetry::event!("api.done");
     }
@@ -472,7 +463,9 @@ fn explicit_emitter_routes_one_event_and_preserves_the_current_context() {
     let audit_log = MemorySink::new();
     let audit = Emitter::builder()
         .source("service", "audit")
-        .sink(audit_log.clone().filter_name(|name| name != "ignored"))
+        .sink(NameFilterSink::new(audit_log.clone(), |name| {
+            name != "ignored"
+        }))
         .build();
     monotelemetry::event!(audit, "startup");
 
@@ -559,7 +552,7 @@ async fn bound_tasks_share_request_fields_and_keep_local_fields_separate() {
     async {
         let mut tasks = Vec::new();
         for id in 0..16 {
-            let context = Scope::current().with("fragment_id", id);
+            let context = Scope::current().with("fragment_id", id.to_string());
             tasks.push(tokio::spawn(
                 async move {
                     monotelemetry::event!(
@@ -797,7 +790,9 @@ fn borrowed_fields_preserve_types_and_source_order() {
     };
     let mem = MemorySink::new();
     let ctx = Emitter::builder()
-        .sink((Inspect, mem.clone()).filter_name(|name| name != "disabled"))
+        .sink(NameFilterSink::new((Inspect, mem.clone()), |name| {
+            name != "disabled"
+        }))
         .build()
         .scope();
     let stats = Stats { rows: 42 };
@@ -1080,4 +1075,46 @@ fn serde_and_native_values_share_depth_limits() {
             .unwrap()
             .is_null()
     );
+}
+
+#[test]
+fn json_envelope_uses_canonical_field_order() {
+    #[derive(Clone, Default)]
+    struct Buffer(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Buffer {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let raw = Buffer::default();
+    let memory = MemorySink::new();
+    let app = Emitter::builder()
+        .source("service", "checkout")
+        .sink(JsonSink::new(raw.clone()))
+        .sink(memory.clone())
+        .build();
+    app.scope()
+        .with("order_id", "ord_42")
+        .run(|| monotelemetry::event!("order.created", items = 3));
+
+    let line = String::from_utf8(raw.0.lock().unwrap().clone()).unwrap();
+    let owned = serde_json::to_string(&memory.take()[0]).unwrap();
+    for encoded in [&line, &owned] {
+        let positions: Vec<_> = [
+            "\"time\":",
+            "\"name\":",
+            "\"body\":",
+            "\"source\":",
+            "\"context\":",
+        ]
+        .into_iter()
+        .map(|needle| encoded.find(needle).expect(needle))
+        .collect();
+        assert!(positions.windows(2).all(|w| w[0] < w[1]), "{encoded}");
+    }
 }

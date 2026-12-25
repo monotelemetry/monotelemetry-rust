@@ -387,7 +387,7 @@ fn only_the_active_span_is_linked_regardless_of_event_fields() {
     let _guard = opentelemetry::Context::current_with_span(span).attach();
     let records = capture(|ctx| {
         ctx.run(|| monotelemetry::event!("auto"));
-        ctx.with("trace_id", active.trace_id()).run(|| {
+        ctx.with("trace_id", active.trace_id().to_string()).run(|| {
             monotelemetry::event!("matching", span_id = "aaaaaaaaaaaaaaaa");
         });
         ctx.with("trace_id", "11".repeat(16))

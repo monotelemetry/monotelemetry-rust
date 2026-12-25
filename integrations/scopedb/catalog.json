@@ -3,8 +3,8 @@
   "columns": [
     { "name": "time", "data_type": "timestamp" },
     { "name": "name", "data_type": "string" },
+    { "name": "body", "data_type": "object" },
     { "name": "source", "data_type": "object" },
-    { "name": "context", "data_type": "object" },
-    { "name": "body", "data_type": "object" }
+    { "name": "context", "data_type": "object" }
   ]
 }

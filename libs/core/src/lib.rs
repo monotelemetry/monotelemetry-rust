@@ -14,8 +14,9 @@
 
 #![forbid(unsafe_code)]
 
+pub use baggage;
+pub use baggage::Baggage;
 pub use jiff::Timestamp;
-pub use monotelemetry_baggage::Baggage;
 
 #[doc(hidden)]
 pub mod __private {
@@ -25,7 +26,10 @@ pub mod __private {
     pub use crate::emitter::emit_record;
     pub use crate::emitter::emit_static;
     pub use crate::scope::Origin;
+    pub use crate::scope::event_propagation;
     pub use crate::scope::origin;
+    pub use crate::scope::propagation;
+    pub use crate::scope::set_propagation;
     pub use crate::value::ToValue;
     pub use crate::value::Wrap;
 }
@@ -48,11 +52,11 @@ pub use self::scope::ScopeGuard;
 pub use self::scope::Scoped;
 
 mod sink;
-pub use self::sink::Filtered;
+pub use self::sink::FilterSink;
 pub use self::sink::JsonSink;
 pub use self::sink::MemorySink;
-pub use self::sink::NameFiltered;
-pub use self::sink::Sampled;
+pub use self::sink::MultiSink;
+pub use self::sink::NameFilterSink;
 pub use self::sink::Sink;
 pub use self::sink::TerminalSink;
 

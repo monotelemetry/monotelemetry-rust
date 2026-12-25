@@ -78,6 +78,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       rust-versions: ${{ steps.metadata.outputs.rust-versions }}
+      postgres-msrv: ${{ steps.metadata.outputs.postgres-msrv }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -86,8 +87,10 @@ jobs:
         id: metadata
         run: |
           msrv=$(yq -er '.workspace.package.rust-version' Cargo.toml)
+          postgres_msrv=$(yq -er '.package.rust-version' integrations/postgres/Cargo.toml)
           versions=$(jq -cn --arg msrv "$msrv" '[$msrv, "stable"]')
           echo "rust-versions=$versions" >> "$GITHUB_OUTPUT"
+          echo "postgres-msrv=$postgres_msrv" >> "$GITHUB_OUTPUT"
 
   test:
     name: Run tests
@@ -122,9 +125,19 @@ jobs:
             cargo clean --locked -p libduckdb-sys
           fi
         shell: bash
-      - name: Run tests
+      - name: Test all packages on stable
+        if: matrix.rust-version == 'stable'
         run: cargo x test --no-capture
         shell: bash
+      - name: Test packages on their minimum Rust versions
+        if: matrix.rust-version != 'stable'
+        env:
+          POSTGRES_MSRV: ${{ needs.msrv.outputs.postgres-msrv }}
+        shell: bash
+        run: |
+          cargo x test --no-capture --exclude monotelemetry-postgres
+          rustup toolchain install "$POSTGRES_MSRV" --profile minimal --no-self-update
+          cargo +"$POSTGRES_MSRV" test --locked -p monotelemetry-postgres -- --nocapture
 
   miri:
     name: Run Miri
@@ -150,9 +163,8 @@ jobs:
           cache-bin: "false"
       - name: Run Miri on MonoTelemetry and W3C propagation
         run: |
-          cargo miri test --locked -p monotelemetry-baggage --all-features
           cargo miri test --locked -p monotelemetry --all-features
-          cargo miri test --locked -p monotelemetry-w3c --all-features
+          cargo miri test --locked -p monotelemetry-propagation --all-features
 
   required:
     name: Required

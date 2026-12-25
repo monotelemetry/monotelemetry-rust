@@ -18,7 +18,7 @@
 
 MonoTelemetry is a structured telemetry library for Rust built around wide events, scoped context propagation, and pluggable delivery sinks.
 
-Every record follows a five-part event envelope (`time`, `name`, `source`, `context`, and `body`). Emitters are ordinary values that can be passed explicitly to subsystems and tests or installed as a process default, while scopes attach immutable key-value context across synchronous call stacks, async futures, streams, and service boundaries.
+Every event carries `time`, `name`, `source`, `context` and `body`. Source and body fields can hold JSON values. Context fields carry string values across scopes and service boundaries. Install a default emitter once at startup or pass a local emitter to a subsystem or test.
 
 ## Getting started
 
@@ -57,59 +57,78 @@ fn main() {
 }
 ```
 
-Use `TerminalSink::new()` for human-readable terminal lines during local development, `MemorySink::new()` for assertions in tests, and `Sink` combinators (`filter_name`, `filter`, `sample`) to route or sample events per destination.
+Use `TerminalSink::new()` for human-readable terminal output and `MemorySink::new()` for tests. Wrap a sink in `NameFilterSink` to check the event name before evaluating the body, or in `FilterSink` to inspect the complete event. `MultiSink` sends an event to each matching output.
 
 ### Export to OpenTelemetry
 
-Add `monotelemetry-otel` with the `otlp` feature to batch and export events as OpenTelemetry log records over OTLP/HTTP:
+Pass an OpenTelemetry logger provider to `OtelSink`. The provider owns batching, delivery and shutdown. This example uses the official OTLP exporter with HTTP Protobuf.
 
 ```shell
-cargo add monotelemetry monotelemetry-otel --features monotelemetry-otel/otlp
+cargo add monotelemetry monotelemetry-otel
+cargo add opentelemetry-otlp@0.33 --no-default-features --features logs,http-proto,reqwest-blocking-client
 ```
 
 ```rust
 use monotelemetry::Emitter;
-use monotelemetry_otel::OtelSink;
+use monotelemetry_otel::opentelemetry::InstrumentationScope;
+use monotelemetry_otel::opentelemetry_sdk::logs::SdkLoggerProvider;
+use monotelemetry_otel::{OtelSink, resource};
+use opentelemetry_otlp::LogExporter;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let builder = Emitter::builder().source("service", "uploads");
-    let sink = OtelSink::http(builder.source_fields(), "http://localhost:4318/v1/logs")?;
-    let app = builder.sink(sink.clone()).build();
+    let builder = Emitter::builder()
+        .source("service", "checkout")
+        .source("version", "2.4.1");
+    let resource = resource(builder.source_fields());
+    let exporter = LogExporter::builder().with_http().build()?;
+    let provider = SdkLoggerProvider::builder()
+        .with_resource(resource.clone())
+        .with_batch_exporter(exporter)
+        .build();
+    let scope = InstrumentationScope::builder("monotelemetry").build();
+    let sink = OtelSink::new(scope, provider.clone()).with_resource(resource);
+    let app = builder.sink(sink).build();
 
-    app.scope().with("file_id", "F42").run(|| {
-        monotelemetry::event!("file.uploaded", size_bytes = 4096);
+    let scope = app
+        .scope()
+        .with("tenant_id", "acme")
+        .with("order_id", "ord_42");
+    scope.run(|| {
+        monotelemetry::event!(
+            "order.created",
+            items = 3,
+            total_cents = 4900,
+        );
     });
-
-    sink.shutdown()?;
+    provider.shutdown()?;
     Ok(())
 }
 ```
 
-### Bridge `log`, `tracing`, and W3C propagation
+### Bridge logs and propagate context
 
-Install ecosystem adapters so dependency logs and cross-service requests share the active `Scope`:
-
-- **Capture `log` records**: install `monotelemetry_log::Translator::new().install()?` after `app.install()?`.
-- **Capture `tracing` spans and events**: attach `monotelemetry_tracing::Translator::new().layer()` to a `tracing_subscriber` registry or call `Translator::new().install()?`.
-- **Propagate context across async tasks and HTTP/gRPC**: import `monotelemetry::InScope` to bind futures and streams with `.in_scope()` or `.with_scope(scope)`, and configure `monotelemetry_w3c::Propagator` layers for `tower` (`axum`, `tonic`) or `actix-web`.
+- Install `monotelemetry_log::Translator::new().install()?` after `app.install()?` to capture `log` records.
+- Attach `monotelemetry_tracing::Translator::new().layer()` to a `tracing_subscriber` registry or call `Translator::new().install()?` to capture `tracing` spans and events.
+- Import `monotelemetry::InScope` to bind futures and streams with `.in_scope()` or `.with_scope(scope)`.
+- Use `monotelemetry_propagation::Propagator` on internal routes and clients that can share all eligible context fields. Its middleware forwards W3C Baggage and Trace Context separately. Use `.trace_context(false)` when OpenTelemetry handles tracing. Wrap an output in `TraceIdSink` to include `trace_id` in that output.
 
 ## Workspace crates
 
-| Crate                      | Path                      | Purpose                                                                           |
-| :------------------------- | :------------------------ | :-------------------------------------------------------------------------------- |
-| `monotelemetry`            | `libs/core`               | Core event model, `Emitter`, `Scope`, `Value`, `Sink`, built-in sinks, `event!`.  |
-| `monotelemetry-otel`       | `integrations/otel`       | OTLP log exporter (`OtelSink`) and OpenTelemetry span processor (`SpanEvents`).   |
-| `monotelemetry-clickhouse` | `integrations/clickhouse` | Batched event sink and table schema for ClickHouse (`ClickHouseSink`).            |
-| `monotelemetry-duckdb`     | `integrations/duckdb`     | Batched event sink and table schema for DuckDB (`DuckDBSink`).                    |
-| `monotelemetry-scopedb`    | `integrations/scopedb`    | Streaming event sink and table catalog for ScopeDB (`ScopeDBSink`).               |
-| `monotelemetry-snowflake`  | `integrations/snowflake`  | Batched SQL API event sink and table schema for Snowflake (`SnowflakeSink`).      |
-| `monotelemetry-log`        | `integrations/log`        | Bridge translating `log` records and `log::kv` pairs into MonoTelemetry events.   |
-| `monotelemetry-tracing`    | `integrations/tracing`    | `tracing_subscriber` layer translating spans and events into MonoTelemetry.       |
-| `monotelemetry-w3c`        | `integrations/w3c`        | W3C Baggage and Trace Context propagation with `tower` and `actix` middleware.    |
-| `monotelemetry-snapshot`   | `integrations/snapshot`   | Periodic component snapshot scheduler and atomic counters/gauges.                 |
-| `monotelemetry-baggage`    | `libs/baggage`            | Zero-dependency immutable W3C Baggage map and HTTP header codec.                  |
-| `monotelemetry-batch`      | `libs/batch`              | Shared background batch delivery worker and OpenTelemetry trace context helper.   |
-| `monotelemetry-macros`     | `libs/macros`             | Procedural macro field parser backing `monotelemetry::event!`.                    |
+| Crate                       | Path                       | Purpose                                                                                 |
+| :-------------------------- | :------------------------- | :-------------------------------------------------------------------------------------- |
+| `monotelemetry`             | `libs/core`                | Core event model, `Emitter`, `Scope`, `Value`, `Sink`, built-in sinks, `event!`.        |
+| `monotelemetry-otel`        | `integrations/otel`        | OpenTelemetry Logs bridge (`OtelSink`) and OpenTelemetry span processor (`SpanEvents`). |
+| `monotelemetry-bigquery`    | `integrations/bigquery`    | Batched BigQuery writes and table schema (`BigQuerySink`).                              |
+| `monotelemetry-clickhouse`  | `integrations/clickhouse`  | Batched event sink and table schema for ClickHouse (`ClickHouseSink`).                  |
+| `monotelemetry-duckdb`      | `integrations/duckdb`      | Batched event sink and table schema for DuckDB (`DuckDBSink`).                          |
+| `monotelemetry-postgres`    | `integrations/postgres`    | Batched PostgreSQL writes using SQLx (`PostgresSink`).                                  |
+| `monotelemetry-scopedb`     | `integrations/scopedb`     | Streaming event sink and table catalog for ScopeDB (`ScopeDBSink`).                     |
+| `monotelemetry-snowflake`   | `integrations/snowflake`   | Batched SQL API event sink and table schema for Snowflake (`SnowflakeSink`).            |
+| `monotelemetry-log`         | `integrations/log`         | Bridge translating `log` records and `log::kv` pairs into MonoTelemetry events.         |
+| `monotelemetry-tracing`     | `integrations/tracing`     | `tracing_subscriber` layer translating spans and events into MonoTelemetry.             |
+| `monotelemetry-propagation` | `integrations/propagation` | W3C propagation for Tower, Actix, Poem and reqwest. Includes `TraceIdSink`.             |
+| `monotelemetry-batch`       | `libs/batch`               | Shared background worker for database sinks.                                            |
+| `monotelemetry-macros`      | `libs/macros`              | Procedural macro field parser backing `monotelemetry::event!`.                          |
 
 ## Examples
 
@@ -120,14 +139,14 @@ cargo run -p examples --example basic_terminal
 cargo run -p examples --example async_context_and_baggage
 cargo run -p examples --example log_to_event
 cargo run -p examples --example tracing_to_event
-cargo run -p examples --example periodic_snapshot
+cargo run -p examples --example otlp_collector
 ```
 
 Full documentation and language guides are available at [monotelemetry.io](https://monotelemetry.io).
 
 ## Minimum Rust version policy
 
-This workspace targets Rust Edition 2024, and its minimum supported `rustc` version (MSRV) is `1.91.0`.
+The workspace targets Rust Edition 2024 and supports Rust `1.91.0`. The PostgreSQL integration requires Rust `1.94.0`.
 
 The minimum supported Rust version may be increased in minor version updates (`0.y` while pre-1.0, or `1.y` after 1.0), and will not be raised in patch releases.
 

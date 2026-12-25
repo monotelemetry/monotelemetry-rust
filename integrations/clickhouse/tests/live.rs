@@ -79,7 +79,7 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
     sink.shutdown().await?;
     let bytes = client
         .query(
-            "SELECT time, name, source, context, body FROM events
+            "SELECT time, name, body, source, context FROM events
              WHERE context['run_id'] = ? AND source.service.:String = 'comments'
                AND source.node.primary.:Bool AND source.node.id.:Int64 = 3
              ORDER BY name",

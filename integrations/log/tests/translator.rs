@@ -17,7 +17,9 @@ use log::Log as _;
 use log::kv;
 use monotelemetry::Emitter;
 use monotelemetry::Event;
+use monotelemetry::FilterSink;
 use monotelemetry::MemorySink;
+use monotelemetry::NameFilterSink;
 use monotelemetry::Sink;
 use monotelemetry::Value;
 use monotelemetry_log::Translator;
@@ -36,7 +38,9 @@ fn typed_records_respect_native_severity_name_and_context() {
     let memory = MemorySink::new();
     let emitter = Emitter::builder()
         .source("service", "api")
-        .sink(Reentrant(memory.clone()).filter_name(|name| name == "log"))
+        .sink(NameFilterSink::new(Reentrant(memory.clone()), |name| {
+            name == "log"
+        }))
         .build();
     let entries = [
         ("n", kv::Value::from(7)),
@@ -115,11 +119,9 @@ fn all_levels_reach_sinks_and_override_conflicting_fields() {
     let selected = MemorySink::new();
     let translator = Translator::new();
     Emitter::builder()
-        .sink(
-            selected.clone().filter(|event| {
-                matches!(event.body.get("level"), Some(Value::Str("trace" | "warn")))
-            }),
-        )
+        .sink(FilterSink::new(selected.clone(), |event| {
+            matches!(event.body.get("level"), Some(Value::Str("trace" | "warn")))
+        }))
         .sink(memory.clone())
         .build()
         .scope()
@@ -180,7 +182,7 @@ fn filtering_and_formatting_cannot_emit_additional_events() {
         .args(args)
         .build();
     let named = Emitter::builder()
-        .sink(memory.clone().filter_name(|name| name == "done"))
+        .sink(NameFilterSink::new(memory.clone(), |name| name == "done"))
         .build();
     named.scope().run(|| {
         assert!(!translator.enabled(record.metadata()));
@@ -189,7 +191,7 @@ fn filtering_and_formatting_cannot_emit_additional_events() {
     assert_eq!(probe.0.get(), 0);
 
     let emitter = Emitter::builder()
-        .sink(memory.clone().filter(|event| {
+        .sink(FilterSink::new(memory.clone(), |event| {
             monotelemetry::event!("filtering");
             event.source.get("component").and_then(|v| v.as_str()) != Some("ignored")
         }))

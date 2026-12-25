@@ -22,7 +22,7 @@ use axum::http::Uri;
 use axum::routing::post;
 use monotelemetry::Emitter;
 use monotelemetry::Scope;
-use monotelemetry_otel::OtelSink;
+mod common;
 use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest;
 use opentelemetry_proto::tonic::common::v1::any_value::Value;
 use prost::Message;
@@ -67,8 +67,8 @@ fn exporter_traffic_does_not_generate_more_events() {
                             for resource in batch.resource_logs {
                                 let attrs = resource.resource.unwrap().attributes;
                                 for (key, expected) in [
-                                    ("service.name", "configured"),
-                                    ("cloud.region", "west"),
+                                    ("service.name", "comments"),
+                                    ("cloud.region", "east"),
                                     ("service.version", "1"),
                                 ] {
                                     let field = attrs.iter().find(|a| a.key == key).unwrap();
@@ -98,18 +98,18 @@ fn exporter_traffic_does_not_generate_more_events() {
         .source("service", "comments")
         .source("region", "east")
         .source("version", "1");
-    let sink = OtelSink::http(app.source_fields(), &endpoint).unwrap();
-    app.sink(sink.clone()).build().install().unwrap();
+    let (sink, provider) = common::collector(&app, &endpoint);
+    app.sink(sink).build().install().unwrap();
     monotelemetry_tracing::Translator::new().install().unwrap();
     monotelemetry_log::Translator::new().install().unwrap();
     monotelemetry::event!("comment.posted");
-    sink.flush().unwrap();
+    provider.force_flush().unwrap();
     assert_eq!(
         observed.recv_timeout(Duration::from_secs(3)).unwrap(),
         "comment.posted"
     );
-    sink.flush().unwrap();
-    sink.shutdown().unwrap();
+    provider.force_flush().unwrap();
+    provider.shutdown().unwrap();
     stop.send(()).unwrap();
     receiver.join().unwrap();
     assert_eq!(observed.into_iter().count(), 0);

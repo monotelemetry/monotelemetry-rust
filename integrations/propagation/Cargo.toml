@@ -13,11 +13,11 @@
 # limitations under the License.
 
 [package]
-name = "monotelemetry-w3c"
+name = "monotelemetry-propagation"
 version = "0.1.0"
 
 description = "W3C Baggage and Trace Context propagation for MonoTelemetry."
-documentation = "https://docs.rs/monotelemetry-w3c"
+documentation = "https://docs.rs/monotelemetry-propagation"
 keywords = ["observability", "baggage", "traceparent", "monotelemetry", "w3c"]
 
 categories.workspace = true
@@ -33,11 +33,13 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
-actix = ["dep:actix-http", "dep:actix-web", "dep:awc", "dep:monotelemetry"]
+actix = ["dep:actix-http", "dep:actix-web", "dep:awc", "dep:pin-project-lite"]
+otel = ["dep:opentelemetry"]
+poem = ["dep:http", "dep:http-body", "dep:pin-project-lite", "dep:poem"]
+reqwest = ["dep:async-trait", "dep:http", "dep:reqwest-middleware"]
 tower = [
   "dep:http",
   "dep:http-body",
-  "dep:monotelemetry",
   "dep:pin-project-lite",
   "dep:tower-layer",
   "dep:tower-service",
@@ -46,17 +48,21 @@ tower = [
 [dependencies]
 actix-http = { workspace = true, optional = true }
 actix-web = { workspace = true, optional = true }
+async-trait = { workspace = true, optional = true }
 awc = { workspace = true, optional = true }
+baggage = { workspace = true }
 http = { workspace = true, optional = true }
 http-body = { workspace = true, optional = true }
-monotelemetry = { workspace = true, optional = true }
-monotelemetry-baggage = { workspace = true }
+monotelemetry = { workspace = true }
+opentelemetry = { workspace = true, optional = true, features = ["trace"] }
 pin-project-lite = { workspace = true, optional = true }
+poem = { workspace = true, optional = true }
+reqwest-middleware = { workspace = true, optional = true }
 tower-layer = { workspace = true, optional = true }
 tower-service = { workspace = true, optional = true }
 
 [dev-dependencies]
-monotelemetry = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]
 workspace = true

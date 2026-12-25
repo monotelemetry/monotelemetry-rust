@@ -26,11 +26,9 @@ impl fmt::Display for TraceParentError {
 
 impl std::error::Error for TraceParentError {}
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct TraceParent {
-    trace_id: [u8; 32],
-    span_id: [u8; 16],
-    flags_hex: [u8; 2],
+    header: Box<str>,
     flags: u8,
 }
 
@@ -41,22 +39,18 @@ impl TraceParent {
         if !is_valid_hex_id(trace_id.as_bytes(), 32) || !is_valid_hex_id(span_id.as_bytes(), 16) {
             return None;
         }
-        const HEX: &[u8; 16] = b"0123456789abcdef";
-        let mut tid = [0u8; 32];
-        tid.copy_from_slice(trace_id.as_bytes());
-        let mut sid = [0u8; 16];
-        sid.copy_from_slice(span_id.as_bytes());
-        let flags_hex = [HEX[(flags >> 4) as usize], HEX[(flags & 0x0f) as usize]];
         Some(Self {
-            trace_id: tid,
-            span_id: sid,
-            flags_hex,
+            header: format!("00-{trace_id}-{span_id}-{flags:02x}").into_boxed_str(),
             flags,
         })
     }
 
     pub fn parse(header: &str) -> Option<Self> {
-        let mut parts = trim_http_ows(header).split('-');
+        let header = trim_http_ows(header);
+        if header.len() > 512 || !header.bytes().all(|b| b.is_ascii_graphic() && b != b',') {
+            return None;
+        }
+        let mut parts = header.splitn(5, '-');
         let version = parts.next()?;
         let trace_id = parts.next()?;
         let span_id = parts.next()?;
@@ -65,7 +59,9 @@ impl TraceParent {
         if version.len() != 2 || !is_lower_hex(version.as_bytes()) || version == "ff" {
             return None;
         }
-        if version == "00" && parts.next().is_some() {
+        if let Some(suffix) = parts.next()
+            && (version == "00" || suffix.is_empty())
+        {
             return None;
         }
         if !is_valid_hex_id(trace_id.as_bytes(), 32) || !is_valid_hex_id(span_id.as_bytes(), 16) {
@@ -75,25 +71,19 @@ impl TraceParent {
         if fb.len() != 2 || !is_lower_hex(fb) {
             return None;
         }
-        let flags = (lower_hex_nibble(fb[0])? << 4) | lower_hex_nibble(fb[1])?;
-        let mut tid = [0u8; 32];
-        tid.copy_from_slice(trace_id.as_bytes());
-        let mut sid = [0u8; 16];
-        sid.copy_from_slice(span_id.as_bytes());
+        let flags = u8::from_str_radix(flags_raw, 16).ok()?;
         Some(Self {
-            trace_id: tid,
-            span_id: sid,
-            flags_hex: [fb[0], fb[1]],
+            header: header.into(),
             flags,
         })
     }
 
     pub fn trace_id(&self) -> &str {
-        std::str::from_utf8(&self.trace_id).expect("validated lowercase ASCII hex")
+        &self.header[3..35]
     }
 
     pub fn span_id(&self) -> &str {
-        std::str::from_utf8(&self.span_id).expect("validated lowercase ASCII hex")
+        &self.header[36..52]
     }
 
     pub const fn flags(&self) -> u8 {
@@ -101,7 +91,7 @@ impl TraceParent {
     }
 
     pub fn flags_hex(&self) -> &str {
-        std::str::from_utf8(&self.flags_hex).expect("validated lowercase ASCII hex")
+        &self.header[53..55]
     }
 
     pub const fn is_sampled(&self) -> bool {
@@ -111,13 +101,7 @@ impl TraceParent {
 
 impl fmt::Display for TraceParent {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "00-{}-{}-{}",
-            self.trace_id(),
-            self.span_id(),
-            self.flags_hex()
-        )
+        f.write_str(&self.header)
     }
 }
 
@@ -147,10 +131,48 @@ fn is_valid_hex_id(bytes: &[u8], expected_len: usize) -> bool {
     bytes.len() == expected_len && is_lower_hex(bytes) && bytes.iter().any(|&b| b != b'0')
 }
 
-const fn lower_hex_nibble(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        _ => None,
+pub const MAX_STATE_BYTES: usize = 8192;
+
+pub fn valid_state(raw: &str) -> bool {
+    if raw.is_empty() || raw.len() > MAX_STATE_BYTES {
+        return false;
     }
+    let mut keys = Vec::new();
+    for member in raw.split(',') {
+        let member = trim_http_ows(member);
+        if member.is_empty() {
+            continue;
+        }
+        let Some((key, value)) = member.split_once('=') else {
+            return false;
+        };
+        if keys.len() == 32
+            || keys.contains(&key)
+            || key.len() > 256
+            || value.is_empty()
+            || value.len() > 256
+            || !value.bytes().all(|b| (32..=126).contains(&b) && b != b'=')
+        {
+            return false;
+        }
+        let valid = |s: &str| {
+            s.bytes()
+                .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-' | b'*' | b'/'))
+        };
+        if let Some((tenant, system)) = key.split_once('@') {
+            if tenant.len() > 241
+                || system.len() > 14
+                || !tenant.starts_with(|c: char| c.is_ascii_alphanumeric())
+                || !system.starts_with(|c: char| c.is_ascii_lowercase())
+                || !valid(tenant)
+                || !valid(system)
+            {
+                return false;
+            }
+        } else if !key.starts_with(|c: char| c.is_ascii_lowercase()) || !valid(key) {
+            return false;
+        }
+        keys.push(key);
+    }
+    !keys.is_empty()
 }

@@ -129,7 +129,7 @@ async fn binds_the_table_and_typed_events_in_one_insert() {
     assert_eq!(request["database"], "ANALYTICS");
     assert_eq!(request["schema"], "App");
     let sql = request["statement"].as_str().unwrap();
-    assert!(sql.starts_with("INSERT INTO IDENTIFIER(?) (time, name, source, context, body)"));
+    assert!(sql.starts_with("INSERT INTO IDENTIFIER(?) (time, name, body, source, context)"));
     assert!(sql.contains("TO_TIMESTAMP_NTZ(value:time::NUMBER, 9)"));
     assert!(sql.contains("FLATTEN(INPUT => PARSE_JSON(?))"));
     assert!(!sql.contains("archive"));
@@ -147,11 +147,11 @@ async fn binds_the_table_and_typed_events_in_one_insert() {
             {
                 "time": time.as_nanosecond(),
                 "name": "comment.'posted?",
+                "body": {"mentions": 3, "nested": nested},
                 "source": {"service": "comments", "version": "v2", "node": nested},
-                "context": {"user_id": "U7", "post_id": "P42"},
-                "body": {"mentions": 3, "nested": nested}
+                "context": {"user_id": "U7", "post_id": "P42"}
             },
-            {"time": -1, "name": "comment.posted", "source": {}, "context": {}, "body": {}}
+            {"time": -1, "name": "comment.posted", "body": {}, "source": {}, "context": {}}
         ])
     );
     assert!(requests.try_recv().is_err());

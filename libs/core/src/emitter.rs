@@ -21,7 +21,6 @@ use serde_json::Map;
 use serde_json::Value as Json;
 use smallvec::SmallVec;
 
-use crate::Baggage;
 use crate::Event;
 use crate::Fields;
 use crate::Scope;
@@ -31,7 +30,7 @@ use crate::Value;
 use crate::scope::Emitting;
 use crate::scope::Origin;
 
-pub(crate) static GLOBAL: OnceLock<Scope> = OnceLock::new();
+pub(crate) static GLOBAL: OnceLock<Emitter> = OnceLock::new();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SetGlobalEmitterError;
@@ -64,14 +63,11 @@ impl Emitter {
     }
 
     pub fn scope(&self) -> Scope {
-        Scope::map_current(|scope| scope.with_emitter(self))
-            .unwrap_or_else(|| Scope::new(self.clone()))
+        Scope::for_emitter(self.clone())
     }
 
     pub fn install(&self) -> Result<(), SetGlobalEmitterError> {
-        GLOBAL
-            .set(Scope::new(self.clone()))
-            .map_err(|_| SetGlobalEmitterError)
+        GLOBAL.set(self.clone()).map_err(|_| SetGlobalEmitterError)
     }
 
     pub(crate) fn enabled(&self) -> bool {
@@ -80,16 +76,16 @@ impl Emitter {
 
     pub(crate) fn prepare<'a>(
         &'a self,
-        context: &'a Baggage,
+        scope: &'a Scope,
         name: &'static str,
     ) -> Option<PendingEvent<'a>> {
-        let _guard = Emitting::enter(Origin::Event)?;
+        let _guard = Emitting::enter(Origin::Event, None)?;
         let mut sinks = self.0.sinks.iter();
         let first = sinks.find(|sink| sink.enabled(name))?;
         Some(PendingEvent {
             name,
             source: &self.0.source,
-            context,
+            scope,
             first: first.as_ref(),
             rest: sinks.as_slice(),
         })
@@ -99,7 +95,7 @@ impl Emitter {
 pub struct PendingEvent<'a> {
     name: &'static str,
     source: &'a Map<String, Json>,
-    context: &'a Baggage,
+    scope: &'a Scope,
     first: &'a dyn Sink,
     rest: &'a [Box<dyn Sink>],
 }
@@ -117,7 +113,7 @@ impl PendingEvent<'_> {
         time: Timestamp,
         origin: Origin,
     ) {
-        let Some(_guard) = Emitting::enter(origin) else {
+        let Some(_guard) = Emitting::enter(origin, Some(self.scope)) else {
             return;
         };
         let mut source: SmallVec<[(&str, Value<'_>); 8]> =
@@ -140,7 +136,7 @@ impl PendingEvent<'_> {
             time,
             name: self.name,
             source: Fields(&source),
-            context: self.context,
+            context: self.scope.context(),
             body,
         };
         self.first.emit(&event);

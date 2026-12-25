@@ -18,7 +18,7 @@ use monotelemetry::Emitter;
 use monotelemetry::InScope;
 use monotelemetry::MemorySink;
 use monotelemetry::Scope;
-use monotelemetry_w3c::Propagator;
+use monotelemetry_propagation::Propagator;
 use tokio::net::TcpListener;
 use tokio_stream::Stream;
 use tokio_stream::StreamExt;
@@ -72,7 +72,7 @@ async fn grpc_isolates_concurrent_calls_and_reuses_the_channel() {
         .build()
         .scope()
         .with("tenant_id", "local");
-    let server_layer = Propagator::new(["request_id", "tenant_id", "private"]).server_layer(local);
+    let server_layer = Propagator::new().server_layer(local);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint =
         Endpoint::from_shared(format!("http://{}", listener.local_addr().unwrap())).unwrap();
@@ -83,7 +83,7 @@ async fn grpc_isolates_concurrent_calls_and_reuses_the_channel() {
             .serve_with_incoming(TcpListenerStream::new(listener)),
     );
     let channel = endpoint.connect().await.unwrap();
-    let client_layer = Propagator::new(["request_id", "tenant_id", "debug"]).client_layer();
+    let client_layer = Propagator::new().client_layer();
     let client = HealthClient::new(client_layer.layer(channel));
     let check = |service: &'static str| {
         let mut client = client.clone();
@@ -97,8 +97,8 @@ async fn grpc_isolates_concurrent_calls_and_reuses_the_channel() {
         }
     };
     let parent = Scope::current()
-        .with("private", "client only")
-        .with("debug", "rejected by server")
+        .with("project_id", "p1")
+        .with("user_id", "U7")
         .with("tenant_id", "remote");
     tokio::join!(
         check("a").with_scope(parent.with("request_id", "a,1")),
@@ -113,7 +113,7 @@ async fn grpc_isolates_concurrent_calls_and_reuses_the_channel() {
         assert_eq!(event.source["service"], "health");
         assert_eq!(event.context.get("request_id"), expected);
         assert_eq!(event.context.get("tenant_id"), Some("local"));
-        assert_eq!(event.context.len(), 1 + usize::from(expected.is_some()));
+        assert_eq!(event.context.len(), 1 + 3 * usize::from(expected.is_some()));
     }
 
     let mut client = client;
@@ -138,6 +138,8 @@ async fn grpc_isolates_concurrent_calls_and_reuses_the_channel() {
         assert_eq!(event.source["service"], "health");
         assert_eq!(event.context.get("request_id"), Some("C9"));
         assert_eq!(event.context.get("tenant_id"), Some("local"));
-        assert_eq!(event.context.len(), 2);
+        assert_eq!(event.context.get("user_id"), Some("U7"));
+        assert_eq!(event.context.get("project_id"), Some("p1"));
+        assert_eq!(event.context.len(), 4);
     }
 }

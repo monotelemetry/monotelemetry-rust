@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::any::Any;
 use std::cell::RefCell;
-use std::fmt;
 use std::future::Future;
 use std::marker::PhantomData;
 use std::pin::Pin;
@@ -30,9 +30,16 @@ use crate::Fields;
 use crate::PendingEvent;
 use crate::emitter::GLOBAL;
 
+type Propagation = Arc<dyn Any + Send + Sync>;
+
+struct Emission {
+    origin: Origin,
+    propagation: Option<Propagation>,
+}
+
 thread_local! {
-    static CURRENT: RefCell<Vec<Option<Scope>>> = const { RefCell::new(Vec::new()) };
-    static EMITTING: RefCell<Option<Origin>> = const { RefCell::new(None) };
+    static CURRENT: RefCell<Vec<(u64, Binding)>> = const { RefCell::new(Vec::new()) };
+    static EMITTING: RefCell<Option<Emission>> = const { RefCell::new(None) };
 }
 
 #[derive(Clone)]
@@ -45,20 +52,26 @@ pub enum Origin {
 }
 
 pub fn origin() -> Origin {
-    EMITTING.with_borrow(Clone::clone).unwrap_or(Origin::Event)
+    EMITTING.with_borrow(|current| match current {
+        Some(emission) => emission.origin.clone(),
+        None => Origin::Event,
+    })
 }
 
 pub(crate) struct Emitting;
 
 impl Emitting {
-    pub fn enter(origin: Origin) -> Option<Self> {
+    pub fn enter(origin: Origin, scope: Option<&Scope>) -> Option<Self> {
         EMITTING
             .try_with(|slot| {
                 let mut active = slot.borrow_mut();
                 if active.is_some() {
                     return None;
                 }
-                *active = Some(origin);
+                *active = Some(Emission {
+                    origin,
+                    propagation: scope.and_then(|scope| scope.binding.propagation.clone()),
+                });
                 Some(Self)
             })
             .ok()?
@@ -74,68 +87,119 @@ impl Drop for Emitting {
 #[derive(Clone, Default)]
 #[must_use = "Scope is immutable. Run or bind work with the returned scope."]
 pub struct Scope {
-    emitter: Emitter,
+    binding: Binding,
     context: Baggage,
+}
+
+#[derive(Clone, Default)]
+struct Binding {
+    emitter: Emitter,
+    propagation: Option<Propagation>,
+}
+
+impl Binding {
+    #[inline]
+    fn current() -> Option<Self> {
+        let local = CURRENT
+            .try_with(|slot| slot.borrow().last().map(|(_, binding)| binding.clone()))
+            .ok()?;
+        if local.is_some() {
+            return local;
+        }
+        GLOBAL.get().map(|emitter| Self {
+            emitter: emitter.clone(),
+            propagation: None,
+        })
+    }
+
+    fn current_propagation() -> Option<Propagation> {
+        CURRENT
+            .try_with(|slot| {
+                let stack = slot.borrow();
+                let (_, binding) = stack.last()?;
+                binding.propagation.clone()
+            })
+            .ok()?
+    }
+}
+
+pub fn set_propagation<T: Any + Send + Sync>(scope: &mut Scope, value: Option<T>) {
+    scope.binding.propagation = value.map(|value| Arc::new(value) as Propagation);
+}
+
+pub fn propagation<T: Any + Send + Sync>(scope: &Scope) -> Option<&T> {
+    scope.binding.propagation.as_ref()?.downcast_ref()
+}
+
+pub fn event_propagation<T: Any + Send + Sync>() -> Option<Arc<T>> {
+    let value = EMITTING.with_borrow(|current| match current {
+        Some(emission) => emission.propagation.clone(),
+        None => Binding::current_propagation(),
+    });
+    value?.downcast().ok()
 }
 
 #[must_use = "Keep the guard alive for the synchronous scope. Drop it before awaiting."]
 pub struct ScopeGuard {
-    index: Option<usize>,
+    _baggage: baggage::BaggageGuard,
+    _binding: BindingGuard,
+}
+
+struct BindingGuard {
+    id: Option<u64>,
     thread: PhantomData<Rc<()>>,
 }
 
-impl Drop for ScopeGuard {
+impl Drop for BindingGuard {
     fn drop(&mut self) {
-        let Some(index) = self.index else {
+        let Some(id) = self.id else {
             return;
         };
         let _ = CURRENT.try_with(|slot| {
             let mut stack = slot.borrow_mut();
-            let scope = stack[index].take();
-            while matches!(stack.last(), Some(None)) {
-                stack.pop();
-            }
-            scope
+            let index = stack.iter().rposition(|(active, _)| *active == id)?;
+            Some(stack.remove(index))
         });
     }
 }
 
 impl Scope {
-    pub(crate) fn new(emitter: Emitter) -> Self {
+    pub(crate) fn for_emitter(emitter: Emitter) -> Self {
         Self {
-            emitter,
-            context: Baggage::default(),
+            binding: Binding {
+                emitter,
+                propagation: Binding::current_propagation(),
+            },
+            context: Baggage::current(),
         }
     }
 
+    #[inline]
     pub fn current() -> Self {
-        Self::map_current(Clone::clone).unwrap_or_default()
+        Self {
+            binding: Binding::current().unwrap_or_default(),
+            context: Baggage::current(),
+        }
     }
 
+    #[inline]
     pub fn current_if_enabled() -> Option<Self> {
         if EMITTING.try_with(|slot| slot.borrow().is_some()).ok()? {
             return None;
         }
-        Self::map_current(|scope| scope.emitter.enabled().then(|| scope.clone()))?
+        let binding = Binding::current()?;
+        if !binding.emitter.enabled() {
+            return None;
+        }
+        Some(Self {
+            binding,
+            context: Baggage::current(),
+        })
     }
 
     pub fn suppress<R>(f: impl FnOnce() -> R) -> R {
-        let _guard = Emitting::enter(Origin::Event);
+        let _guard = Emitting::enter(Origin::Event, None);
         f()
-    }
-
-    pub(crate) fn map_current<T>(select: impl FnOnce(&Self) -> T) -> Option<T> {
-        CURRENT
-            .try_with(|slot| {
-                let active = slot.borrow();
-                active
-                    .last()
-                    .and_then(Option::as_ref)
-                    .or_else(|| GLOBAL.get())
-                    .map(select)
-            })
-            .ok()
-            .flatten()
     }
 
     pub fn context(&self) -> &Baggage {
@@ -144,20 +208,27 @@ impl Scope {
 
     pub fn with_context(&self, context: Baggage) -> Self {
         Self {
-            emitter: self.emitter.clone(),
+            binding: self.binding.clone(),
             context,
         }
     }
 
     pub fn with_emitter(&self, emitter: &Emitter) -> Self {
         Self {
-            emitter: emitter.clone(),
+            binding: Binding {
+                emitter: emitter.clone(),
+                propagation: self.binding.propagation.clone(),
+            },
             context: self.context.clone(),
         }
     }
 
-    pub fn with(&self, key: impl AsRef<str>, value: impl fmt::Display) -> Self {
-        self.with_context(self.context.with(key, value))
+    pub fn with(&self, key: impl AsRef<str>, value: impl AsRef<str>) -> Self {
+        let key = key.as_ref();
+        if key.is_empty() {
+            return self.clone();
+        }
+        self.with_context(self.context.clone().with(key, value.as_ref()))
     }
 
     pub fn get(&self, key: &str) -> Option<&str> {
@@ -165,15 +236,18 @@ impl Scope {
     }
 
     pub fn enter(&self) -> ScopeGuard {
-        let index = CURRENT.try_with(|slot| {
+        let id = CURRENT.try_with(|slot| {
             let mut stack = slot.borrow_mut();
-            let index = stack.len();
-            stack.push(Some(self.clone()));
-            index
+            let id = stack.last().map_or(0, |(id, _)| id + 1);
+            stack.push((id, self.binding.clone()));
+            id
         });
         ScopeGuard {
-            index: index.ok(),
-            thread: PhantomData,
+            _baggage: self.context.enter(),
+            _binding: BindingGuard {
+                id: id.ok(),
+                thread: PhantomData,
+            },
         }
     }
 
@@ -183,7 +257,7 @@ impl Scope {
     }
 
     pub fn prepare(&self, name: &'static str) -> Option<PendingEvent<'_>> {
-        self.emitter.prepare(&self.context, name)
+        self.binding.emitter.prepare(self, name)
     }
 
     pub fn emit(&self, name: &'static str, body: Fields<'_>) {

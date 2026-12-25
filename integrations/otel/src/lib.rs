@@ -34,7 +34,6 @@ pub use opentelemetry_sdk;
 use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::logs::SdkLogger;
 use opentelemetry_sdk::logs::SdkLoggerProvider;
-use opentelemetry_sdk::resource::EnvResourceDetector;
 use serde_json::Map;
 use serde_json::Value;
 
@@ -43,12 +42,10 @@ mod span;
 #[cfg(feature = "trace")]
 pub use self::span::SpanEvents;
 
-#[cfg(feature = "otlp")]
-mod http;
-
 #[derive(Clone, Debug)]
 pub struct OtelSink {
     logger: SdkLogger,
+    #[cfg(feature = "trace")]
     provider: SdkLoggerProvider,
     resource: Option<Resource>,
 }
@@ -57,6 +54,7 @@ impl OtelSink {
     pub fn new(scope: InstrumentationScope, provider: SdkLoggerProvider) -> Self {
         Self {
             logger: provider.logger_with_scope(scope),
+            #[cfg(feature = "trace")]
             provider,
             resource: None,
         }
@@ -65,14 +63,6 @@ impl OtelSink {
     pub fn with_resource(mut self, resource: Resource) -> Self {
         self.resource = Some(resource);
         self
-    }
-
-    pub fn flush(&self) -> opentelemetry_sdk::error::OTelSdkResult {
-        self.provider.force_flush()
-    }
-
-    pub fn shutdown(&self) -> opentelemetry_sdk::error::OTelSdkResult {
-        self.provider.shutdown()
     }
 }
 
@@ -123,15 +113,9 @@ pub fn resource(source: &Map<String, Value>) -> Resource {
             }
         }
     }
-    let mut builder = Resource::builder()
+    Resource::builder_empty()
         .with_attributes(attributes)
-        .with_detector(Box::new(EnvResourceDetector::new()));
-    if let Ok(name) = std::env::var("OTEL_SERVICE_NAME")
-        && !name.is_empty()
-    {
-        builder = builder.with_service_name(name);
-    }
-    builder.build()
+        .build()
 }
 
 impl Sink for OtelSink {
@@ -142,12 +126,17 @@ impl Sink for OtelSink {
     fn emit(&self, event: &Event<'_>) {
         const MAX_DEPTH: u8 = 24;
 
+        let origin = monotelemetry::__private::origin();
+        if matches!(origin, Origin::Log { .. })
+            && std::thread::current().name() == Some("reqwest-internal-sync-runtime")
+        {
+            return;
+        }
         let mut record = self.logger.create_log_record();
         record.set_timestamp(event.time.into());
         record.set_event_name(event.name);
         record.set_body(event.name.into());
 
-        let origin = monotelemetry::__private::origin();
         let mut body = HashMap::with_capacity(event.body.len());
         for (key, field) in event.body.unique() {
             body.insert(
@@ -201,6 +190,9 @@ impl Sink for OtelSink {
             if matches!(source.get("component"), Some(AnyValue::String(value)) if value.as_str() == original.scope.name())
             {
                 source.remove("component");
+            }
+            if !original.flat && context.span().span_context().is_valid() {
+                body.remove("trace_flags");
             }
             let attrs = if original.flat {
                 Some(&mut body)

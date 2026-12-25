@@ -23,12 +23,10 @@ use monotelemetry::Event;
 use monotelemetry::Scope;
 use monotelemetry::Sink;
 use monotelemetry::Value;
-use monotelemetry_batch::attach_trace;
 pub use scopedb_client;
 use scopedb_client::AppendDeliveryReport;
 use scopedb_client::AppendFailurePolicy;
 use scopedb_client::AppendStream;
-use scopedb_client::AppendStreamBuilder;
 use scopedb_client::AppendStreamStats;
 use scopedb_client::Error;
 use scopedb_client::Table;
@@ -43,15 +41,14 @@ pub struct ScopeDBSink {
 
 impl ScopeDBSink {
     pub fn new(table: Table) -> io::Result<Self> {
-        Self::from_builder(
-            table
-                .append_stream()
-                .failure_policy(AppendFailurePolicy::Continue)
-                .attempt_timeout(Duration::from_secs(5)),
-        )
-    }
-
-    pub fn from_builder(builder: AppendStreamBuilder) -> io::Result<Self> {
+        let builder = table
+            .append_stream()
+            .failure_policy(AppendFailurePolicy::Continue)
+            .max_batch_rows(256)
+            .flush_interval(Duration::from_millis(200))
+            .channel_capacity(2048)
+            .max_buffered_bytes(8 * 1024 * 1024)
+            .attempt_timeout(Duration::from_secs(5));
         let (ready, started) = mpsc::sync_channel(1);
         let (stop, mut stopping) = tokio::sync::mpsc::channel(1);
         thread::Builder::new()
@@ -101,12 +98,6 @@ impl ScopeDBSink {
 
 impl Sink for ScopeDBSink {
     fn emit(&self, event: &Event<'_>) {
-        let mut context = event.context.clone();
-        attach_trace(&mut context);
-        let event = &Event {
-            context: &context,
-            ..*event
-        };
         if event.body.iter().all(|(_, value)| match value {
             Value::Uint(n) => i64::try_from(n).is_ok(),
             Value::Object(_) | Value::Array(_) | Value::Serde(_) => false,

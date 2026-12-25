@@ -55,7 +55,7 @@ async fn preserves_typed_events_and_supports_field_queries() {
     let stored: String = db
         .query_row(
             "SELECT to_json(e) FROM (
-                 SELECT strftime(time, '%Y-%m-%dT%H:%M:%S.%nZ') AS time, name, source, context, body
+                 SELECT strftime(time, '%Y-%m-%dT%H:%M:%S.%nZ') AS time, name, body, source, context
                  FROM events
                  WHERE name = 'comment.posted' AND context.user_id = 'U1'
              ) e",

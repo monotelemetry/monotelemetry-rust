@@ -33,11 +33,10 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
+baggage = { workspace = true, features = ["serde"] }
 erased-serde = { workspace = true }
-fastrand = { workspace = true }
 futures-core = { workspace = true }
 jiff = { workspace = true }
-monotelemetry-baggage = { workspace = true, features = ["serde"] }
 monotelemetry-macros = { workspace = true }
 pin-project-lite = { workspace = true }
 serde = { workspace = true, features = ["derive"] }

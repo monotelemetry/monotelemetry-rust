@@ -27,15 +27,14 @@ rust-version = "1.91.0"
 
 [workspace.dependencies]
 # Workspace dependencies
+baggage = { git = "https://github.com/fast/baggage.git", rev = "9fda41869354d3f5d708c8f1237238ba6f194f8d" }
 monotelemetry = { version = "0.1.0", path = "libs/core" }
-monotelemetry-baggage = { version = "0.1.0", path = "libs/baggage" }
 monotelemetry-batch = { version = "0.1.0", path = "libs/batch" }
 monotelemetry-log = { version = "0.1.0", path = "integrations/log" }
 monotelemetry-macros = { version = "0.1.0", path = "libs/macros" }
 monotelemetry-otel = { version = "0.1.0", path = "integrations/otel" }
-monotelemetry-snapshot = { version = "0.1.0", path = "integrations/snapshot" }
+monotelemetry-propagation = { version = "0.1.0", path = "integrations/propagation" }
 monotelemetry-tracing = { version = "0.1.0", path = "integrations/tracing" }
-monotelemetry-w3c = { version = "0.1.0", path = "integrations/w3c" }
 
 # Crates.io dependencies
 actix-http = { version = "3.22.0", default-features = false }
@@ -53,12 +52,12 @@ duckdb = { version = "1.20001.0" }
 erased-serde = { version = "0.4.12", default-features = false, features = [
   "std",
 ] }
-fastrand = { version = "2.5.0" }
 flate2 = { version = "1.1.10", default-features = false, features = [
   "rust_backend",
 ] }
 flume = { version = "0.12.0", default-features = false, features = ["async"] }
 futures-core = { version = "0.3.34", default-features = false }
+gcp_auth = { version = "0.12.7" }
 http = { version = "1.6.0" }
 http-body = { version = "1.1.0" }
 hyper-util = { version = "0.1.22", default-features = false }
@@ -70,7 +69,6 @@ log = { version = "0.4.35", default-features = false }
 opentelemetry = { version = "0.33.1", default-features = false, features = [
   "logs",
 ] }
-opentelemetry-http = { version = "0.33.1", default-features = false }
 opentelemetry-otlp = { version = "0.33.1", default-features = false, features = [
   "http-proto",
   "logs",
@@ -83,12 +81,21 @@ opentelemetry_sdk = { version = "0.33.1", default-features = false, features = [
   "logs",
 ] }
 pin-project-lite = { version = "0.2.19" }
+poem = { version = "3.1.12", default-features = false }
+pqb = { version = "0.1.4" }
 prost = { version = "0.14.1", default-features = false, features = ["std"] }
 reqwest = { version = "0.13.5", default-features = false }
+reqwest-middleware = { version = "0.5.2", default-features = false }
 scopedb-client = { version = "0.8.0" }
 serde = { version = "1.0.229", default-features = false, features = ["std"] }
 serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 smallvec = { version = "1.16.0" }
+sqlx = { version = "0.9.1", default-features = false, features = [
+  "json",
+  "postgres",
+  "runtime-tokio",
+  "tls-rustls-ring-webpki",
+] }
 tokio = { version = "1.53.3", default-features = false }
 tokio-stream = { version = "0.1.19", default-features = false }
 tonic = { version = "0.14.6", default-features = false }

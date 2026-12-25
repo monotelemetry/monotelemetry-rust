@@ -84,6 +84,12 @@ async fn slow_writer_bounds_the_queue_and_drains_after_cancelled_shutdown() {
     let (resume, gate) = mpsc::channel();
     let mut blocked = true;
     let batch = Batch::new("test-writer", move |events| {
+        if !blocked {
+            assert!(events.len() <= 256);
+            for event in events {
+                assert!(event.body["i"].as_u64().unwrap() < 2048);
+            }
+        }
         sent.send(events.len()).unwrap();
         if blocked {
             blocked = false;

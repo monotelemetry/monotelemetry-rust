@@ -58,7 +58,7 @@ impl ClickHouseSink {
         let mut runtime = None;
         let batch = Batch::new("monotelemetry-clickhouse", move |events| {
             const TIMEOUT: Duration = Duration::from_secs(5);
-            const INSERT: &str = "INSERT INTO {table:Identifier} (time, name, source, context, body) \
+            const INSERT: &str = "INSERT INTO {table:Identifier} (time, name, body, source, context) \
                                   FORMAT JSONEachRow";
             let mut data = Vec::new();
             for event in events {

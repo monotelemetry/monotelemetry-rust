@@ -17,10 +17,10 @@ use std::env;
 use monotelemetry::Emitter;
 use monotelemetry::MemorySink;
 use monotelemetry::Timestamp;
+use monotelemetry_propagation::Propagator;
 use monotelemetry_scopedb::ScopeDBSink;
 use monotelemetry_scopedb::scopedb_client::Client;
 use monotelemetry_scopedb::scopedb_client::Value;
-use monotelemetry_w3c::Propagator;
 
 #[tokio::test]
 #[ignore]
@@ -58,12 +58,12 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
         log::warn!(target: "comments", "moderation pending");
     });
     assert_eq!(sink.flush().await?.committed_rows, 2);
-    let propagator = Propagator::new(["run_id", "post_id", "user_id"]);
-    let headers = propagator.inject(comments.context());
+    let propagator = Propagator::new();
+    let headers = propagator.inject(&comments);
     let indexer = emitter("indexer").scope();
-    let incoming = propagator.extract(indexer.context(), headers.baggage.as_deref(), None);
-    assert_eq!(incoming.get("session_id"), None);
-    indexer.with_context(incoming).run(|| {
+    let incoming = propagator.extract(&indexer, headers.baggage.as_deref(), None, None);
+    assert_eq!(incoming.get("session_id"), Some("S1"));
+    incoming.run(|| {
         let _span = tracing::info_span!("index", shard = 7).entered();
         tracing::info!(name: "comment.indexed", tokens = 12);
     });
@@ -71,7 +71,7 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(sink.stats().committed_rows, 5);
     let rows = client
         .query(format!(
-            "FROM {} WHERE context['run_id'] = '{run_id}' SELECT time, name, source, context, body",
+            "FROM {} WHERE context['run_id'] = '{run_id}' SELECT time, name, body, source, context",
             table.identifier()
         ))
         .await?
@@ -88,7 +88,7 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
         if event.name == "comment.posted" {
             json["body"]["ids"][0] = u64::MAX.to_string().into();
         }
-        for field in ["source", "context", "body"] {
+        for field in ["body", "source", "context"] {
             let Value::Object(raw) = &row[field] else {
                 panic!("expected object in {field}")
             };

@@ -20,7 +20,7 @@ use monotelemetry::InScope;
 use monotelemetry::JsonSink;
 use monotelemetry::MemorySink;
 use monotelemetry::Scope;
-use monotelemetry_w3c::Propagator;
+use monotelemetry_propagation::Propagator;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
@@ -37,8 +37,8 @@ async fn main() {
     let request = gateway
         .scope()
         .with("query_id", "q42")
-        .with("session_id", "local");
-    execute(worker).with_scope(request).await;
+        .with("session_id", "s7");
+    execute(worker.scope()).with_scope(request).await;
 
     let events = output.take();
     assert_eq!(events.len(), 3);
@@ -46,26 +46,23 @@ async fn main() {
     assert_eq!(events[1].source["service"], "worker");
     assert_eq!(events[1].context.get("query_id"), Some("q42"));
     assert_eq!(events[1].context.get("partition_id"), Some("scan-7"));
-    assert_eq!(events[1].context.get("session_id"), None);
+    assert_eq!(events[1].context.get("session_id"), Some("s7"));
     assert_eq!(events[2].context, events[0].context);
     assert_eq!(events[2].body["outcome"], "ok");
 }
 
-async fn execute(worker: Emitter) {
+async fn execute(worker: Scope) {
     let start = Instant::now();
     monotelemetry::event!("query.started");
-    let propagation = Propagator::new(["query_id"]);
-    let headers = propagation.inject(Scope::current().context());
+    let propagation = Propagator::new();
+    let headers = propagation.inject(&Scope::current());
     let remote = propagation.extract(
-        &Baggage::new(),
+        &worker,
         headers.baggage.as_deref(),
         headers.traceparent.as_deref(),
+        headers.tracestate.as_deref(),
     );
-    let scan = worker
-        .scope()
-        .with_context(remote)
-        .with("partition_id", "scan-7");
-    let result = tokio::spawn(read_partition().with_scope(scan)).await;
+    let result = tokio::spawn(read_partition().with_scope(remote)).await;
     let outcome = if result.is_ok() { "ok" } else { "failed" };
     monotelemetry::event!(
         "query.finished",
@@ -76,6 +73,7 @@ async fn execute(worker: Emitter) {
 
 async fn read_partition() {
     tokio::task::yield_now().await;
+    let _partition = Baggage::current().with("partition_id", "scan-7").enter();
     let rows = 1024;
     let read_bytes = 8192;
     monotelemetry::event!("partition.read", rows, read_bytes);

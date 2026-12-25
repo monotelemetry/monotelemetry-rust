@@ -15,9 +15,9 @@
 use monotelemetry::Emitter;
 use monotelemetry::InScope;
 use monotelemetry::MemorySink;
+use monotelemetry::NameFilterSink;
 use monotelemetry::Scope;
 use monotelemetry::SetGlobalEmitterError;
-use monotelemetry::Sink;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn global_emitter_is_only_used_outside_explicit_scopes() {
@@ -29,7 +29,7 @@ async fn global_emitter_is_only_used_outside_explicit_scopes() {
         .build();
     let local = MemorySink::new();
     let scoped = Emitter::builder()
-        .sink(local.clone().filter_name(|name| name == "setup"))
+        .sink(NameFilterSink::new(local.clone(), |name| name == "setup"))
         .build();
     scoped.scope().with("request_id", "setup").run(|| {
         app.install().unwrap();

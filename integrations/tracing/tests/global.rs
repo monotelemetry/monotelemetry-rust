@@ -13,8 +13,9 @@
 // limitations under the License.
 
 use monotelemetry::Emitter;
+use monotelemetry::FilterSink;
 use monotelemetry::MemorySink;
-use monotelemetry::Sink;
+use monotelemetry::NameFilterSink;
 use monotelemetry::Value;
 use monotelemetry_tracing::Translator;
 use tracing_log::LogTracer;
@@ -26,19 +27,17 @@ fn only_name_filters_skip_evaluation_and_forwarded_logs_arrive_once() {
     let memory = MemorySink::new();
     let emitter = Emitter::builder()
         .source("service", "api")
-        .sink(
-            memory
-                .clone()
-                .filter_name(|name| matches!(name, "retry" | "log"))
-                .filter(|event| {
-                    let _span = tracing::info_span!("filter").entered();
-                    tracing::warn!(target: "storage", "filtering");
-                    matches!(
-                        event.source.get("component").and_then(|v| v.as_str()),
-                        Some("storage" | "storage::retry")
-                    ) && matches!(event.body.get("level"), Some(Value::Str("warn")))
-                }),
-        )
+        .sink(FilterSink::new(
+            NameFilterSink::new(memory.clone(), |name| matches!(name, "retry" | "log")),
+            |event| {
+                let _span = tracing::info_span!("filter").entered();
+                tracing::warn!(target: "storage", "filtering");
+                matches!(
+                    event.source.get("component").and_then(|v| v.as_str()),
+                    Some("storage" | "storage::retry")
+                ) && matches!(event.body.get("level"), Some(Value::Str("warn")))
+            },
+        ))
         .build();
     emitter.scope().with("request_id", "req-42").run(|| {
         let span = tracing::info_span!("session", tenant = "acme", phase = tracing::field::Empty);

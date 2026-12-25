@@ -21,6 +21,7 @@ use std::time::Instant;
 use monotelemetry::Emitter;
 use monotelemetry::Event;
 use monotelemetry::JsonSink;
+use monotelemetry::NameFilterSink;
 use monotelemetry::Scope;
 use monotelemetry::Sink;
 
@@ -79,7 +80,10 @@ fn main() {
 
     let emitter = Emitter::builder()
         .source("service", "query")
-        .sink(CountingSink(AtomicU64::new(0)).filter_name(|name| name != "query.plan"))
+        .sink(NameFilterSink::new(
+            CountingSink(AtomicU64::new(0)),
+            |name| name != "query.plan",
+        ))
         .build();
     let query = emitter.scope().with("query_id", "q42");
     query.run(|| {
@@ -108,7 +112,7 @@ fn main() {
         });
 
         bench("context_with_field", 100_000, || {
-            let _ = black_box(query.with("fragment_id", black_box(42)));
+            let _ = black_box(query.with("fragment_id", black_box("42")));
         });
     });
 
@@ -118,14 +122,14 @@ fn main() {
     }
     let mut request = worker.build().scope();
     for i in 0..16 {
-        request = request.with(format!("field_{i}"), i);
+        request = request.with(format!("field_{i}"), i.to_string());
     }
     request.run(|| {
         bench("event_with_large_source", 500_000, || {
             monotelemetry::event!("partition.read", rows = black_box(42u64));
         });
         bench("extend_large_context", 100_000, || {
-            let _ = black_box(request.with("fragment_id", black_box(42)));
+            let _ = black_box(request.with("fragment_id", black_box("42")));
         });
     });
 

@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::cell::Cell;
 use std::io::Read as _;
 use std::time::Duration;
 
@@ -20,19 +19,12 @@ use flate2::read::GzDecoder;
 use monotelemetry::Emitter;
 use monotelemetry::InScope;
 use monotelemetry::MemorySink;
-use monotelemetry::Scope;
-use monotelemetry::Sink;
 use monotelemetry_otel::OtelSink;
 use monotelemetry_otel::opentelemetry::Context;
-use monotelemetry_otel::opentelemetry::ContextGuard;
 use monotelemetry_otel::opentelemetry::InstrumentationScope;
 use monotelemetry_otel::opentelemetry_sdk::logs::SdkLoggerProvider;
-use monotelemetry_w3c::Propagator;
-use opentelemetry_http::Bytes;
-use opentelemetry_http::HttpClient;
-use opentelemetry_http::HttpError;
-use opentelemetry_http::Request;
-use opentelemetry_http::Response;
+use monotelemetry_propagation::Propagator;
+use monotelemetry_propagation::TraceIdSink;
 use opentelemetry_otlp::Compression;
 use opentelemetry_otlp::LogExporter;
 use opentelemetry_otlp::WithExportConfig as _;
@@ -48,27 +40,9 @@ use tokio::io::AsyncWriteExt as _;
 use tokio::io::BufReader;
 use tokio::net::TcpListener;
 use tokio::net::TcpStream;
-use tokio::runtime::Builder;
-use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 
 const TIMEOUT: Duration = Duration::from_secs(3);
-
-#[derive(Debug)]
-struct OnRuntime {
-    client: reqwest::Client,
-    handle: Handle,
-}
-
-#[async_trait::async_trait]
-impl HttpClient for OnRuntime {
-    async fn send_bytes(&self, request: Request<Bytes>) -> Result<Response<Bytes>, HttpError> {
-        let client = self.client.clone();
-        self.handle
-            .spawn(async move { client.send_bytes(request).await })
-            .await?
-    }
-}
 
 fn http_client() -> reqwest::Client {
     reqwest::Client::builder()
@@ -149,36 +123,14 @@ async fn receive(stream: TcpStream, records: &mut Vec<LogRecord>) {
     io.get_mut().write_all(response).await.unwrap();
 }
 
-fn main() {
-    thread_local! {
-        static SUPPRESSION: Cell<Option<ContextGuard>> = const { Cell::new(None) };
-    }
-
-    let export = Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .on_thread_start(|| SUPPRESSION.set(Some(Context::enter_telemetry_suppressed_scope())))
-        .on_thread_stop(|| drop(SUPPRESSION.take()))
-        .build()
-        .unwrap();
-    let http = {
-        let _entered = export.enter();
-        OnRuntime {
-            client: http_client(),
-            handle: export.handle().clone(),
-        }
-    };
-    let app = Builder::new_current_thread().enable_all().build().unwrap();
-    app.block_on(run(http));
-}
-
-async fn run(http: OnRuntime) {
+#[tokio::main]
+async fn main() {
     monotelemetry_log::Translator::new().install().unwrap();
     monotelemetry_tracing::Translator::new().install().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (stop, mut stopped) = oneshot::channel();
-    let collector = http.handle.spawn(async move {
+    let collector = tokio::spawn(async move {
         let mut records = Vec::new();
         loop {
             tokio::select! {
@@ -187,14 +139,17 @@ async fn run(http: OnRuntime) {
             }
         }
     });
-    let exporter = LogExporter::builder()
-        .with_http()
-        .with_http_client(http)
-        .with_endpoint(format!("http://{addr}/v1/logs"))
-        .with_compression(Compression::Gzip)
-        .with_timeout(TIMEOUT)
-        .build()
-        .unwrap();
+    let exporter = tokio::task::spawn_blocking(move || {
+        LogExporter::builder()
+            .with_http()
+            .with_endpoint(format!("http://{addr}/v1/logs"))
+            .with_compression(Compression::Gzip)
+            .with_timeout(TIMEOUT)
+            .build()
+    })
+    .await
+    .unwrap()
+    .unwrap();
     let emitter = Emitter::builder()
         .source("component", module_path!())
         .source("service", "ingest");
@@ -205,30 +160,31 @@ async fn run(http: OnRuntime) {
         .build();
     let scope = InstrumentationScope::builder("monotelemetry").build();
     let memory = MemorySink::new();
-    emitter
-        .sink(OtelSink::new(scope, provider.clone()).with_resource(resource))
-        .sink(
-            memory
-                .clone()
-                .filter(|_| !Context::is_current_telemetry_suppressed()),
-        )
+    let request = emitter
+        .sink(TraceIdSink::new(
+            OtelSink::new(scope, provider.clone()).with_resource(resource),
+        ))
+        .sink(TraceIdSink::new(memory.clone()))
         .build()
-        .install()
-        .unwrap();
+        .scope();
 
-    http_client()
-        .get(format!("http://{addr}/health"))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap();
+    async {
+        http_client()
+            .get(format!("http://{addr}/health"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+    }
+    .with_scope(request.clone())
+    .await;
 
-    let request = Scope::current();
-    let incoming = Propagator::default().with_trace_context().extract(
-        request.context(),
+    let incoming = Propagator::new().extract(
+        &request,
         [],
         Some("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"),
+        None,
     );
     async {
         monotelemetry::event!("ingest.started");
@@ -247,7 +203,7 @@ async fn run(http: OnRuntime) {
         tokio::spawn(refresh.in_scope()).await.unwrap();
         monotelemetry::event!("ingest.finished", outcome = "ok", rows = 1_000u64);
     }
-    .with_scope(request.with_context(incoming))
+    .with_scope(incoming)
     .await;
 
     let mut events = memory.take();

@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use monotelemetry::Emitter;
-use monotelemetry::Sink;
+use monotelemetry::FilterSink;
 use monotelemetry::TerminalSink;
 use monotelemetry::Value;
 use monotelemetry_tracing::Translator;
@@ -28,7 +28,7 @@ fn main() {
     Translator::new().install().unwrap();
     let emitter = Emitter::builder()
         .source("service", "gateway")
-        .sink(TerminalSink::new().filter(|event| {
+        .sink(FilterSink::new(TerminalSink::new(), |event| {
             !matches!(event.body.get("level"), Some(Value::Str("debug" | "trace")))
         }))
         .build();

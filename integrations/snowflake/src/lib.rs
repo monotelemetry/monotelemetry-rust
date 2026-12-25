@@ -47,18 +47,18 @@ pub struct SnowflakeSink {
 struct Row<'a> {
     time: i128,
     name: &'a str,
+    body: &'a Map<String, Value>,
     source: &'a Map<String, Value>,
     context: &'a Baggage,
-    body: &'a Map<String, Value>,
 }
 
 impl SnowflakeSink {
     pub fn new(config: SnowflakeConfig<'_>) -> io::Result<Self> {
         let api = SqlApi::new(config.endpoint, config.token)?;
         let insert = json!({
-            "statement": "INSERT INTO IDENTIFIER(?) (time, name, source, context, body)
+            "statement": "INSERT INTO IDENTIFIER(?) (time, name, body, source, context)
                 SELECT TO_TIMESTAMP_NTZ(value:time::NUMBER, 9), value:name::STRING,
-                       value:source, value:context, value:body
+                       value:body, value:source, value:context
                 FROM TABLE(FLATTEN(INPUT => PARSE_JSON(?)))",
             "warehouse": config.warehouse,
             "database": config.database,
@@ -74,9 +74,9 @@ impl SnowflakeSink {
                 rows.push(Row {
                     time: event.time.as_nanosecond(),
                     name: &event.name,
+                    body: &event.body,
                     source: &event.source,
                     context: &event.context,
-                    body: &event.body,
                 });
             }
             let mut request = insert.clone();

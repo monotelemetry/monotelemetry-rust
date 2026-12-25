@@ -22,9 +22,9 @@ use axum::http::Uri;
 use axum::routing::post;
 use monotelemetry::Emitter;
 use monotelemetry::MemorySink;
+use monotelemetry_propagation::TraceIdSink;
 use monotelemetry_scopedb::ScopeDBSink;
 use monotelemetry_scopedb::scopedb_client::AppendDeliveryOutcome;
-use monotelemetry_scopedb::scopedb_client::AppendFailurePolicy;
 use monotelemetry_scopedb::scopedb_client::CatalogTable;
 use monotelemetry_scopedb::scopedb_client::Client;
 use monotelemetry_scopedb::scopedb_client::Table;
@@ -61,7 +61,10 @@ async fn receiver() -> (Table, mpsc::UnboundedReceiver<Vec<Value>>) {
                     r#"{"error":{"code":"bad_request","message":"invalid"}}"#.to_owned(),
                 ),
                 "unknown" => (StatusCode::BAD_GATEWAY, String::new()),
-                "timeout" => std::future::pending().await,
+                "timeout" => {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    (StatusCode::BAD_GATEWAY, String::new())
+                }
                 _ => (
                     StatusCode::OK,
                     json!({"num_rows_inserted": count}).to_string(),
@@ -84,7 +87,10 @@ async fn receiver() -> (Table, mpsc::UnboundedReceiver<Vec<Value>>) {
 async fn sends_active_trace_ids_without_overwriting_explicit_context() {
     let (table, mut received) = receiver().await;
     let sink = ScopeDBSink::new(table).unwrap();
-    let scope = Emitter::builder().sink(sink.clone()).build().scope();
+    let scope = Emitter::builder()
+        .sink(TraceIdSink::new(sink.clone()))
+        .build()
+        .scope();
     {
         let span = SpanContext::new(
             TraceId::from(42_u128),
@@ -104,12 +110,9 @@ async fn sends_active_trace_ids_without_overwriting_explicit_context() {
     let rows = received.try_recv().unwrap();
     assert_eq!(
         rows[0]["context"],
-        json!({"trace_id": "0000000000000000000000000000002a", "span_id": "0000000000000007"})
+        json!({"trace_id": "0000000000000000000000000000002a"})
     );
-    assert_eq!(
-        rows[1]["context"],
-        json!({"trace_id": "own", "span_id": "0000000000000007"})
-    );
+    assert_eq!(rows[1]["context"], json!({"trace_id": "own"}));
     assert_eq!(rows[2]["context"], json!({}));
 }
 
@@ -231,20 +234,12 @@ async fn reports_losses_without_replaying_ambiguous_batches_or_stopping() {
 #[tokio::test]
 async fn bounds_pending_bytes_and_finishes_after_a_cancelled_shutdown() {
     let (table, mut received) = receiver().await;
-    let sink = ScopeDBSink::from_builder(
-        table
-            .append_stream()
-            .failure_policy(AppendFailurePolicy::Continue)
-            .max_batch_rows(1)
-            .max_buffered_bytes(1024)
-            .attempt_timeout(Duration::from_millis(400)),
-    )
-    .unwrap();
+    let sink = ScopeDBSink::new(table).unwrap();
     let scope = Emitter::builder().sink(sink.clone()).build().scope();
     scope.run(|| {
-        monotelemetry::event!("timeout", data = "x".repeat(600));
-        monotelemetry::event!("overflow", data = "x".repeat(600));
-        monotelemetry::event!("too.large", data = "x".repeat(1024));
+        monotelemetry::event!("timeout", data = "x".repeat(4 * 1024 * 1024));
+        monotelemetry::event!("overflow", data = "x".repeat(4 * 1024 * 1024));
+        monotelemetry::event!("too.large", data = "x".repeat(8 * 1024 * 1024));
     });
     let drops = sink.stats().dropped_by_reason;
     assert_eq!(drops.buffer_full, 1);
@@ -257,4 +252,31 @@ async fn bounds_pending_bytes_and_finishes_after_a_cancelled_shutdown() {
     assert_eq!(report.retries, 0);
     assert_eq!(received.try_recv().unwrap()[0]["name"], "timeout");
     assert_eq!(sink.stats().pending_rows, 0);
+}
+
+#[tokio::test]
+async fn a_full_stream_keeps_queued_events_and_drops_the_newest() {
+    let (table, mut received) = receiver().await;
+    let sink = ScopeDBSink::new(table).unwrap();
+    let scope = Emitter::builder().sink(sink.clone()).build().scope();
+    scope.run(|| {
+        for index in 0..8192 {
+            monotelemetry::event!("queued", index);
+        }
+    });
+    let drops = sink.stats().dropped_by_reason.buffer_full;
+    assert!(drops > 0);
+    let report = sink.shutdown().await.unwrap();
+    let mut indices = Vec::new();
+    while let Ok(batch) = received.try_recv() {
+        assert!(batch.len() <= 256);
+        for row in batch {
+            indices.push(row["body"]["index"].as_u64().unwrap());
+        }
+    }
+    assert_eq!(report.committed_rows, indices.len() as u64);
+    assert_eq!(report.committed_rows + drops, 8192);
+    assert!(indices.len() >= 2048);
+    assert!(indices.contains(&0));
+    assert!(!indices.contains(&8191));
 }

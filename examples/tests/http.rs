@@ -24,7 +24,7 @@ use monotelemetry::Emitter;
 use monotelemetry::InScope;
 use monotelemetry::MemorySink;
 use monotelemetry::Scope;
-use monotelemetry_w3c::Propagator;
+use monotelemetry_propagation::Propagator;
 use tokio_stream::StreamExt;
 use tower::ServiceBuilder;
 use tower::ServiceExt;
@@ -57,9 +57,9 @@ async fn response_frames_and_cancellation_keep_the_request_scope() {
         .build();
     let app = Router::new()
         .route("/", get(watch))
-        .layer(Propagator::new(["comment_id"]).server_layer(service.scope()));
+        .layer(Propagator::new().server_layer(service.scope()));
     let request = Request::get("/")
-        .header("baggage", "comment_id=C9,other=ignored")
+        .header("baggage", "comment_id=C9,other=shared")
         .body(Body::empty())
         .unwrap();
     let response = app.oneshot(request).await.unwrap();
@@ -82,13 +82,14 @@ async fn response_frames_and_cancellation_keep_the_request_scope() {
         assert_eq!(event.name, name);
         assert_eq!(event.source["service"], "comments");
         assert_eq!(event.context.get("comment_id"), Some("C9"));
-        assert_eq!(event.context.len(), 1);
+        assert_eq!(event.context.get("other"), Some("shared"));
+        assert_eq!(event.context.len(), 2);
     }
 }
 
 #[tokio::test]
 async fn client_injects_before_the_buffer_dispatches_to_a_worker() {
-    let propagation = Propagator::new(["comment_id"]);
+    let propagation = Propagator::new();
     let echo = service_fn(|request: Request<()>| async move {
         let stream = tokio_stream::once(()).map(|()| {
             Ok::<_, Infallible>(
@@ -107,13 +108,16 @@ async fn client_injects_before_the_buffer_dispatches_to_a_worker() {
         .buffer(2)
         .service(echo);
     let call = || client.clone().oneshot(Request::new(()));
-    let scope = Scope::current().with("private", "local");
+    let scope = Scope::current().with("user_id", "U7");
     let (a, b) = tokio::join!(
         call().with_scope(scope.with("comment_id", "C9")),
         call().with_scope(scope.with("comment_id", "C10")),
     );
     for (response, id) in [(a.unwrap(), "C9"), (b.unwrap(), "C10")] {
-        assert_eq!(response.headers()["baggage"], format!("comment_id={id}"));
+        assert_eq!(
+            response.headers()["baggage"],
+            format!("comment_id={id},user_id=U7")
+        );
         let body = Body::new(response.into_body());
         assert_eq!(to_bytes(body, 64).await.unwrap(), id);
         assert!(Scope::current().get("comment_id").is_none());
@@ -130,6 +134,6 @@ async fn client_injects_before_the_buffer_dispatches_to_a_worker() {
         .run(|| propagation.inject_request(&mut request));
     assert_eq!(
         buffered.oneshot(request).await.unwrap().headers()["baggage"],
-        "comment_id=C11"
+        "comment_id=C11,user_id=U7"
     );
 }

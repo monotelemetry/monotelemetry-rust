@@ -14,8 +14,9 @@
 
 use log::Log as _;
 use monotelemetry::Emitter;
+use monotelemetry::FilterSink;
 use monotelemetry::MemorySink;
-use monotelemetry::Sink;
+use monotelemetry::NameFilterSink;
 use monotelemetry_tracing::Translator;
 use tracing::Level;
 use tracing_log::LogTracer;
@@ -25,7 +26,7 @@ use tracing_subscriber::layer::SubscriberExt as _;
 fn log_records_have_the_same_name_and_fields_through_either_route() {
     let memory = MemorySink::new();
     let emitter = Emitter::builder()
-        .sink(memory.clone().filter_name(|name| name == "log"))
+        .sink(NameFilterSink::new(memory.clone(), |name| name == "log"))
         .build();
     let subscriber = tracing_subscriber::registry().with(Translator::new().layer());
     let direct = monotelemetry_log::Translator::new();
@@ -149,10 +150,10 @@ fn probes_and_sink_order_do_not_change_event_filtering() {
             let kept = MemorySink::new();
             let all = MemorySink::new();
             let index = AtomicUsize::new(0);
-            let sampled = kept
-                .clone()
-                .filter_name(|name| name == "log")
-                .filter(move |_| index.fetch_add(1, Ordering::Relaxed).is_multiple_of(2));
+            let sampled = FilterSink::new(
+                NameFilterSink::new(kept.clone(), |name| name == "log"),
+                move |_| index.fetch_add(1, Ordering::Relaxed).is_multiple_of(2),
+            );
             let builder = Emitter::builder();
             let emitter = if first {
                 builder.sink(sampled).sink(all.clone())

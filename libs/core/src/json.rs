@@ -208,10 +208,6 @@ pub fn write_event(buf: &mut Vec<u8>, event: &Event<'_>) -> Result<(), Error> {
     serde_json::to_writer(&mut *buf, &event.time)?;
     buf.extend_from_slice(br#","name":"#);
     serde_json::to_writer(&mut *buf, event.name)?;
-    buf.extend_from_slice(br#","source":"#);
-    serde_json::to_writer(&mut *buf, &event.source)?;
-    buf.extend_from_slice(br#","context":"#);
-    serde_json::to_writer(&mut *buf, event.context)?;
     buf.extend_from_slice(br#","body":{"#);
     for (index, (key, value)) in event.body.unique().enumerate() {
         if index > 0 {
@@ -221,6 +217,10 @@ pub fn write_event(buf: &mut Vec<u8>, event: &Event<'_>) -> Result<(), Error> {
         buf.push(b':');
         write_value(buf, value);
     }
-    buf.extend_from_slice(b"}}\n");
+    buf.extend_from_slice(br#"},"source":"#);
+    serde_json::to_writer(&mut *buf, &event.source)?;
+    buf.extend_from_slice(br#","context":"#);
+    serde_json::to_writer(&mut *buf, event.context)?;
+    buf.extend_from_slice(b"}\n");
     Ok(())
 }
