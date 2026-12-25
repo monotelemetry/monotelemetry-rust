@@ -14,8 +14,8 @@
 
 #![forbid(unsafe_code)]
 
+pub use baggage::Baggage;
 pub use jiff::Timestamp;
-pub use monotelemetry_baggage::Baggage;
 
 #[doc(hidden)]
 pub mod __private {

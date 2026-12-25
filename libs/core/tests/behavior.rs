@@ -367,8 +367,8 @@ fn source_json_and_context_are_independent() {
     assert_eq!(event.context, context);
     assert_eq!(request.get("region"), None);
     assert_eq!(
-        event.context.encode_baggage().as_deref(),
-        Some("region=eu,request_id=abc")
+        event.context.to_header().as_deref(),
+        Ok("request_id=abc,region=eu")
     );
 }
 
@@ -411,7 +411,7 @@ fn callsite_fields_override_source_defaults_only_for_the_emitting_macro() {
 fn source_fields_are_independent_of_baggage_limits() {
     let memory = MemorySink::new();
     let mut builder = Emitter::builder().source("location", "fallback");
-    for i in 0..Baggage::MAX_ENTRIES {
+    for i in 0..baggage::MAX_MEMBERS {
         builder = builder.source(format!("k{i}"), i);
     }
     let scope = builder.sink(memory.clone()).build().scope();
@@ -419,7 +419,7 @@ fn source_fields_are_independent_of_baggage_limits() {
     let event = memory.take().pop().unwrap();
     assert!(event.context.is_empty());
     let source = event.source;
-    assert_eq!(source.len(), Baggage::MAX_ENTRIES + 2);
+    assert_eq!(source.len(), baggage::MAX_MEMBERS + 2);
     assert_eq!(source["component"], module_path!());
     assert_eq!(source["k1"], 1);
     assert!(

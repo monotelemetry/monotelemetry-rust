@@ -150,7 +150,6 @@ jobs:
           cache-bin: "false"
       - name: Run Miri on MonoTelemetry and W3C propagation
         run: |
-          cargo miri test --locked -p monotelemetry-baggage --all-features
           cargo miri test --locked -p monotelemetry --all-features
           cargo miri test --locked -p monotelemetry-w3c --all-features
 

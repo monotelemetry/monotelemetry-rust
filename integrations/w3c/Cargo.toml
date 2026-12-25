@@ -47,10 +47,10 @@ tower = [
 actix-http = { workspace = true, optional = true }
 actix-web = { workspace = true, optional = true }
 awc = { workspace = true, optional = true }
+baggage = { workspace = true }
 http = { workspace = true, optional = true }
 http-body = { workspace = true, optional = true }
 monotelemetry = { workspace = true, optional = true }
-monotelemetry-baggage = { workspace = true }
 pin-project-lite = { workspace = true, optional = true }
 tower-layer = { workspace = true, optional = true }
 tower-service = { workspace = true, optional = true }

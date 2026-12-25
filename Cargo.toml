@@ -28,7 +28,6 @@ rust-version = "1.91.0"
 [workspace.dependencies]
 # Workspace dependencies
 monotelemetry = { version = "0.1.0", path = "libs/core" }
-monotelemetry-baggage = { version = "0.1.0", path = "libs/baggage" }
 monotelemetry-batch = { version = "0.1.0", path = "libs/batch" }
 monotelemetry-log = { version = "0.1.0", path = "integrations/log" }
 monotelemetry-macros = { version = "0.1.0", path = "libs/macros" }
@@ -43,6 +42,7 @@ actix-web = { version = "4.23.0", default-features = false }
 async-trait = { version = "0.1.92" }
 awc = { version = "3.11.0", default-features = false }
 axum = { version = "0.8.9", default-features = false }
+baggage = { git = "https://github.com/fast/baggage", rev = "d0eb451fb0a3bc15861be6c0b8a6b6a029f343a2", default-features = false }
 cargo_metadata = { version = "0.23.1" }
 clap = { version = "4.6.0", features = ["derive"] }
 clickhouse = { version = "0.15.3", default-features = false, features = [

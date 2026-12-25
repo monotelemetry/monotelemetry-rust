@@ -629,6 +629,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "baggage"
+version = "0.0.1"
+source = "git+https://github.com/fast/baggage?rev=d0eb451fb0a3bc15861be6c0b8a6b6a029f343a2#d0eb451fb0a3bc15861be6c0b8a6b6a029f343a2"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "base64"
 version = "0.22.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2120,11 +2128,11 @@ dependencies = [
 name = "monotelemetry"
 version = "0.1.0"
 dependencies = [
+ "baggage",
  "erased-serde",
  "fastrand",
  "futures-core",
  "jiff",
- "monotelemetry-baggage",
  "monotelemetry-macros",
  "pin-project-lite",
  "serde",
@@ -2132,14 +2140,6 @@ dependencies = [
  "smallvec",
  "tokio",
  "tokio-stream",
-]
-
-[[package]]
-name = "monotelemetry-baggage"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -2268,10 +2268,10 @@ dependencies = [
  "actix-http",
  "actix-web",
  "awc",
+ "baggage",
  "http 1.6.0",
  "http-body",
  "monotelemetry",
- "monotelemetry-baggage",
  "pin-project-lite",
  "tower-layer",
  "tower-service",

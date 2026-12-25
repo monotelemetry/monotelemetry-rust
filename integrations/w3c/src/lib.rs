@@ -15,7 +15,9 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![forbid(unsafe_code)]
 
-pub use monotelemetry_baggage::Baggage;
+pub use baggage::Baggage;
+use baggage::MAX_BYTES;
+use baggage::MAX_MEMBERS;
 
 #[cfg(feature = "actix")]
 mod actix;
@@ -69,11 +71,15 @@ impl Propagator {
     }
 
     pub fn inject(&self, context: &Baggage) -> Headers {
-        let selected = self
-            .keys
-            .iter()
-            .filter_map(|&key| context.get(key).map(|value| (key, value)));
-        let baggage = Baggage::new().with_many(selected).encode_baggage();
+        self.inject_with_existing(context, std::iter::empty())
+    }
+
+    pub(crate) fn inject_with_existing<'a>(
+        &self,
+        context: &Baggage,
+        existing: impl Iterator<Item = Option<&'a str>>,
+    ) -> Headers {
+        let baggage = self.encode_baggage_for(context, existing);
         let mut traceparent = None;
         if self.trace_context
             && let Some(trace_id) = context.get("trace_id")
@@ -94,24 +100,85 @@ impl Propagator {
         }
     }
 
+    fn encode_baggage_for<'a>(
+        &self,
+        context: &Baggage,
+        existing: impl Iterator<Item = Option<&'a str>>,
+    ) -> Option<String> {
+        if self.keys.is_empty() || context.is_empty() {
+            return None;
+        }
+
+        let mut existing_keys = Vec::new();
+        let mut used_bytes = 0;
+        for value in existing {
+            let value = value?;
+            used_bytes += value.len() + 1;
+            if used_bytes >= MAX_BYTES {
+                return None;
+            }
+            for member in value.split(',') {
+                existing_keys.push(member.split('=').next().unwrap().trim());
+                if existing_keys.len() >= MAX_MEMBERS {
+                    return None;
+                }
+            }
+        }
+        let max_members = MAX_MEMBERS - existing_keys.len();
+        let max_bytes = MAX_BYTES - used_bytes;
+
+        let mut selected = context.clone();
+        selected.retain(|key, _| self.keys.contains(&key) && !existing_keys.contains(&key));
+        if selected.is_empty() {
+            return None;
+        }
+        if selected.len() <= max_members
+            && let Ok(header) = selected.to_header()
+            && header.len() <= max_bytes
+        {
+            return (!header.is_empty()).then_some(header);
+        }
+
+        let mut out = String::new();
+        let mut count = 0;
+        for (key, value) in selected.iter() {
+            if count == max_members {
+                break;
+            }
+            let mut single = Baggage::new();
+            single.insert_with_properties(
+                key.to_owned(),
+                value.to_owned(),
+                selected.properties(key).unwrap_or_default().iter().cloned(),
+            );
+            let Ok(encoded) = single.to_header() else {
+                continue;
+            };
+            let sep = usize::from(!out.is_empty());
+            if out.len() + sep + encoded.len() > max_bytes {
+                continue;
+            }
+            if sep > 0 {
+                out.push(',');
+            }
+            out.push_str(&encoded);
+            count += 1;
+        }
+        (!out.is_empty()).then_some(out)
+    }
+
     pub fn extract<'a>(
         &self,
         local: &Baggage,
         baggage: impl IntoIterator<Item = &'a str>,
         traceparent: Option<&str>,
     ) -> Baggage {
-        let mut context = if self.keys.is_empty() {
-            local.clone()
-        } else {
-            let incoming = Baggage::decode_baggage(baggage);
-            let selected = self.keys.iter().filter_map(|&key| {
-                if local.get(key).is_some() {
-                    return None;
-                }
-                incoming.get(key).map(|value| (key, value))
-            });
-            local.with_many(selected)
-        };
+        let mut context = local.clone();
+        if !self.keys.is_empty() {
+            let mut incoming = Baggage::from_headers(baggage);
+            incoming.retain(|key, _| self.keys.contains(&key) && local.get(key).is_none());
+            context.extend_from(&incoming);
+        }
         if self.trace_context
             && context.get("trace_id").is_none()
             && let Some(parent) = traceparent.and_then(TraceParent::parse)
@@ -123,48 +190,4 @@ impl Propagator {
         }
         context
     }
-}
-
-#[cfg(any(feature = "actix", feature = "tower"))]
-fn additional_baggage<'a>(
-    existing: impl Iterator<Item = Option<&'a str>>,
-    baggage: String,
-) -> Option<String> {
-    let mut keys = Vec::new();
-    let mut bytes = 0;
-    for value in existing {
-        let value = value?;
-        bytes += value.len() + 1;
-        if bytes >= Baggage::MAX_BYTES {
-            return None;
-        }
-        for member in value.split(',') {
-            keys.push(member.split('=').next().unwrap().trim());
-            if keys.len() >= Baggage::MAX_ENTRIES {
-                return None;
-            }
-        }
-    }
-    if keys.is_empty() {
-        return Some(baggage);
-    }
-
-    let mut extra = String::new();
-    let mut remaining = Baggage::MAX_ENTRIES - keys.len();
-    for member in baggage.split(',') {
-        let key = member.split_once('=').unwrap().0;
-        if keys.contains(&key) || bytes + member.len() > Baggage::MAX_BYTES {
-            continue;
-        }
-        if !extra.is_empty() {
-            extra.push(',');
-        }
-        extra.push_str(member);
-        bytes += member.len() + 1;
-        remaining -= 1;
-        if remaining == 0 {
-            break;
-        }
-    }
-    (!extra.is_empty()).then_some(extra)
 }

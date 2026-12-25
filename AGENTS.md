@@ -4,14 +4,14 @@ This document is the single source of truth for workspace structure, development
 
 ## Workspace Layout
 
-| Directory              | Package(s)                      | Purpose                                                                                                                                                  |
-| :--------------------- | :------------------------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `libs/core`            | `monotelemetry`                 | Core library: `Emitter`, `Scope`, `Event`, `Fields`, `Value`, `Sink`, built-in sinks, and `event!`.                                                      |
-| `libs/macros`          | `monotelemetry-macros`          | Zero-dependency procedural macro field parser backing `monotelemetry::event!`.                                                                           |
-| `libs/{baggage,batch}` | `monotelemetry-{baggage,batch}` | Support crates shared across the core runtime, propagators, and batched database sinks.                                                                  |
-| `integrations/*`       | `monotelemetry-*`               | Ecosystem bridges (`log`, `tracing`), propagation (`w3c`), diagnostics (`snapshot`), and sinks (`clickhouse`, `duckdb`, `otel`, `scopedb`, `snowflake`). |
-| `examples`             | `examples`                      | Runnable end-to-end scenarios and HTTP, gRPC, Actix, and OTLP integration tests (`publish = false`).                                                     |
-| `xtask`                | `x`                             | Workspace automation entrypoint exposed via the `cargo x` alias in `.cargo/config.toml`.                                                                 |
+| Directory        | Package(s)             | Purpose                                                                                                                                                  |
+| :--------------- | :--------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `libs/core`      | `monotelemetry`        | Core library: `Emitter`, `Scope`, `Event`, `Fields`, `Value`, `Sink`, built-in sinks, and `event!`.                                                      |
+| `libs/macros`    | `monotelemetry-macros` | Zero-dependency procedural macro field parser backing `monotelemetry::event!`.                                                                           |
+| `libs/batch`     | `monotelemetry-batch`  | Shared background batch delivery worker and OpenTelemetry trace context helper for database sinks.                                                       |
+| `integrations/*` | `monotelemetry-*`      | Ecosystem bridges (`log`, `tracing`), propagation (`w3c`), diagnostics (`snapshot`), and sinks (`clickhouse`, `duckdb`, `otel`, `scopedb`, `snowflake`). |
+| `examples`       | `examples`             | Runnable end-to-end scenarios and HTTP, gRPC, Actix, and OTLP integration tests (`publish = false`).                                                     |
+| `xtask`          | `x`                    | Workspace automation entrypoint exposed via the `cargo x` alias in `.cargo/config.toml`.                                                                 |
 
 ## Workflows
 
@@ -25,10 +25,9 @@ cargo x lint               # Run nightly clippy, rustfmt, taplo, typos, hawkeye,
 cargo x lint --fix         # Automatically apply clippy, rustfmt, taplo, and hawkeye fixes
 ```
 
-`cargo x lint` and `cargo x check` require a `nightly` toolchain with `rustfmt` and `clippy`. CI also runs tests on both `stable` and the workspace MSRV (`rust-version` in `Cargo.toml`) across Linux, macOS, and Windows, plus Miri tests on `monotelemetry-baggage`, `monotelemetry`, and `monotelemetry-w3c`:
+`cargo x lint` and `cargo x check` require a `nightly` toolchain with `rustfmt` and `clippy`. CI also runs tests on both `stable` and the workspace MSRV (`rust-version` in `Cargo.toml`) across Linux, macOS, and Windows, plus Miri tests on `monotelemetry` and `monotelemetry-w3c`:
 
 ```shell
-MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test --locked -p monotelemetry-baggage --all-features
 MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test --locked -p monotelemetry --all-features
 MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test --locked -p monotelemetry-w3c --all-features
 ```

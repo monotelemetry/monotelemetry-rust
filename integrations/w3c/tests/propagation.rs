@@ -14,6 +14,7 @@
 
 use monotelemetry::Emitter;
 use monotelemetry::MemorySink;
+use monotelemetry_w3c::Baggage;
 use monotelemetry_w3c::Headers;
 use monotelemetry_w3c::Propagator;
 use monotelemetry_w3c::TraceParent;
@@ -56,6 +57,45 @@ fn only_selected_context_crosses_the_boundary() {
     assert_eq!(
         Propagator::default().inject(query.context()),
         Headers::default()
+    );
+}
+
+#[test]
+fn invalid_local_key_does_not_drop_ordered_baggage_or_properties() {
+    let prop = Propagator::new(["bad key", "a", "b"]);
+    let mut context = Baggage::new().with("bad key", "local");
+    context.extend_from(&Baggage::from_header("b=2;origin=edge,a=1;sampled"));
+    assert_eq!(
+        prop.inject(&context).baggage.as_deref(),
+        Some("b=2;origin=edge,a=1;sampled")
+    );
+}
+
+#[test]
+fn baggage_properties_survive_propagation_until_local_replacement() {
+    let prop = Propagator::new(["region", "query_id"]);
+    let memory = MemorySink::new();
+    let local = Emitter::builder().sink(memory.clone()).build().scope();
+    let incoming = prop.extract(
+        local.context(),
+        ["query_id=q%3D1%2C2;origin=edge;sampled,region=eu"],
+        None,
+    );
+    let scope = local.with_context(incoming);
+    assert_eq!(
+        prop.inject(scope.context()).baggage.as_deref(),
+        Some("query_id=q=1%2C2;origin=edge;sampled,region=eu")
+    );
+    scope.run(|| monotelemetry::event!("query.received"));
+    let event = memory.take().pop().unwrap();
+    assert_eq!(
+        event.context.iter().collect::<Vec<_>>(),
+        [("query_id", "q=1,2"), ("region", "eu")]
+    );
+    let replaced = scope.with("query_id", "local");
+    assert_eq!(
+        prop.inject(replaced.context()).baggage.as_deref(),
+        Some("query_id=local,region=eu")
     );
 }
 

@@ -19,6 +19,7 @@ use std::task::Context;
 use std::task::Poll;
 use std::task::ready;
 
+use baggage::HEADER_NAME;
 use http::HeaderMap;
 use http::HeaderValue;
 use http::Request;
@@ -35,7 +36,6 @@ use tower_service::Service;
 use crate::Baggage;
 use crate::Propagator;
 use crate::TraceParent;
-use crate::additional_baggage;
 
 #[derive(Clone)]
 pub struct PropagationLayer {
@@ -64,9 +64,14 @@ impl Propagator {
     }
 
     fn inject_headers(&self, headers: &mut HeaderMap, context: &Baggage) {
-        let outgoing = self.inject(context);
+        let outgoing = self.inject_with_existing(
+            context,
+            headers.get_all(HEADER_NAME).iter().map(|v| v.to_str().ok()),
+        );
         if let Some(baggage) = outgoing.baggage {
-            append_baggage(headers, baggage);
+            let mut header = HeaderValue::try_from(baggage).unwrap();
+            header.set_sensitive(true);
+            headers.append(HEADER_NAME, header);
         }
         if let Some(parent) = outgoing.traceparent {
             headers
@@ -114,7 +119,7 @@ where
                 let incoming = propagator.extract(
                     local.context(),
                     headers
-                        .get_all(Baggage::BAGGAGE_HEADER)
+                        .get_all(HEADER_NAME)
                         .iter()
                         .filter_map(|v| v.to_str().ok()),
                     headers
@@ -196,30 +201,21 @@ impl<B: Body> Body for ScopedBody<B> {
     }
 }
 
-fn append_baggage(headers: &mut HeaderMap, baggage: String) {
-    let existing = headers
-        .get_all(Baggage::BAGGAGE_HEADER)
-        .iter()
-        .map(|v| v.to_str().ok());
-    let Some(baggage) = additional_baggage(existing, baggage) else {
-        return;
-    };
-    let mut header = HeaderValue::try_from(baggage).unwrap();
-    header.set_sensitive(true);
-    headers.append(Baggage::BAGGAGE_HEADER, header);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn existing_baggage_retains_values_and_properties() {
+        let prop = Propagator::new(["post_id", "user_id", "a", "b", "c"]);
         let mut headers = HeaderMap::new();
         headers.append("baggage", HeaderValue::from_static("app=web;v=1"));
         headers.append("baggage", HeaderValue::from_static("user_id = U7"));
-        append_baggage(&mut headers, "post_id=P42,user_id=U2".into());
-        append_baggage(&mut headers, "post_id=P42".into());
+        prop.inject_headers(
+            &mut headers,
+            &Baggage::from_header("post_id=P42,user_id=U2"),
+        );
+        prop.inject_headers(&mut headers, &Baggage::from_header("post_id=P42"));
         let values: Vec<_> = headers.get_all("baggage").iter().collect();
         assert_eq!(values, ["app=web;v=1", "user_id = U7", "post_id=P42"]);
         assert!(values[2].is_sensitive());
@@ -227,28 +223,37 @@ mod tests {
 
     #[test]
     fn baggage_limits_apply_across_header_lines() {
+        let prop = Propagator::new(["post_id", "user_id", "a", "b", "c"]);
         let mut headers = HeaderMap::new();
-        let existing = (1..Baggage::MAX_ENTRIES)
+        let existing = (1..baggage::MAX_MEMBERS)
             .map(|i| format!("k{i}=v"))
             .collect::<Vec<_>>()
             .join(",");
         headers.append("baggage", existing.try_into().unwrap());
-        append_baggage(&mut headers, "a=1,b=2".into());
+        prop.inject_headers(&mut headers, &Baggage::from_header("a=1,b=2"));
         assert_eq!(
             headers.get_all("baggage").iter().next_back().unwrap(),
             "a=1"
         );
-        append_baggage(&mut headers, "c=3".into());
+        prop.inject_headers(&mut headers, &Baggage::from_header("c=3"));
         assert_eq!(headers.len(), 2);
 
-        let existing = format!("k={}", "a".repeat(Baggage::MAX_BYTES - 6));
+        let existing = format!("k={}", "a".repeat(baggage::MAX_BYTES - 6));
         headers.insert("baggage", existing.try_into().unwrap());
-        append_baggage(&mut headers, "a=12,b=2".into());
+        prop.inject_headers(&mut headers, &Baggage::from_header("a=12,b=2"));
         assert_eq!(
             headers.get_all("baggage").iter().next_back().unwrap(),
             "b=2"
         );
-        append_baggage(&mut headers, "c=3".into());
+        prop.inject_headers(&mut headers, &Baggage::from_header("c=3"));
         assert_eq!(headers.len(), 2);
+
+        headers.insert("baggage", HeaderValue::from_static("a=0"));
+        let context =
+            Baggage::from_header(&format!("a=1;p={}", "x".repeat(baggage::MAX_BYTES - 9)))
+                .with("b", "2");
+        prop.inject_headers(&mut headers, &context);
+        let values: Vec<_> = headers.get_all("baggage").iter().collect();
+        assert_eq!(values, ["a=0", "b=2"]);
     }
 }

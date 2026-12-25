@@ -23,14 +23,13 @@ use actix_web::dev::Service;
 use actix_web::dev::ServiceRequest;
 use actix_web::dev::Transform;
 use awc::ConnectRequest;
+use baggage::HEADER_NAME;
 use monotelemetry::InScope;
 use monotelemetry::Scope;
 use monotelemetry::Scoped;
 
-use crate::Baggage;
 use crate::Propagator;
 use crate::TraceParent;
-use crate::additional_baggage;
 
 #[derive(Clone)]
 pub struct Actix<S = (), L = ()> {
@@ -90,9 +89,7 @@ where
         let headers = req.headers();
         let incoming = self.propagator.extract(
             self.local.context(),
-            headers
-                .get_all(Baggage::BAGGAGE_HEADER)
-                .filter_map(|v| v.to_str().ok()),
+            headers.get_all(HEADER_NAME).filter_map(|v| v.to_str().ok()),
             headers
                 .get(TraceParent::HEADER)
                 .and_then(|v| v.to_str().ok()),
@@ -131,9 +128,17 @@ impl<S: Service<ConnectRequest>> Service<ConnectRequest> for Actix<S> {
                 Some(head.headers()),
             ),
         };
-        let outgoing = self.propagator.inject(Scope::current().context());
+        let key = HeaderName::from_static(HEADER_NAME);
+        let source = if headers.contains_key(&key) {
+            &*headers
+        } else {
+            frozen.unwrap_or(&*headers)
+        };
+        let outgoing = self.propagator.inject_with_existing(
+            Scope::current().context(),
+            source.get_all(&key).map(|v| v.to_str().ok()),
+        );
         if let Some(baggage) = outgoing.baggage {
-            let key = HeaderName::from_static(Baggage::BAGGAGE_HEADER);
             if let Some(base) = frozen
                 && !headers.contains_key(&key)
             {
@@ -141,12 +146,9 @@ impl<S: Service<ConnectRequest>> Service<ConnectRequest> for Actix<S> {
                     headers.append(key.clone(), value.clone());
                 }
             }
-            let existing = headers.get_all(&key).map(|v| v.to_str().ok());
-            if let Some(baggage) = additional_baggage(existing, baggage) {
-                let mut value = HeaderValue::try_from(baggage).unwrap();
-                value.set_sensitive(true);
-                headers.append(key, value);
-            }
+            let mut value = HeaderValue::try_from(baggage).unwrap();
+            value.set_sensitive(true);
+            headers.append(key, value);
         }
         if let Some(parent) = outgoing.traceparent
             && !headers.contains_key(TraceParent::HEADER)

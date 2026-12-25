@@ -107,7 +107,6 @@ Install ecosystem adapters so dependency logs and cross-service requests share t
 | `monotelemetry-tracing`    | `integrations/tracing`    | `tracing_subscriber` layer translating spans and events into MonoTelemetry.       |
 | `monotelemetry-w3c`        | `integrations/w3c`        | W3C Baggage and Trace Context propagation with `tower` and `actix` middleware.    |
 | `monotelemetry-snapshot`   | `integrations/snapshot`   | Periodic component snapshot scheduler and atomic counters/gauges.                 |
-| `monotelemetry-baggage`    | `libs/baggage`            | Zero-dependency immutable W3C Baggage map and HTTP header codec.                  |
 | `monotelemetry-batch`      | `libs/batch`              | Shared background batch delivery worker and OpenTelemetry trace context helper.   |
 | `monotelemetry-macros`     | `libs/macros`             | Procedural macro field parser backing `monotelemetry::event!`.                    |
 
