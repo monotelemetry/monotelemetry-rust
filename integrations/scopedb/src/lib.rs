@@ -24,11 +24,11 @@ use monotelemetry_core::Scope;
 use monotelemetry_core::Sink;
 use monotelemetry_core::Value;
 pub use scopedb_client;
+use scopedb_client::AppendDeliveryOutcome;
 use scopedb_client::AppendDeliveryReport;
 use scopedb_client::AppendFailurePolicy;
 use scopedb_client::AppendStream;
 use scopedb_client::AppendStreamStats;
-use scopedb_client::Error;
 use scopedb_client::Table;
 use serde_json::Value as Json;
 use tokio::runtime::Builder;
@@ -85,15 +85,25 @@ impl ScopeDBSink {
         self.stream.stats()
     }
 
-    pub async fn flush(&self) -> Result<AppendDeliveryReport, Error> {
-        self.stream.flush().await
+    pub async fn flush(&self) -> io::Result<()> {
+        check_delivery(self.stream.flush().await.map_err(io::Error::other)?)
     }
 
-    pub async fn shutdown(&self) -> Result<AppendDeliveryReport, Error> {
+    pub async fn shutdown(&self) -> io::Result<()> {
         let _ = self.stop.try_send(());
         self.stop.closed().await;
-        self.stream.shutdown().await
+        check_delivery(self.stream.shutdown().await.map_err(io::Error::other)?)
     }
+}
+
+fn check_delivery(report: AppendDeliveryReport) -> io::Result<()> {
+    if report.outcome == AppendDeliveryOutcome::Succeeded {
+        return Ok(());
+    }
+    Err(io::Error::other(format!(
+        "ScopeDB write failed ({} failed, {} ambiguous, {} dropped)",
+        report.failed_rows, report.ambiguous_rows, report.dropped_rows
+    )))
 }
 
 impl Sink for ScopeDBSink {

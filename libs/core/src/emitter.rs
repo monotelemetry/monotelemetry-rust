@@ -126,17 +126,16 @@ impl PendingEvent<'_> {
         let mut source: SmallVec<[(&str, Value<'_>); 8]> =
             SmallVec::with_capacity(self.source.len() + 2);
         for (key, value) in self.source {
-            if (key == "component" && component.is_some())
-                || (key == "location" && location.is_some())
-            {
-                continue;
-            }
             source.push((key, value.into()));
         }
-        if let Some(component) = component {
+        if let Some(component) = component
+            && !self.source.contains_key("component")
+        {
             source.push(("component", component.into()));
         }
-        if let Some(location) = location {
+        if let Some(location) = location
+            && !self.source.contains_key("location")
+        {
             source.push(("location", location.into()));
         }
         let event = Event {

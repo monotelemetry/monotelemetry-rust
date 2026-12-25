@@ -80,7 +80,7 @@ fn typed_records_respect_native_severity_name_and_context() {
     assert_eq!(event.context.get("request_id"), Some("req-42"));
     assert_eq!(event.source["service"], "api");
     assert_eq!(event.body["n"], 42);
-    assert_eq!(event.body["message"], "query failed");
+    assert_eq!(event.body["message"], "structured");
     assert_eq!(event.body["ok"], false);
     assert_eq!(event.body["details"][1], 3);
     assert_eq!(event.source["location"], "pool.rs:7");
@@ -116,7 +116,7 @@ fn file_and_line_are_independent() {
 }
 
 #[test]
-fn all_levels_reach_sinks_and_override_conflicting_fields() {
+fn all_levels_reach_sinks_and_preserve_conflicting_fields() {
     let memory = MemorySink::new();
     let selected = MemorySink::new();
     let translator = Translator::new();
@@ -136,24 +136,26 @@ fn all_levels_reach_sinks_and_override_conflicting_fields() {
             Level::Debug,
             Level::Trace,
         ] {
-            translator.log(
-                &log::Record::builder()
-                    .level(level)
-                    .key_values(&entries)
-                    .build(),
-            );
+            translator.log(&log::Record::builder().level(level).build());
         }
+        translator.log(
+            &log::Record::builder()
+                .level(Level::Warn)
+                .key_values(&entries)
+                .build(),
+        );
         monotelemetry::event!("order.paid");
     }
     let events = memory.take();
-    assert_eq!(events.len(), 6);
+    assert_eq!(events.len(), 7);
     for (event, expected) in events
         .iter()
         .zip(["error", "warn", "info", "debug", "trace"])
     {
         assert_eq!(event.body["level"], expected);
     }
-    assert!(!events[5].body.contains_key("level"));
+    assert_eq!(events[5].body["level"], 42);
+    assert!(!events[6].body.contains_key("level"));
     assert_eq!(selected.take(), [events[1].clone(), events[4].clone()]);
 }
 

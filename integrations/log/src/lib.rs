@@ -53,24 +53,12 @@ impl log::Log for Translator {
         let Some(pending) = scope.prepare("log") else {
             return;
         };
-        let mut fields = Scope::suppress(|| {
+        let fields = Scope::suppress(|| {
             let mut entries = Entries::default();
             let _ = record.key_values().visit(&mut entries);
             entries.0
         });
         let mut body = Vec::with_capacity(fields.len() + 2);
-        let mut extra = BTreeMap::new();
-        for key in ["level", "message"] {
-            if let Some((value, _)) = fields.remove(key) {
-                extra.insert(key, value);
-            }
-        }
-        if !extra.is_empty() {
-            if let Some((value, _)) = fields.remove("extra") {
-                extra.insert("extra", value);
-            }
-            body.push(("extra", Value::serde(&extra)));
-        }
         let mut error_key = None;
         for (key, (value, is_error)) in &fields {
             if *is_error && error_key.is_none() {
@@ -85,20 +73,30 @@ impl log::Log for Translator {
             Level::Debug => "debug",
             Level::Trace => "trace",
         };
-        body.push(("level", Value::Str(level)));
+        let explicit_level = fields.contains_key("level");
+        if !explicit_level {
+            body.push(("level", Value::Str(level)));
+        }
         let message;
-        let value = match record.args().as_str() {
-            Some(text) => Value::Str(text),
-            None => {
-                message = Scope::suppress(|| Value::Fmt(*record.args()).to_owned_value());
-                Value::from(&message)
-            }
+        let formatted_message = if fields.contains_key("message") {
+            Some(Scope::suppress(|| record.args().to_string()).into())
+        } else {
+            let value = match record.args().as_str() {
+                Some(text) => Value::Str(text),
+                None => {
+                    message = Scope::suppress(|| Value::Fmt(*record.args()).to_owned_value());
+                    Value::from(&message)
+                }
+            };
+            body.push(("message", value));
+            None
         };
-        body.push(("message", value));
         monotelemetry_core::__private::emit_record(
             pending,
             monotelemetry_core::__private::Origin::Log {
                 level: record.level().as_str(),
+                explicit_level,
+                formatted_message,
                 error_key,
             },
             record.target(),

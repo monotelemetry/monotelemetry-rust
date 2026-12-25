@@ -93,7 +93,6 @@ fn resource_value(key: &str, value: &Value) -> Option<opentelemetry::Value> {
             };
             (pid > 0).then(|| pid.into())
         }
-        "env" if value == "prod" => Some("production".into()),
         _ => {
             let text = value.as_str()?;
             (!text.trim().is_empty()).then(|| text.to_owned().into())
@@ -158,13 +157,18 @@ impl Sink for OpenTelemetrySink {
             }
             source.insert(Key::new(key.to_owned()), any_value(value, MAX_DEPTH));
         }
-        if let Origin::Log { level, error_key } = origin {
+        if let Origin::Log {
+            level,
+            explicit_level,
+            formatted_message,
+            error_key,
+        } = origin
+        {
             record.set_severity_text(level);
             if let Some(number) = severity(level) {
                 record.set_severity_number(number);
             }
-            if matches!(body.get("level"), Some(AnyValue::String(value)) if value.as_str().eq_ignore_ascii_case(level))
-            {
+            if !explicit_level {
                 body.remove("level");
             }
             if let Some(key) = error_key
@@ -172,7 +176,9 @@ impl Sink for OpenTelemetrySink {
             {
                 record.add_attribute("exception.message", message);
             }
-            if let Some(message) = body.remove("message") {
+            if let Some(message) = formatted_message {
+                record.set_body(message.to_string().into());
+            } else if let Some(message) = body.remove("message") {
                 record.set_body(message);
             }
             if let Some(AnyValue::String(component)) = source.get("component")
@@ -182,6 +188,7 @@ impl Sink for OpenTelemetrySink {
                 source.remove("component");
             }
         }
+        let mut attrs = HashMap::new();
         let context = opentelemetry::Context::current();
         #[cfg(feature = "trace")]
         let original = context.get::<span::Original>();
@@ -191,24 +198,43 @@ impl Sink for OpenTelemetrySink {
             {
                 source.remove("component");
             }
-            if !original.flat && context.span().span_context().is_valid() {
+            if original.event.is_none() && context.span().span_context().is_valid() {
                 body.remove("trace_flags");
             }
-            let attrs = if original.flat {
+            let captured = if original.event.is_some() {
                 Some(&mut body)
-            } else if let Some(AnyValue::Map(attrs)) = body.get_mut("attributes") {
-                Some(attrs.as_mut())
+            } else if let Some(AnyValue::Map(items)) = body.get_mut("attributes") {
+                Some(items.as_mut())
             } else {
                 None
             };
-            if let Some(attrs) = attrs {
-                for (key, value) in attrs
-                    .extract_if(|key, _| !matches!(key.as_str(), "body" | "source" | "context"))
-                {
-                    record.add_attribute(key, value);
-                }
-                if !original.flat && attrs.is_empty() {
+            if let Some(captured) = captured {
+                attrs.extend(captured.extract_if(|key, _| {
+                    let name = key.as_str();
+                    if original
+                        .event
+                        .as_ref()
+                        .is_some_and(|event| event.generated.contains(&name))
+                    {
+                        return false;
+                    }
+                    !matches!(name, "" | "body" | "source" | "context" | "body.attributes")
+                        && !name
+                            .strip_prefix("source.")
+                            .is_some_and(|k| source.contains_key(k))
+                        && !name
+                            .strip_prefix("context.")
+                            .is_some_and(|k| event.context.get(k).is_some())
+                }));
+                if original.event.is_none() && captured.is_empty() {
                     body.remove("attributes");
+                }
+            }
+            if let Some(event) = &original.event {
+                for (key, value) in &event.shadowed {
+                    attrs
+                        .entry(Key::new(format!("body.{key}")))
+                        .or_insert_with(|| any_value(value.clone(), MAX_DEPTH));
                 }
             }
         }
@@ -227,24 +253,26 @@ impl Sink for OpenTelemetrySink {
                 ("code.file.path", AnyValue::from(file.to_owned())),
                 ("code.line.number", AnyValue::Int(i64::from(line))),
             ] {
-                let existing = record
-                    .attributes_iter()
-                    .find(|(key, _)| key.as_str() == name);
-                if let Some((_, stored)) = existing {
+                if let Some(stored) = attrs.get(name) {
                     mapped &= stored == &value;
                 } else {
-                    record.add_attribute(name, value);
+                    attrs.insert(Key::new(name), value);
                 }
             }
             if mapped {
                 source.remove("location");
             }
         }
-        record.add_attribute("body", AnyValue::Map(Box::new(body)));
-        record.add_attribute("source", AnyValue::Map(Box::new(source)));
+        for (key, value) in body {
+            attrs
+                .entry(Key::new(format!("body.{}", key.as_str())))
+                .or_insert(value);
+        }
+        for (key, value) in source {
+            attrs.insert(Key::new(format!("source.{}", key.as_str())), value);
+        }
         let span = context.span();
         let active = span.span_context();
-        let mut fields = HashMap::with_capacity(event.context.len());
         for (key, value) in event.context.iter() {
             if active.is_valid()
                 && ((key == "trace_id" && value == active.trace_id().to_string())
@@ -252,9 +280,12 @@ impl Sink for OpenTelemetrySink {
             {
                 continue;
             }
-            fields.insert(Key::new(key.to_owned()), AnyValue::from(value.to_owned()));
+            attrs.insert(
+                Key::new(format!("context.{key}")),
+                AnyValue::from(value.to_owned()),
+            );
         }
-        record.add_attribute("context", AnyValue::Map(Box::new(fields)));
+        record.add_attributes(attrs);
         let _guard;
         if active.is_valid() {
             record.set_trace_context(

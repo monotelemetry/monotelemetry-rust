@@ -43,7 +43,13 @@ use serde_json::json;
 
 pub struct Original {
     pub scope: InstrumentationScope,
-    pub flat: bool,
+    pub event: Option<EventMetadata>,
+}
+
+#[derive(Default)]
+pub struct EventMetadata {
+    pub generated: Vec<&'static str>,
+    pub shadowed: Vec<(&'static str, Json)>,
 }
 
 struct Started {
@@ -96,31 +102,33 @@ impl SpanProcessor for SpanEvents {
             "span.started",
             initial.start_time,
             details(&initial),
-            false,
+            None,
         );
         for event in span.events.iter() {
-            let attrs = attributes(&event.attributes);
-            let mut body = Map::new();
+            let mut body = attributes(&event.attributes);
+            let mut metadata = EventMetadata::default();
+            let mut fill = |key: &'static str, value: Json| {
+                if body.contains_key(key) {
+                    metadata.shadowed.push((key, value));
+                } else {
+                    body.insert(key.to_owned(), value);
+                    metadata.generated.push(key);
+                }
+            };
             let name = match &event.name {
                 Cow::Borrowed(name) => *name,
                 Cow::Owned(name) => {
-                    body.insert("event_name".into(), name.as_str().into());
+                    fill("event_name", name.as_str().into());
                     "span.event"
                 }
             };
             if event.dropped_attributes_count > 0 {
-                body.insert(
-                    "dropped_attributes_count".into(),
+                fill(
+                    "dropped_attributes_count",
                     event.dropped_attributes_count.into(),
                 );
             }
-            let flat = body.is_empty();
-            if flat {
-                body = attrs;
-            } else {
-                body.insert("attributes".into(), attrs.into());
-            }
-            emit(&scope, &span, name, event.timestamp, body, flat);
+            emit(&scope, &span, name, event.timestamp, body, Some(metadata));
         }
         let mut body = details(&span);
         let status = match &span.status {
@@ -168,7 +176,7 @@ impl SpanProcessor for SpanEvents {
                 span.links.dropped_count.into(),
             );
         }
-        emit(&scope, &span, "span.ended", span.end_time, body, false);
+        emit(&scope, &span, "span.ended", span.end_time, body, None);
     }
 
     fn force_flush(&self) -> OTelSdkResult {
@@ -246,7 +254,7 @@ fn emit(
     name: &'static str,
     time: SystemTime,
     body: Map<String, Json>,
-    flat: bool,
+    event: Option<EventMetadata>,
 ) {
     let Some(pending) = scope.prepare(name) else {
         return;
@@ -254,7 +262,7 @@ fn emit(
     let Ok(time) = Timestamp::try_from(time) else {
         return;
     };
-    let attrs = if flat {
+    let attrs = if event.is_some() {
         Some(&body)
     } else {
         body.get("attributes").and_then(Json::as_object)
@@ -277,7 +285,7 @@ fn emit(
         .with_remote_span_context(span.span_context.clone())
         .with_value(Original {
             scope: span.instrumentation_scope.clone(),
-            flat,
+            event,
         })
         .attach();
     monotelemetry_core::__private::emit_at(

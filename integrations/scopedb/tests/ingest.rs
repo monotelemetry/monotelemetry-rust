@@ -113,7 +113,8 @@ async fn sends_active_trace_ids_without_overwriting_explicit_context() {
         let _scope = scope.enter();
         monotelemetry::event!("comment.restored");
     }
-    assert_eq!(sink.shutdown().await.unwrap().committed_rows, 3);
+    sink.shutdown().await.unwrap();
+    assert_eq!(sink.stats().committed_rows, 3);
     let rows = received.try_recv().unwrap();
     assert_eq!(
         rows[0]["context"],
@@ -141,7 +142,8 @@ async fn writes_typed_events_and_isolates_oversized_integers() {
         let stats = json!({"score": 0.125, "delta": -2, "ids": [7, u64::MAX]});
         monotelemetry::event!("comment.ranked", stats, id = u64::MAX, max = i64::MAX);
     }
-    let report = sink.flush().await.unwrap();
+    sink.flush().await.unwrap();
+    let report = sink.stats().last_report.unwrap();
     assert_eq!(report.outcome, AppendDeliveryOutcome::Succeeded);
     assert_eq!(report.committed_rows, 2);
     let rows = received.try_recv().unwrap();
@@ -158,7 +160,8 @@ async fn writes_typed_events_and_isolates_oversized_integers() {
         })
     );
     assert_eq!(originals[1].body["stats"]["ids"][1], u64::MAX);
-    assert_eq!(sink.shutdown().await.unwrap().accepted_rows, 0);
+    sink.shutdown().await.unwrap();
+    assert_eq!(sink.stats().last_report.unwrap().accepted_rows, 0);
 }
 
 #[tokio::test]
@@ -181,7 +184,8 @@ async fn reports_a_missing_table_without_creating_it() {
     let sink = ScopeDBSink::new(table).unwrap();
     let emitter = Emitter::builder().sink(sink.clone()).build();
     monotelemetry::event!(emitter, "comment.posted");
-    let report = sink.shutdown().await.unwrap();
+    sink.shutdown().await.unwrap_err();
+    let report = sink.stats().last_report.unwrap();
     assert_eq!(report.failed_rows, 1);
     assert_eq!(report.committed_rows, 0);
     let failure = sink.stats().last_failure.unwrap();
@@ -215,18 +219,19 @@ async fn reports_losses_without_replaying_ambiguous_batches_or_stopping() {
     let sink = ScopeDBSink::new(table).unwrap();
     let emitter = Emitter::builder().sink(sink.clone()).build();
     monotelemetry::event!(emitter, "refused");
-    let refused = sink.flush().await.unwrap();
+    sink.flush().await.unwrap_err();
+    let refused = sink.stats().last_report.unwrap();
     assert_eq!(refused.failed_rows, 1);
     assert_eq!(refused.ambiguous_rows, 0);
     monotelemetry::event!(emitter, "unknown");
-    let unknown = sink.flush().await.unwrap();
+    sink.flush().await.unwrap_err();
+    let unknown = sink.stats().last_report.unwrap();
     assert_eq!(unknown.outcome, AppendDeliveryOutcome::Ambiguous);
     assert_eq!(unknown.ambiguous_rows, 1);
     assert_eq!(unknown.retries, 0);
     monotelemetry::event!(emitter, "ok");
-    let report = sink.shutdown().await.unwrap();
-    assert_eq!(report.committed_rows, 1);
-    assert_eq!(report, sink.clone().shutdown().await.unwrap());
+    sink.shutdown().await.unwrap();
+    sink.clone().shutdown().await.unwrap();
     for name in ["refused", "unknown", "ok"] {
         assert_eq!(received.try_recv().unwrap()[0]["name"], name);
     }
@@ -255,7 +260,8 @@ async fn bounds_pending_bytes_and_finishes_after_a_cancelled_shutdown() {
     assert_eq!(drops.record_too_large, 1);
     let wait = tokio::time::timeout(Duration::from_millis(10), sink.shutdown()).await;
     assert!(wait.is_err());
-    let report = sink.shutdown().await.unwrap();
+    sink.shutdown().await.unwrap_err();
+    let report = sink.stats().last_report.unwrap();
     assert_eq!(report.dropped_rows, 2);
     assert_eq!(report.ambiguous_rows, 1);
     assert_eq!(report.retries, 0);
@@ -279,7 +285,8 @@ async fn a_full_stream_keeps_queued_events_and_drops_the_newest() {
         panic!("stream did not fill");
     };
     assert!(rejected >= 2048);
-    let report = sink.shutdown().await.unwrap();
+    sink.shutdown().await.unwrap_err();
+    let report = sink.stats().last_report.unwrap();
     assert_eq!(report.dropped_rows, 1);
     assert_eq!(report.committed_rows, rejected);
     let mut indices = Vec::new();

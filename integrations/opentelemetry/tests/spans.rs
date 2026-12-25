@@ -107,6 +107,7 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
     child.set_attribute(KeyValue::new("error.type", "Conflict"));
     child.set_attribute(KeyValue::new("http.response.status_code", 409_i64));
     child.set_attribute(KeyValue::new("body", "reserved"));
+    child.set_attribute(KeyValue::new("context.user_id", "from-span"));
     child.set_attribute(KeyValue::new("rows", 0_i64));
     let unrelated = app.scope().with("user_id", "U8");
     std::thread::spawn(move || {
@@ -164,18 +165,15 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
     };
     assert_eq!(attrs(2)["error.type"], &AnyValue::from("Conflict"));
     assert_eq!(attrs(2)["http.response.status_code"], &AnyValue::Int(409));
-    let AnyValue::Map(body) = attrs(2)["body"] else {
+    let AnyValue::Map(original) = attrs(2)["body.attributes"] else {
         panic!()
     };
-    let AnyValue::Map(original) = &body["attributes"] else {
-        panic!()
-    };
-    assert_eq!(original.len(), 1);
+    assert_eq!(original.len(), 2);
     assert_eq!(original["body"], AnyValue::from("reserved"));
-    assert!(matches!(attrs(4)["body"], AnyValue::Map(map) if map.is_empty()));
-    assert!(
-        matches!(attrs(4)["source"], AnyValue::Map(map) if map.len()==1 && map.contains_key("service"))
-    );
+    assert_eq!(original["context.user_id"], AnyValue::from("from-span"));
+    assert_eq!(attrs(2)["context.user_id"], &AnyValue::from("U7"));
+    assert!(!attrs(4).keys().any(|key| key.starts_with("body.")));
+    assert_eq!(attrs(4)["source.service"], &AnyValue::from("comments"));
     assert_eq!(events[2].body["attributes"]["body"], "reserved");
     assert_eq!(events[4].source["location"], "src/lib.rs:44");
     assert_eq!(attrs(4)["level"], &AnyValue::from("error"));
@@ -187,9 +185,8 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
     for (i, time) in [(0, start), (1, at), (2, end)] {
         assert_eq!(events[i].source["component"], "publish");
         assert_eq!(events[i].context.get("user_id"), Some("U7"));
-        assert!(
-            matches!(attrs(i)["context"], AnyValue::Map(map) if !map.contains_key("trace_id") && !map.contains_key("span_id"))
-        );
+        assert!(!attrs(i).contains_key("context.trace_id"));
+        assert!(!attrs(i).contains_key("context.span_id"));
         assert_eq!(
             events[i].context.get("span_id").unwrap(),
             trace.span_id().to_string()
@@ -207,8 +204,13 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
     }
     for i in [3, 4, 5] {
         assert_eq!(events[i].context.get("trace_id"), Some("application-trace"));
-        assert!(
-            matches!(attrs(i)["context"], AnyValue::Map(map) if map["trace_id"] == AnyValue::from("application-trace") && map["span_id"] == AnyValue::from("application-span"))
+        assert_eq!(
+            attrs(i)["context.trace_id"],
+            &AnyValue::from("application-trace")
+        );
+        assert_eq!(
+            attrs(i)["context.span_id"],
+            &AnyValue::from("application-span")
         );
         assert_eq!(events[i].context.get("span_id"), Some("application-span"));
         let record = &records[i].record;
@@ -229,7 +231,9 @@ fn dynamic_span_event_names_keep_colliding_attributes_separate() {
     let logs = SdkLoggerProvider::builder()
         .with_simple_exporter(exporter.clone())
         .build();
+    let memory = MemorySink::new();
     let app = Emitter::builder()
+        .sink(memory.clone())
         .sink(OpenTelemetrySink::new(
             InstrumentationScope::builder("app").build(),
             logs.clone(),
@@ -251,6 +255,10 @@ fn dynamic_span_event_names_keep_colliding_attributes_separate() {
         );
         span.end();
     }
+    let events = memory.take();
+    assert_eq!(events[1].body["event_name"], "from-user");
+    assert_eq!(events[2].body["event_name"], "job.queued");
+    assert_eq!(events[2].body["count"], 1);
     let rows = exporter.get_emitted_logs().unwrap();
     assert_eq!(rows.len(), 4);
     let sent = &rows[1].record;
@@ -260,11 +268,8 @@ fn dynamic_span_event_names_keep_colliding_attributes_separate() {
         .map(|(k, v)| (k.as_str(), v))
         .collect();
     assert_eq!(attrs["event_name"], &AnyValue::from("from-user"));
-    let AnyValue::Map(body) = attrs["body"] else {
-        panic!()
-    };
-    assert_eq!(body["event_name"], AnyValue::from("job.sent"));
-    assert!(!body.contains_key("attributes"));
+    assert_eq!(attrs["body.event_name"], &AnyValue::from("job.sent"));
+    assert!(!attrs.contains_key("body.attributes"));
     assert!(
         !rows[2]
             .record

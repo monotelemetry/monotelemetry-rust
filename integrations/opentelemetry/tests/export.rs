@@ -63,11 +63,37 @@ fn attributes(record: &SdkLogRecord) -> HashMap<&str, &AnyValue> {
     attrs
 }
 
-fn group<'a>(record: &'a SdkLogRecord, name: &str) -> &'a HashMap<Key, AnyValue> {
-    let AnyValue::Map(fields) = attributes(record)[name] else {
-        panic!("missing group {name}");
-    };
-    fields
+fn group(record: &SdkLogRecord, name: &str) -> HashMap<String, AnyValue> {
+    let attrs = attributes(record);
+    assert!(!attrs.contains_key(name));
+    let prefix = format!("{name}.");
+    attrs
+        .into_iter()
+        .filter_map(|(key, value)| Some((key.strip_prefix(&prefix)?.to_owned(), value.clone())))
+        .collect()
+}
+
+#[test]
+fn captured_log_fields_override_defaults_without_changing_the_native_message() {
+    let records = capture(|ctx| {
+        let _guard = ctx.enter();
+        monotelemetry_log::Translator::new().log(
+            &log::Record::builder()
+                .level(log::Level::Warn)
+                .args(format_args!("retry"))
+                .key_values(&[
+                    ("level", log::kv::Value::from("warn")),
+                    ("message", log::kv::Value::from("custom")),
+                ])
+                .build(),
+        );
+    });
+    let record = &records[0];
+    let attrs = attributes(record);
+    assert_eq!(attrs["body.level"], &AnyValue::from("warn"));
+    assert_eq!(attrs["body.message"], &AnyValue::from("custom"));
+    assert_eq!(record.severity_number(), Some(Severity::Warn));
+    assert_eq!(record.body(), Some(&AnyValue::from("retry")));
 }
 
 #[test]
@@ -162,7 +188,7 @@ fn application_controls_a_shared_provider_across_scopes() {
         );
         assert_eq!(
             log.resource.get(&Key::new("deployment.environment.name")),
-            Some("production".into())
+            Some("prod".into())
         );
         let source = group(&log.record, "source");
         assert!(!source.contains_key("env"));
@@ -223,7 +249,7 @@ fn callsite_fields_in_source_context_and_body_remain_independent() {
         );
     });
     let attrs = attributes(&records[0]);
-    assert_eq!(attrs.len(), 5);
+    assert_eq!(attrs.len(), 6);
     assert!(group(&records[0], "body").is_empty());
     assert_eq!(
         group(&records[0], "context")["source"],
@@ -239,7 +265,7 @@ fn callsite_fields_in_source_context_and_body_remain_independent() {
         &AnyValue::Int(i64::from(line.get()))
     );
     let attrs = attributes(&records[1]);
-    assert_eq!(attrs.len(), 5);
+    assert_eq!(attrs.len(), 10);
     assert_eq!(attrs["code.file.path"], &AnyValue::from(file!()));
     assert_eq!(
         group(&records[1], "source")["component"],
@@ -356,7 +382,7 @@ fn typed_fields_and_trace_context_reach_the_exporter_without_duplicate_keys() {
         assert!(record.severity_text().is_none());
         assert!(record.trace_context().is_none());
         let attrs = attributes(&record);
-        assert_eq!(attrs.len(), 5);
+        assert_eq!(attrs.len(), 14);
         assert_eq!(
             group(&record, "source")["component"],
             AnyValue::from(module_path!())

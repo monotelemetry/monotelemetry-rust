@@ -62,7 +62,7 @@ fn sinks_can_exclude_specific_levels_without_losing_unleveled_events() {
     }
     assert_eq!(events[5].name, "failed");
     assert_eq!(events[5].source["component"], "game");
-    assert_eq!(events[5].body["level"], "warn");
+    assert_eq!(events[5].body["level"], 42);
     assert_eq!(events[5].body["message"], "no moves");
     assert_eq!(events[6].name, "order.paid");
     assert!(!events[6].body.contains_key("level"));

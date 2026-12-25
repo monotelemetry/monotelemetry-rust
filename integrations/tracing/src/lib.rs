@@ -316,19 +316,10 @@ where
             }
         }
         let mut body = Vec::with_capacity(fields.values.len() + 1);
-        let mut extra = BTreeMap::new();
-        if let Some(level) = fields.values.remove("level") {
-            extra.insert("level", level);
-        }
-        if let Some(message) = fields.message_field {
-            extra.insert("message", message);
-        }
-        if !extra.is_empty() {
-            if let Some(value) = fields.values.remove("extra") {
-                extra.insert("extra", value);
-            }
-            body.push(("extra", Value::serde(&extra)));
-        }
+        let formatted_message = fields.message_field.and_then(|message| {
+            let original = fields.values.insert("message", message)?;
+            original.as_str().map(Into::into)
+        });
         for (&key, value) in &fields.values {
             body.push((key, Value::from(value)));
         }
@@ -339,11 +330,16 @@ where
             Level::DEBUG => "debug",
             Level::TRACE => "trace",
         };
-        body.push(("level", Value::Str(level)));
+        let explicit_level = fields.values.contains_key("level");
+        if !explicit_level {
+            body.push(("level", Value::Str(level)));
+        }
         monotelemetry_core::__private::emit_record(
             pending,
             Origin::Log {
                 level: meta.level().as_str(),
+                explicit_level,
+                formatted_message,
                 error_key: fields
                     .error
                     .filter(|key| fields.values.contains_key(key))

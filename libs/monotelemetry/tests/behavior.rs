@@ -420,7 +420,7 @@ fn source_json_and_context_are_independent() {
 }
 
 #[test]
-fn callsite_fields_override_source_defaults_only_for_the_emitting_macro() {
+fn configured_source_fields_take_precedence_over_the_callsite() {
     let memory = MemorySink::new();
     let scope = Emitter::builder()
         .source("service", "api")
@@ -443,11 +443,12 @@ fn callsite_fields_override_source_defaults_only_for_the_emitting_macro() {
     }
     let events = memory.take();
     let first = &events[0].source;
-    assert_eq!(first["component"], module_path!());
+    assert_eq!(first["component"], "fallback");
     assert_eq!(events[0].body["source"], "user");
     assert_eq!(events[0].body["component"], "cart");
     assert_eq!(events[0].body["location"], "east");
-    assert_ne!(first, &events[1].source);
+    assert_eq!(first, &events[1].source);
+    assert_eq!(first, &events[2].source);
     assert_eq!(events[2].source["location"], "fallback.rs:1");
     assert_eq!(events[2].source["component"], "fallback");
     assert_eq!(first.len(), 4);
@@ -473,12 +474,7 @@ fn source_fields_are_independent_of_baggage_limits() {
     assert_eq!(source.len(), baggage::MAX_MEMBERS + 2);
     assert_eq!(source["component"], module_path!());
     assert_eq!(source["k1"], 1);
-    assert!(
-        source["location"]
-            .as_str()
-            .unwrap()
-            .starts_with(concat!(file!(), ":"))
-    );
+    assert_eq!(source["location"], "fallback");
 }
 
 #[tokio::test]

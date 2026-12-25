@@ -37,6 +37,8 @@ pub enum Origin {
     Event,
     Log {
         level: &'static str,
+        explicit_level: bool,
+        formatted_message: Option<Arc<str>>,
         error_key: Option<Arc<str>>,
     },
 }

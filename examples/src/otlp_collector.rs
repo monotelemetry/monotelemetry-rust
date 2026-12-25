@@ -60,13 +60,6 @@ fn attribute<'a>(attributes: &'a [KeyValue], key: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("missing attribute {key}"))
 }
 
-fn group<'a>(record: &'a LogRecord, key: &str) -> &'a [KeyValue] {
-    let Value::KvlistValue(fields) = attribute(&record.attributes, key) else {
-        panic!("missing group {key}")
-    };
-    &fields.values
-}
-
 async fn receive(stream: TcpStream, records: &mut Vec<LogRecord>) {
     let mut io = BufReader::new(stream);
     let mut line = String::new();
@@ -111,7 +104,12 @@ async fn receive(stream: TcpStream, records: &mut Vec<LogRecord>) {
                 assert_eq!(scope, "monotelemetry");
             } else {
                 assert!(!scope.is_empty());
-                assert!(group(record, "source").iter().all(|a| a.key != "component"));
+                assert!(
+                    record
+                        .attributes
+                        .iter()
+                        .all(|a| a.key != "source.component")
+                );
             }
         }
         records.append(&mut logs.log_records);
@@ -150,9 +148,7 @@ async fn main() {
     .await
     .unwrap()
     .unwrap();
-    let emitter = Emitter::builder()
-        .source("component", module_path!())
-        .source("service", "ingest");
+    let emitter = Emitter::builder().source("service", "ingest");
     let resource = monotelemetry_opentelemetry::resource(emitter.source_fields());
     let provider = SdkLoggerProvider::builder()
         .with_resource(resource.clone())
@@ -236,24 +232,30 @@ async fn main() {
             i128::from(record.time_unix_nano),
             event.time.as_nanosecond()
         );
-        let source = group(record, "source");
-        assert!(source.iter().all(|a| a.key != "service"));
+        let source = &record.attributes;
+        assert!(source.iter().all(|a| a.key != "source.service"));
         if record.severity_text.is_empty() {
             assert_eq!(
-                attribute(source, "component"),
+                attribute(source, "source.component"),
                 &Value::StringValue(component.into())
             );
         } else {
             assert!(
-                group(record, "body")
-                    .iter()
-                    .all(|a| !matches!(a.key.as_str(), "message" | "level" | "cause"))
+                record.attributes.iter().all(|a| !matches!(
+                    a.key.as_str(),
+                    "body.message" | "body.level" | "body.cause"
+                ))
             );
         }
     }
     assert!(saw_reqwest);
 
-    records.retain(|record| group(record, "context").iter().any(|a| a.key == "trace_id"));
+    records.retain(|record| {
+        record
+            .attributes
+            .iter()
+            .any(|a| a.key == "context.trace_id")
+    });
     events.retain(|event| event.context.get("trace_id").is_some());
     let expected = [
         ("ingest.started", ""),
@@ -283,15 +285,15 @@ async fn main() {
     assert_eq!(events[2].context, events[3].context);
     assert_eq!(events[2].context, events[5].context);
     assert_eq!(
-        attribute(group(&records[1], "body"), "rows"),
+        attribute(&records[1].attributes, "body.rows"),
         &Value::IntValue(1_000)
     );
     assert_eq!(
-        attribute(group(&records[3], "body"), "pool"),
+        attribute(&records[3].attributes, "body.pool"),
         &Value::StringValue("ingest".into())
     );
     assert_eq!(
-        attribute(group(&records[3], "body"), "attempt"),
+        attribute(&records[3].attributes, "body.attempt"),
         &Value::IntValue(1)
     );
     for (i, (name, severity)) in expected.into_iter().enumerate() {
@@ -327,7 +329,7 @@ async fn main() {
         );
         assert_eq!(record.severity_text, severity);
         assert_eq!(
-            attribute(group(record, "context"), "trace_id"),
+            attribute(&record.attributes, "context.trace_id"),
             &Value::StringValue("4bf92f3577b34da6a3ce929d0e0e4736".into())
         );
         assert!(record.trace_id.is_empty());

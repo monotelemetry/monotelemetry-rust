@@ -135,11 +135,8 @@ async fn concurrent_actix_requests_reach_the_otlp_receiver() {
                 for record in scope.log_records {
                     assert_eq!(record.event_name, "notification.sent");
                     let field = |group: &str, key: &str| {
-                        let attr = record.attributes.iter().find(|kv| kv.key == group)?;
-                        let Value::KvlistValue(map) = attr.value.as_ref()?.value.as_ref()? else {
-                            return None;
-                        };
-                        let kv = map.values.iter().find(|kv| kv.key == key)?;
+                        let key = format!("{group}.{key}");
+                        let kv = record.attributes.iter().find(|kv| kv.key == key)?;
                         kv.value.as_ref()?.value.clone()
                     };
                     assert_eq!(field("body", "mentions"), Some(Value::IntValue(2)));

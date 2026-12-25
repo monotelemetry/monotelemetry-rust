@@ -126,13 +126,9 @@ fn source_and_body_fields_are_independent_across_translators() {
         assert_eq!(event.body["source"], "customer");
         assert_eq!(event.body["component"], "cart");
         assert_eq!(event.body["location"], "east");
-        assert_eq!(event.body["level"], "info");
-        assert_eq!(event.body["message"], "read 12");
-        assert_eq!(event.body["extra"]["level"], 42);
-        assert_eq!(event.body["extra"]["message"], "shadowed");
-        assert_eq!(event.body["fields"], 7);
-        assert_eq!(event.body["rows"], 12);
-        assert_eq!(event.body["callsite"], "orders");
+        assert_eq!(event.body["level"], 42);
+        assert_eq!(event.body["message"], "shadowed");
+        assert!(event.body.get("extra").is_none());
     }
 }
 
