@@ -127,10 +127,8 @@ async fn concurrent_actix_requests_reach_the_otlp_receiver() {
                         field("mtel.body", "service"),
                         Some(Value::StringValue("body".into()))
                     );
-                    assert_eq!(
-                        field("mtel.source", "service"),
-                        Some(Value::StringValue("notifications".into()))
-                    );
+                    assert_eq!(field("mtel.source", "service"), None);
+                    assert_eq!(field("mtel.source", "location"), None);
                     assert_eq!(
                         field("mtel.context", "service"),
                         Some(Value::StringValue("context".into()))

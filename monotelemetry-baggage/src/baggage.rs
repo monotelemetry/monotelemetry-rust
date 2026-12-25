@@ -10,7 +10,6 @@ const STACK_FMT_CAP: usize = 256;
 
 #[derive(Clone)]
 enum SharedStr {
-    Static(&'static str),
     Inline { len: u8, buf: [u8; INLINE_CAP] },
     Shared(Arc<str>),
 }
@@ -39,7 +38,6 @@ impl SharedStr {
     fn as_bytes(&self) -> &[u8] {
         match self {
             Self::Inline { len, buf } => &buf[..usize::from(*len)],
-            Self::Static(s) => s.as_bytes(),
             Self::Shared(s) => s.as_bytes(),
         }
     }
@@ -48,7 +46,6 @@ impl SharedStr {
         match self {
             Self::Inline { len, buf } => std::str::from_utf8(&buf[..usize::from(*len)])
                 .expect("inline SharedStr contains valid UTF-8"),
-            Self::Static(s) => s,
             Self::Shared(s) => s,
         }
     }
@@ -163,64 +160,11 @@ struct Delta {
     len: usize,
 }
 
-struct Slot {
-    key: &'static str,
-    index: usize,
-    value: usize,
-}
-
-struct Layout {
-    base: Baggage,
-    slots: Vec<Slot>,
-    len: usize,
-}
-
-pub struct StaticFields<const N: usize>(Arc<Layout>);
-
-impl<const N: usize> StaticFields<N> {
-    pub fn new(mut base: Baggage, keys: [&'static str; N]) -> Self {
-        if !matches!(base.0, Storage::Empty | Storage::Flat(_)) {
-            base = Baggage::flat((0..base.len()).map(|i| base.owned_at(i)));
-        }
-        let mut len = base.len();
-        let mut slots: Vec<Slot> = Vec::with_capacity(N.min(Baggage::MAX_ENTRIES));
-        for (value, key) in keys.into_iter().enumerate() {
-            if key.is_empty() {
-                continue;
-            }
-            if let Some(slot) = slots.iter_mut().find(|s| s.key == key) {
-                slot.value = value;
-                continue;
-            }
-            let index = base
-                .entries_slice()
-                .iter()
-                .position(|(k, _)| k.as_bytes() == key.as_bytes())
-                .unwrap_or(len);
-            if index < Baggage::MAX_ENTRIES {
-                slots.push(Slot { key, index, value });
-                len = len.max(index + 1);
-            }
-        }
-        Self(Arc::new(Layout { base, slots, len }))
-    }
-
-    pub fn base(&self) -> &Baggage {
-        &self.0.base
-    }
-
-    #[inline]
-    pub fn bind(&self, values: &'static [&'static str; N]) -> Baggage {
-        Baggage(Storage::Static(self.0.clone(), values))
-    }
-}
-
 #[derive(Clone, Default)]
 enum Storage {
     #[default]
     Empty,
     Flat(BaggageEntries),
-    Static(Arc<Layout>, &'static [&'static str]),
     Dynamic(Arc<Delta>),
 }
 
@@ -279,9 +223,6 @@ impl Baggage {
             (Storage::Empty, Storage::Empty) => true,
             (Storage::Flat(a), Storage::Flat(b)) => Arc::ptr_eq(a, b),
             (Storage::Dynamic(a), Storage::Dynamic(b)) => Arc::ptr_eq(a, b),
-            (Storage::Static(a, left), Storage::Static(b, right)) => {
-                Arc::ptr_eq(a, b) && left == right
-            }
             _ => false,
         }
     }
@@ -290,27 +231,15 @@ impl Baggage {
         match &self.0 {
             Storage::Empty => &[],
             Storage::Flat(entries) => entries,
-            Storage::Static(layout, _) => layout.base.entries_slice(),
             Storage::Dynamic(delta) => &delta.base,
         }
     }
 
     fn owned_at(&self, index: usize) -> Entry {
-        match &self.0 {
-            Storage::Static(layout, values) => {
-                if let Some(slot) = layout.slots.iter().find(|s| s.index == index) {
-                    return (
-                        SharedStr::Static(slot.key),
-                        SharedStr::Static(values[slot.value]),
-                    );
-                }
-            }
-            Storage::Dynamic(delta) => {
-                if let Some(change) = delta.changes.iter().flatten().find(|c| c.index == index) {
-                    return change.entry.clone();
-                }
-            }
-            _ => {}
+        if let Storage::Dynamic(delta) = &self.0
+            && let Some(change) = delta.changes.iter().flatten().find(|c| c.index == index)
+        {
+            return change.entry.clone();
         }
         self.entries_slice()[index].clone()
     }
@@ -323,26 +252,17 @@ impl Baggage {
         match &self.0 {
             Storage::Empty => 0,
             Storage::Flat(entries) => entries.len(),
-            Storage::Static(layout, _) => layout.len,
             Storage::Dynamic(delta) => delta.len,
         }
     }
 
     pub fn get(&self, key: &str) -> Option<&str> {
-        match &self.0 {
-            Storage::Static(layout, values) => {
-                if let Some(slot) = layout.slots.iter().find(|s| s.key == key) {
-                    return Some(values[slot.value]);
+        if let Storage::Dynamic(delta) = &self.0 {
+            for change in delta.changes.iter().flatten() {
+                if change.entry.0.as_bytes() == key.as_bytes() {
+                    return Some(change.entry.1.as_str());
                 }
             }
-            Storage::Dynamic(delta) => {
-                for change in delta.changes.iter().flatten() {
-                    if change.entry.0.as_bytes() == key.as_bytes() {
-                        return Some(change.entry.1.as_str());
-                    }
-                }
-            }
-            _ => {}
         }
         self.entries_slice()
             .iter()
@@ -353,18 +273,10 @@ impl Baggage {
     pub fn iter(&self) -> impl ExactSizeIterator<Item = (&str, &str)> {
         let base = self.entries_slice();
         (0..self.len()).map(move |i| {
-            match &self.0 {
-                Storage::Static(layout, values) => {
-                    if let Some(slot) = layout.slots.iter().find(|s| s.index == i) {
-                        return (slot.key, values[slot.value]);
-                    }
-                }
-                Storage::Dynamic(delta) => {
-                    if let Some(change) = delta.changes.iter().flatten().find(|c| c.index == i) {
-                        return (change.entry.0.as_str(), change.entry.1.as_str());
-                    }
-                }
-                _ => {}
+            if let Storage::Dynamic(delta) = &self.0
+                && let Some(change) = delta.changes.iter().flatten().find(|c| c.index == i)
+            {
+                return (change.entry.0.as_str(), change.entry.1.as_str());
             }
             let (key, value) = &base[i];
             (key.as_str(), value.as_str())
@@ -445,10 +357,6 @@ impl Baggage {
             let name = key.as_ref();
             if name.is_empty() {
                 continue;
-            }
-            if matches!(self.0, Storage::Static(..)) {
-                remaining = Some((key, value));
-                break;
             }
             if let Some(change) = changes
                 .iter_mut()

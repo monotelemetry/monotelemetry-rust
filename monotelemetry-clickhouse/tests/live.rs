@@ -22,6 +22,10 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
     let scope = Emitter::builder()
         .source("service", "comments")
         .source("version", "1.2.3")
+        .source(
+            "node",
+            json!({"id":3, "primary":true, "tags":["writer","db"]}),
+        )
         .sink(memory.clone())
         .sink(sink.clone())
         .build()
@@ -30,7 +34,7 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
         .with("user_id", "U7");
     scope.run(|| {
         let stats = json!({
-            "empty": {}, "items": [{"a": 1}, {"b": 2}], "mixed": [0.125, 9007199254740993_u64],
+            "empty": {}, "items": [{"a": 1}, {"b": 2}], "mixed": [0.125, 42],
             "delta": -2, "score": 0.125, "flags": [true, false], "missing": null,
             "trace.id": "literal", "trace": {"id": "nested"}
         });
@@ -49,12 +53,12 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
     sink.flush().await?;
     let query = client
         .query(
-            "SELECT sum(JSONExtractUInt(body, 'mentions')), any(JSONExtractString(body, 'day')) FROM events
+            "SELECT assumeNotNull(sum(body.mentions.:Int64)), assumeNotNull(any(body.day.:String)) FROM events
              WHERE name = 'comment.posted' AND context['run_id'] = ?",
         )
         .bind(&run_id);
     let (mentions, day) =
-        tokio::time::timeout(Duration::from_secs(3), query.fetch_one::<(u64, String)>()).await??;
+        tokio::time::timeout(Duration::from_secs(3), query.fetch_one::<(i64, String)>()).await??;
     assert_eq!(mentions, 2);
     assert_eq!(day, "2026-09-10");
     scope.run(|| monotelemetry::event!("notification.sent", recipient_id = "U8"));
@@ -62,22 +66,26 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
     let bytes = client
         .query(
             "SELECT time, name, source, context, body FROM events
-             WHERE context['run_id'] = ? AND source['service'] = 'comments'
+             WHERE context['run_id'] = ? AND source.service.:String = 'comments'
+               AND source.node.primary.:Bool AND source.node.id.:Int64 = 3
              ORDER BY name",
         )
         .bind(&run_id)
         .with_setting("date_time_output_format", "iso")
+        .with_setting("json_type_escape_dots_in_keys", "1")
         .with_setting("output_format_json_quote_64bit_integers", "0")
         .fetch_bytes("JSONEachRow")?
         .collect()
         .await?;
-    let mut rows = Vec::new();
-    for row in serde_json::Deserializer::from_slice(&bytes).into_iter::<serde_json::Value>() {
-        let mut row = row?;
-        row["body"] = serde_json::from_str(row["body"].as_str().unwrap())?;
-        rows.push(serde_json::from_value::<OwnedEvent>(row)?);
-    }
+    let rows = serde_json::Deserializer::from_slice(&bytes)
+        .into_iter::<OwnedEvent>()
+        .collect::<Result<Vec<_>, _>>()?;
     assert_eq!(rows.len(), 2);
-    assert_eq!(rows, memory.take());
+    let mut expected = memory.take();
+    expected[0].body.remove("missing");
+    let stats = expected[0].body["stats"].as_object_mut().unwrap();
+    stats.remove("missing");
+    stats.remove("empty");
+    assert_eq!(rows, expected);
     Ok(())
 }

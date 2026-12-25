@@ -82,6 +82,7 @@ async fn writes_typed_rows_with_credentials_only_in_headers() {
     assert_eq!(params["database"], "analytics");
     assert_eq!(params["param_table"], "events_2");
     assert_eq!(params["async_insert"], "0");
+    assert_eq!(params["json_type_escape_dots_in_keys"], "1");
     assert_eq!(
         params["query"],
         "INSERT INTO {table:Identifier} (time, name, source, context, body) FORMAT JSONEachRow"

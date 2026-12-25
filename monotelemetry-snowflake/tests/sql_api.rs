@@ -68,7 +68,7 @@ fn event() -> Event<'static> {
     Event {
         time: Timestamp::from_nanosecond(-1).unwrap(),
         name: "comment.posted",
-        source: &EMPTY,
+        source: Fields::default(),
         context: &EMPTY,
         body: Fields::default(),
     }
@@ -89,9 +89,11 @@ async fn binds_the_table_and_typed_events_in_one_insert() {
     sink.emit(&Event {
         time,
         name: "comment.'posted?",
-        source: &Baggage::new()
-            .with("service", "comments")
-            .with("version", "v2"),
+        source: Fields(&[
+            ("service", "comments".into()),
+            ("version", "v2".into()),
+            ("node", Value::serde(&nested)),
+        ]),
         context: &Baggage::new().with("user_id", "U7").with("post_id", "P42"),
         body: Fields(&[("mentions", 3.into()), ("nested", Value::serde(&nested))]),
     });
@@ -131,7 +133,7 @@ async fn binds_the_table_and_typed_events_in_one_insert() {
             {
                 "time": time.as_nanosecond(),
                 "name": "comment.'posted?",
-                "source": {"service": "comments", "version": "v2"},
+                "source": {"service": "comments", "version": "v2", "node": nested},
                 "context": {"user_id": "U7", "post_id": "P42"},
                 "body": {"mentions": 3, "nested": nested}
             },

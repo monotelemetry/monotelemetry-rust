@@ -1,5 +1,6 @@
 use std::time::Instant;
 
+use monotelemetry::Baggage;
 use monotelemetry::Emitter;
 use monotelemetry::InScope;
 use monotelemetry::JsonSink;
@@ -28,7 +29,7 @@ async fn main() {
     let events = output.take();
     assert_eq!(events.len(), 3);
     assert_eq!(events[0].name, "query.started");
-    assert_eq!(events[1].source.get("service"), Some("worker"));
+    assert_eq!(events[1].source["service"], "worker");
     assert_eq!(events[1].context.get("query_id"), Some("q42"));
     assert_eq!(events[1].context.get("partition_id"), Some("scan-7"));
     assert_eq!(events[1].context.get("session_id"), None);
@@ -41,13 +42,15 @@ async fn execute(worker: Emitter) {
     monotelemetry::event!("query.started");
     let propagation = Propagator::new(["query_id"]);
     let headers = propagation.inject(Scope::current().context());
-    let worker = worker.scope();
     let remote = propagation.extract(
-        worker.context(),
+        &Baggage::new(),
         headers.baggage.as_deref(),
         headers.traceparent.as_deref(),
     );
-    let scan = worker.with_context(remote).with("partition_id", "scan-7");
+    let scan = worker
+        .scope()
+        .with_context(remote)
+        .with("partition_id", "scan-7");
     let result = tokio::spawn(read_partition().with_scope(scan)).await;
     let outcome = if result.is_ok() { "ok" } else { "failed" };
     monotelemetry::event!(

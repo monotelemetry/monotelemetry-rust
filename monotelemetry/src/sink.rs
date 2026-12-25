@@ -273,7 +273,7 @@ impl TerminalSink {
     }
 
     fn write_line(&self, line: &mut Vec<u8>, event: &Event<'_>) {
-        let level = match crate::scope::origin(event) {
+        let level = match crate::scope::origin() {
             crate::scope::Origin::Log { level, .. } => Some(level),
             crate::scope::Origin::Event => None,
         };
@@ -293,10 +293,11 @@ impl TerminalSink {
             let _ = write!(line, "{label:5}");
         }
         write_label(line, event.name);
-        for (key, value) in event.source.iter() {
+        for (key, value) in event.source.unique() {
             if self.show_source || matches!(key, "component" | "location") {
                 write_label(line, key);
-                let _ = write!(line, "={value:?}");
+                line.push(b'=');
+                json::write_value(line, value);
             }
         }
         for (key, value) in event.context.iter() {

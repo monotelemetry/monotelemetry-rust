@@ -26,9 +26,11 @@ async fn preserves_typed_events_and_supports_field_queries() {
     let event = Event {
         time: "2026-03-12T09:30:00.123456789Z".parse().unwrap(),
         name: "comment.posted",
-        source: &Baggage::default()
-            .with("service", "comments")
-            .with("version", "1.0"),
+        source: Fields(&[
+            ("service", "comments".into()),
+            ("version", "1.0".into()),
+            ("node", Value::serde(&stats)),
+        ]),
         context: &Baggage::default()
             .with("user_id", "U1")
             .with("post_id", "P42"),

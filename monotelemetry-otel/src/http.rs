@@ -1,6 +1,5 @@
 use std::time::Duration;
 
-use monotelemetry::Baggage;
 use monotelemetry::Scope;
 use opentelemetry::InstrumentationScope;
 use opentelemetry_http::Bytes;
@@ -13,6 +12,8 @@ use opentelemetry_otlp::LogExporter;
 use opentelemetry_otlp::WithExportConfig as _;
 use opentelemetry_otlp::WithHttpConfig as _;
 use opentelemetry_sdk::logs::SdkLoggerProvider;
+use serde_json::Map;
+use serde_json::Value;
 
 use crate::OtelSink;
 use crate::resource;
@@ -34,7 +35,7 @@ impl HttpClient for Transport {
 }
 
 impl OtelSink {
-    pub fn http(source: &Baggage, endpoint: &str) -> Result<Self, ExporterBuildError> {
+    pub fn http(source: &Map<String, Value>, endpoint: &str) -> Result<Self, ExporterBuildError> {
         const TIMEOUT: Duration = Duration::from_secs(5);
         let agent = ureq::Agent::config_builder()
             .http_status_as_error(false)
@@ -50,13 +51,15 @@ impl OtelSink {
             .with_http_client(Transport(agent))
             .with_endpoint(format!("{base}/v1/logs{query}"))
             .build()?;
+        let resource = resource(source);
         let provider = SdkLoggerProvider::builder()
-            .with_resource(resource(source))
+            .with_resource(resource.clone())
             .with_batch_exporter(exporter)
             .build();
         Ok(Self::new(
             InstrumentationScope::builder("monotelemetry").build(),
             provider,
-        ))
+        )
+        .with_resource(resource))
     }
 }

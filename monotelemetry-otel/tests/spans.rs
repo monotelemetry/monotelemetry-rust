@@ -13,7 +13,6 @@ use opentelemetry::Context;
 use opentelemetry::InstrumentationScope;
 use opentelemetry::KeyValue;
 use opentelemetry::logs::AnyValue;
-use opentelemetry::logs::Severity;
 use opentelemetry::trace::Span as _;
 use opentelemetry::trace::SpanKind;
 use opentelemetry::trace::Status;
@@ -147,16 +146,32 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
     };
     assert_eq!(attrs(3)["error.type"], &AnyValue::from("Conflict"));
     assert_eq!(attrs(3)["http.response.status_code"], &AnyValue::Int(409));
-    assert!(matches!(attrs(3)["mtel.body"], AnyValue::Map(_)));
+    let AnyValue::Map(body) = attrs(3)["mtel.body"] else {
+        panic!()
+    };
+    let AnyValue::Map(original) = &body["attributes"] else {
+        panic!()
+    };
+    assert_eq!(original.len(), 1);
+    assert_eq!(original["mtel.body"], AnyValue::from("reserved"));
+    assert!(matches!(attrs(4)["mtel.body"], AnyValue::Map(map) if map.is_empty()));
+    assert!(
+        matches!(attrs(4)["mtel.source"], AnyValue::Map(map) if map.len()==1 && map.contains_key("service"))
+    );
     assert_eq!(events[3].body["attributes"]["mtel.body"], "reserved");
-    assert_eq!(events[4].source.get("location"), Some("src/lib.rs:44"));
+    assert_eq!(events[4].source["location"], "src/lib.rs:44");
+    assert_eq!(attrs(4)["level"], &AnyValue::from("error"));
+    assert_eq!(attrs(4)["message"], &AnyValue::from("queued"));
     assert_eq!(attrs(4)["exception.type"], &AnyValue::from("QueueFull"));
     assert_eq!(attrs(4)["exception.message"], &AnyValue::from("full"));
     assert_eq!(attrs(4)["code.line.number"], &AnyValue::Int(44));
     assert!(!attrs(4).contains_key("error.type"));
     for (i, time) in [(1, start), (2, at), (3, end)] {
-        assert_eq!(events[i].source.get("component"), Some("publish"));
+        assert_eq!(events[i].source["component"], "publish");
         assert_eq!(events[i].context.get("user_id"), Some("U7"));
+        assert!(
+            matches!(attrs(i)["mtel.context"], AnyValue::Map(map) if !map.contains_key("trace_id") && !map.contains_key("span_id"))
+        );
         assert_eq!(
             events[i].context.get("span_id").unwrap(),
             trace.span_id().to_string()
@@ -174,17 +189,14 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
     }
     for i in [0, 4, 5] {
         assert_eq!(events[i].context.get("trace_id"), Some("application-trace"));
+        assert!(
+            matches!(attrs(i)["mtel.context"], AnyValue::Map(map) if map["trace_id"] == AnyValue::from("application-trace") && map["span_id"] == AnyValue::from("application-span"))
+        );
         assert_eq!(events[i].context.get("span_id"), Some("application-span"));
         let record = &records[i].record;
         let linked = record.trace_context().unwrap();
         assert_eq!(linked.trace_id, trace.trace_id());
         assert_eq!(linked.span_id.to_string(), parent_id);
-        if i == 4 {
-            assert_eq!(record.severity_number(), Some(Severity::Error));
-            assert_eq!(record.severity_text(), Some("ERROR"));
-            assert_eq!(record.body(), Some(&AnyValue::from("queued")));
-            continue;
-        }
         assert!(record.severity_number().is_none());
         assert!(record.severity_text().is_none());
         assert!(record.body().is_none());
@@ -233,10 +245,7 @@ fn dynamic_span_event_names_keep_colliding_attributes_separate() {
         panic!()
     };
     assert_eq!(body["event_name"], AnyValue::from("job.sent"));
-    let AnyValue::Map(original) = &body["attributes"] else {
-        panic!()
-    };
-    assert_eq!(original["event_name"], AnyValue::from("from-user"));
+    assert!(!body.contains_key("attributes"));
     assert!(
         !rows[2]
             .record

@@ -73,7 +73,7 @@ async fn main() -> Result<(), tower::BoxError> {
     assert_eq!(events.len(), recipients.len());
     for (event, recipient_id) in events.iter().zip(recipients) {
         assert_eq!(event.name, "notification.sent");
-        assert_eq!(event.source.get("service"), Some("notifications"));
+        assert_eq!(event.source["service"], "notifications");
         assert_eq!(&event.context, comment.context());
         assert_eq!(event.body.len(), 1);
         assert_eq!(event.body["recipient_id"], recipient_id);

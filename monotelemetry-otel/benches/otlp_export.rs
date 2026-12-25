@@ -117,12 +117,15 @@ fn main() {
     let emitter = Emitter::builder()
         .source("service", "bench")
         .source("instance_id", "bench-0");
+    let resource = monotelemetry_otel::resource(emitter.source_fields());
     let provider = SdkLoggerProvider::builder()
-        .with_resource(monotelemetry_otel::resource(emitter.source_fields()))
+        .with_resource(resource.clone())
         .with_log_processor(processor)
         .build();
     let scope = InstrumentationScope::builder("bench").build();
-    let emitter = emitter.sink(OtelSink::new(scope, provider.clone())).build();
+    let emitter = emitter
+        .sink(OtelSink::new(scope, provider.clone()).with_resource(resource))
+        .build();
     let ctx = emitter
         .scope()
         .with("tenant_id", "acme")
@@ -132,7 +135,6 @@ fn main() {
         bench(&provider, &received, "flat", |seq| {
             monotelemetry::event!(
                 "checkout.finished",
-                level = "info",
                 status = black_box(200u16),
                 duration_s = black_box(0.018),
                 seq
@@ -141,7 +143,6 @@ fn main() {
         bench(&provider, &received, "nested_serde", |seq| {
             monotelemetry::event!(
                 "checkout.finished",
-                level = "info",
                 detail = black_box(&detail),
                 duration_s = black_box(0.018),
                 seq
@@ -152,7 +153,6 @@ fn main() {
             let [a, b, c, d] = detail.buckets;
             monotelemetry::event!(
                 "checkout.finished",
-                level = "info",
                 detail = { code: detail.code, route: detail.route, buckets: [a, b, c, d] },
                 duration_s = black_box(0.018),
                 seq,

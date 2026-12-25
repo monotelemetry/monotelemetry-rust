@@ -107,25 +107,32 @@ fn application_controls_a_shared_provider_across_scopes() {
         .source("pod", "pod-a")
         .source("container", "app")
         .source("process_id", "0017")
-        .source("error.type", "business");
+        .source("error.type", "business")
+        .source(
+            "node",
+            serde_json::json!({"primary":true,"count":3,"roles":["db"]}),
+        );
+    let resource = monotelemetry_otel::resource(shop.source_fields());
     let provider = SdkLoggerProvider::builder()
         .with_batch_exporter(exporter.clone())
-        .with_resource(monotelemetry_otel::resource(shop.source_fields()))
+        .with_resource(resource.clone())
         .build();
     let app = InstrumentationScope::builder("app")
         .with_version("1.0")
         .build();
     let audit = InstrumentationScope::builder("audit").build();
     let shop = shop
-        .sink(OtelSink::new(app.clone(), provider.clone()))
+        .sink(OtelSink::new(app.clone(), provider.clone()).with_resource(resource.clone()))
         .build();
     shop.scope()
         .run(|| monotelemetry::event!("checkout.finished"));
     drop(shop);
     let emitter = Emitter::builder()
         .source("env", "prod")
-        .source("process_id", "0017")
-        .sink(OtelSink::new(audit.clone(), provider.clone()))
+        .source("process_id", 17)
+        .source("service", "audit")
+        .source("version", false)
+        .sink(OtelSink::new(audit.clone(), provider.clone()).with_resource(resource))
         .build();
     emitter
         .scope()
@@ -147,14 +154,24 @@ fn application_controls_a_shared_provider_across_scopes() {
             log.resource.get(&Key::new("deployment.environment.name")),
             Some("production".into())
         );
-        assert_eq!(
-            group(&log.record, "mtel.source")["env"],
-            AnyValue::from("prod")
-        );
-        assert_eq!(
-            group(&log.record, "mtel.source")["process_id"],
-            AnyValue::from("0017")
-        );
+        let source = group(&log.record, "mtel.source");
+        assert!(!source.contains_key("env"));
+        assert!(!source.contains_key("process_id"));
+        assert!(!source.contains_key("location"));
+        if log.record.event_name() == Some("checkout.finished") {
+            assert!(!source.contains_key("service"));
+            assert!(!source.contains_key("host.name"));
+            assert_eq!(source["host"], AnyValue::from("node-a"));
+            let AnyValue::Map(node) = &source["node"] else {
+                panic!()
+            };
+            assert_eq!(node["primary"], AnyValue::Boolean(true));
+            assert_eq!(node["count"], AnyValue::Int(3));
+            assert!(matches!(node["roles"], AnyValue::ListAny(_)));
+        } else {
+            assert_eq!(source["service"], AnyValue::from("audit"));
+            assert_eq!(source["version"], AnyValue::Boolean(false));
+        }
         assert_eq!(
             log.resource.get(&Key::new("process.pid")),
             Some(17_i64.into())
@@ -267,6 +284,7 @@ fn locations_preserve_drive_letters_and_skip_incomplete_coordinates() {
     );
     assert_eq!(attrs["code.file.path"], &AnyValue::from(r"C:\src\db.rs"));
     assert_eq!(attrs["code.line.number"], &AnyValue::Int(42));
+    assert!(!group(&logs[0].record, "mtel.source").contains_key("location"));
     for (log, location) in logs.iter().zip(locations).skip(1) {
         let attrs = attributes(&log.record);
         assert!(!attrs.contains_key("code.file.path"));
@@ -297,8 +315,8 @@ fn typed_fields_and_trace_context_reach_the_exporter_without_duplicate_keys() {
                     detail = { code: 200, buckets: [-7, 0, 128, 300] }
                 );
                 monotelemetry::event!(
-                    "checkout.slow",
-                    level = "warn",
+                    "checkout.declined",
+                    reason = "expired",
                     tenant = "inside",
                     "code.file.path" = "a.rs",
                     "code.line.number" = 4,
@@ -313,8 +331,8 @@ fn typed_fields_and_trace_context_reach_the_exporter_without_duplicate_keys() {
         AnyValue::from("processed 2")
     );
     assert_eq!(
-        group(&records[1], "mtel.body")["level"],
-        AnyValue::from("warn")
+        group(&records[1], "mtel.body")["reason"],
+        AnyValue::from("expired")
     );
     let buckets = [-7, 0, 128, 300].into_iter().collect::<AnyValue>();
     let detail = [("code", 200.into()), ("buckets", buckets)]
@@ -365,6 +383,7 @@ fn only_the_active_span_is_linked_regardless_of_event_fields() {
         assert_eq!(trace.span_id, active.span_id());
         assert_eq!(trace.trace_flags, Some(active.trace_flags()));
     }
+    assert!(!group(&records[1], "mtel.context").contains_key("trace_id"));
     assert_eq!(
         group(&records[1], "mtel.body")["span_id"],
         AnyValue::from("aaaaaaaaaaaaaaaa")
@@ -381,7 +400,7 @@ fn only_the_active_span_is_linked_regardless_of_event_fields() {
 }
 
 #[test]
-fn explicit_log_records_use_the_same_level_and_message_as_native_logs() {
+fn only_captured_logs_map_severity_and_message() {
     let levels = [
         (log::Level::Trace, Severity::Trace),
         (log::Level::Debug, Severity::Debug),
@@ -400,43 +419,28 @@ fn explicit_log_records_use_the_same_level_and_message_as_native_logs() {
                         .args(format_args!("queued"))
                         .build(),
                 );
-                monotelemetry::event!(
-                    "log",
-                    level = level.as_str().to_lowercase(),
-                    message = "queued"
-                );
             }
-            monotelemetry::event!("request", level = "warn", message = "queued");
-            monotelemetry::event!("log", level = "warn");
-            monotelemetry::event!("log", level = "audit", message = "queued");
-            monotelemetry::event!("request", level = "audit");
-            monotelemetry::event!("request", level = 42);
-            monotelemetry::event!("request");
-            monotelemetry::event!("log.record", level = "warn", message = "queued");
+            monotelemetry::event!("job.queued", message = "queued");
         });
     });
-    assert_eq!(records.len(), 17);
-    for ([log, event], (level, severity)) in records.as_chunks::<2>().0.iter().zip(levels) {
-        assert_eq!(log.event_name(), event.event_name());
-        assert_eq!(group(log, "mtel.body"), group(event, "mtel.body"));
+    assert_eq!(records.len(), levels.len() + 1);
+    for (log, (level, severity)) in records.iter().zip(levels) {
+        assert_eq!(log.event_name(), Some("log"));
+        assert!(group(log, "mtel.body").is_empty());
+        assert!(!group(log, "mtel.source").contains_key("component"));
         assert_eq!(log.body(), Some(&AnyValue::from("queued")));
         assert_eq!(log.severity_number(), Some(severity));
         assert_eq!(log.severity_text(), Some(level.as_str()));
-        assert_eq!(event.body(), log.body());
-        assert_eq!(event.severity_number(), log.severity_number());
-        assert_eq!(event.severity_text(), log.severity_text());
     }
-    for record in &records[10..] {
-        assert!(record.body().is_none());
-        assert!(record.severity_number().is_none());
-        assert!(record.severity_text().is_none());
-    }
+    let event = records.last().unwrap();
+    assert_eq!(event.event_name(), Some("job.queued"));
+    assert!(event.body().is_none());
+    assert!(event.severity_number().is_none());
+    assert!(event.severity_text().is_none());
     assert_eq!(
-        group(&records[13], "mtel.body")["level"],
-        AnyValue::from("audit")
+        group(event, "mtel.body")["message"],
+        AnyValue::from("queued")
     );
-    assert_eq!(group(&records[14], "mtel.body")["level"], AnyValue::Int(42));
-    assert!(!group(&records[15], "mtel.body").contains_key("level"));
 }
 
 #[test]
@@ -471,9 +475,10 @@ fn log_errors_are_distinct_from_lookalike_fields() {
         attributes(&records[0])["exception.message"],
         &AnyValue::from("offline")
     );
+    assert!(group(&records[0], "mtel.body").is_empty());
     assert_eq!(
-        group(&records[0], "mtel.body"),
-        group(&records[1], "mtel.body")
+        group(&records[1], "mtel.body")["err"],
+        AnyValue::from("offline")
     );
     assert!(!attributes(&records[1]).contains_key("exception.message"));
     assert_eq!(

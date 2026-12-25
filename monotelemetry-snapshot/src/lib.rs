@@ -8,6 +8,7 @@ use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use monotelemetry::Baggage;
 use monotelemetry::Emitter;
 use monotelemetry::InScope;
 use tokio::sync::oneshot;
@@ -211,7 +212,7 @@ pub fn every_on(
                 last = now;
             }
         }
-        .with_scope(emitter.scope()),
+        .with_scope(emitter.scope().with_context(Baggage::new())),
     );
     Ok(SnapshotTask { stop, join })
 }

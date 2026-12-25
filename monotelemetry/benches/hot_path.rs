@@ -60,7 +60,7 @@ fn bench(name: &str, iters: u64, mut f: impl FnMut()) {
 
 fn main() {
     bench("unbound_event", 2_000_000, || {
-        monotelemetry::event!("query.plan", level = "debug", plan = black_box(42));
+        monotelemetry::event!("query.plan", plan = black_box(42));
     });
 
     let emitter = Emitter::builder()
@@ -70,17 +70,13 @@ fn main() {
     let query = emitter.scope().with("query_id", "q42");
     query.run(|| {
         bench("filtered_name", 1_000_000, || {
-            monotelemetry::event!(
-                "query.plan",
-                level = "debug",
-                plan = format!("plan={}", black_box(42)),
-            );
+            monotelemetry::event!("query.plan", plan = format!("plan={}", black_box(42)),);
         });
 
         bench("enabled_5_scalars", 1_000_000, || {
             monotelemetry::event!(
                 "query.detail",
-                level = "info",
+                rows = black_box(42u64),
                 status = black_box(200u64),
                 duration_s = black_box(0.018f64),
                 retries = black_box(0u64),
@@ -121,7 +117,7 @@ fn main() {
 
     emitter.install().unwrap();
     bench("global_filtered_name", 1_000_000, || {
-        monotelemetry::event!("query.plan", level = "debug", plan = black_box(42));
+        monotelemetry::event!("query.plan", plan = black_box(42));
     });
     bench("global_event", 1_000_000, || {
         monotelemetry::event!(

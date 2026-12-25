@@ -31,14 +31,9 @@ fn main() {
     let _guard = query.enter();
     let started = Instant::now();
     event!("query.started", route = "/queries/{id}");
-    event!(
-        "query.plan",
-        level = "debug",
-        plan = format_args!("scan {}", 7)
-    );
+    event!("query.plan", plan = format_args!("scan {}", 7));
     event!(
         "storage.retry",
-        level = "warn",
         attempt = 1,
         error = { type: "Timeout", retryable: true },
     );

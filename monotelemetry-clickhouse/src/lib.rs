@@ -36,7 +36,11 @@ impl ClickHouseSink {
             .with_setting("wait_end_of_query", "1")
             .with_setting("date_time_input_format", "best_effort")
             .with_setting("date_time_overflow_behavior", "throw")
-            .with_setting("input_format_json_read_objects_as_strings", "1");
+            .with_setting("json_type_escape_dots_in_keys", "1")
+            .with_setting("input_format_try_infer_dates", "0")
+            .with_setting("input_format_try_infer_datetimes", "0")
+            .with_setting("input_format_json_try_infer_numbers_from_strings", "0")
+            .with_setting("input_format_json_read_bools_as_numbers", "0");
         let mut runtime = None;
         let batch = Batch::new("monotelemetry-clickhouse", move |events| {
             const TIMEOUT: Duration = Duration::from_secs(5);

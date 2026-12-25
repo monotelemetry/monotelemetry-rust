@@ -12,7 +12,6 @@ use futures_core::Stream;
 
 use crate::Baggage;
 use crate::Emitter;
-use crate::Event;
 use crate::Fields;
 use crate::PendingEvent;
 use crate::emitter::GLOBAL;
@@ -31,25 +30,8 @@ pub enum Origin {
     },
 }
 
-pub fn origin(event: &Event<'_>) -> Origin {
-    if let Some(log @ Origin::Log { .. }) = EMITTING.with_borrow(Clone::clone) {
-        return log;
-    }
-    if event.name != "log" || event.body.get("message").and_then(|v| v.as_str()).is_none() {
-        return Origin::Event;
-    }
-    let level = match event.body.get("level").and_then(|v| v.as_str()) {
-        Some("trace") => "TRACE",
-        Some("debug") => "DEBUG",
-        Some("info") => "INFO",
-        Some("warn") => "WARN",
-        Some("error") => "ERROR",
-        _ => return Origin::Event,
-    };
-    Origin::Log {
-        level,
-        error_key: None,
-    }
+pub fn origin() -> Origin {
+    EMITTING.with_borrow(Clone::clone).unwrap_or(Origin::Event)
 }
 
 pub(crate) struct Emitting;
@@ -113,14 +95,14 @@ impl Scope {
     }
 
     pub fn current() -> Self {
-        Self::current_if(|_| true).unwrap_or_default()
+        Self::map_current(Clone::clone).unwrap_or_default()
     }
 
     pub fn current_if_enabled() -> Option<Self> {
         if EMITTING.try_with(|slot| slot.borrow().is_some()).ok()? {
             return None;
         }
-        Self::current_if(Emitter::enabled)
+        Self::map_current(|scope| scope.emitter.enabled().then(|| scope.clone()))?
     }
 
     pub fn suppress<R>(f: impl FnOnce() -> R) -> R {
@@ -128,15 +110,15 @@ impl Scope {
         f()
     }
 
-    fn current_if(enabled: impl FnOnce(&Emitter) -> bool) -> Option<Self> {
+    pub(crate) fn map_current<T>(select: impl FnOnce(&Self) -> T) -> Option<T> {
         CURRENT
             .try_with(|slot| {
                 let active = slot.borrow();
-                let scope = active
+                active
                     .last()
                     .and_then(Option::as_ref)
-                    .or_else(|| GLOBAL.get())?;
-                enabled(&scope.emitter).then(|| scope.clone())
+                    .or_else(|| GLOBAL.get())
+                    .map(select)
             })
             .ok()
             .flatten()

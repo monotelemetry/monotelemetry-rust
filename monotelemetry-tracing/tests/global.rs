@@ -20,7 +20,7 @@ fn only_name_filters_skip_evaluation_and_forwarded_logs_arrive_once() {
                     let _span = tracing::info_span!("filter").entered();
                     tracing::warn!(target: "storage", "filtering");
                     matches!(
-                        event.source.get("component"),
+                        event.source.get("component").and_then(|v| v.as_str()),
                         Some("storage" | "storage::retry")
                     ) && matches!(event.body.get("level"), Some(Value::Str("warn")))
                 }),
@@ -45,7 +45,7 @@ fn only_name_filters_skip_evaluation_and_forwarded_logs_arrive_once() {
     let events = memory.take();
     assert_eq!(events.len(), 2);
     for event in &events {
-        assert_eq!(event.source.get("service"), Some("api"));
+        assert_eq!(event.source["service"], "api");
         assert_eq!(event.context.get("request_id"), Some("req-42"));
         assert_eq!(event.body["level"], "warn");
         assert_eq!(event.body["tenant"], "acme");
@@ -53,6 +53,7 @@ fn only_name_filters_skip_evaluation_and_forwarded_logs_arrive_once() {
         let line = event
             .source
             .get("location")
+            .and_then(|v| v.as_str())
             .unwrap()
             .strip_prefix(concat!(file!(), ":"))
             .unwrap();
@@ -63,9 +64,9 @@ fn only_name_filters_skip_evaluation_and_forwarded_logs_arrive_once() {
         assert!(!event.body.contains_key("callsite"));
     }
     assert_eq!(events[0].name, "retry");
-    assert_eq!(events[0].source.get("component"), Some("storage"));
+    assert_eq!(events[0].source["component"], "storage");
     assert_eq!(events[1].name, "log");
-    assert_eq!(events[1].source.get("component"), Some("storage::retry"));
+    assert_eq!(events[1].source["component"], "storage::retry");
     assert_eq!(events[0].body["attempt"], 2);
     assert_eq!(events[0].body["message"], "retry");
     assert_eq!(events[1].body["message"], "reconnect");

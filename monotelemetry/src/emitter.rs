@@ -2,7 +2,10 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::OnceLock;
 
-use monotelemetry_baggage::__private::StaticFields;
+use serde::Serialize;
+use serde_json::Map;
+use serde_json::Value as Json;
+use smallvec::SmallVec;
 
 use crate::Baggage;
 use crate::Event;
@@ -10,6 +13,7 @@ use crate::Fields;
 use crate::Scope;
 use crate::Sink;
 use crate::Timestamp;
+use crate::Value;
 use crate::scope::Emitting;
 use crate::scope::Origin;
 
@@ -27,7 +31,7 @@ impl fmt::Display for SetGlobalEmitterError {
 impl std::error::Error for SetGlobalEmitterError {}
 
 struct Inner {
-    source: StaticFields<2>,
+    source: Map<String, Json>,
     sinks: Vec<Box<dyn Sink>>,
 }
 
@@ -46,11 +50,14 @@ impl Emitter {
     }
 
     pub fn scope(&self) -> Scope {
-        Scope::new(self.clone())
+        Scope::map_current(|scope| scope.with_emitter(self))
+            .unwrap_or_else(|| Scope::new(self.clone()))
     }
 
     pub fn install(&self) -> Result<(), SetGlobalEmitterError> {
-        GLOBAL.set(self.scope()).map_err(|_| SetGlobalEmitterError)
+        GLOBAL
+            .set(Scope::new(self.clone()))
+            .map_err(|_| SetGlobalEmitterError)
     }
 
     pub(crate) fn enabled(&self) -> bool {
@@ -77,7 +84,7 @@ impl Emitter {
 
 pub struct PendingEvent<'a> {
     name: &'static str,
-    source: &'a StaticFields<2>,
+    source: &'a Map<String, Json>,
     context: &'a Baggage,
     first: &'a dyn Sink,
     rest: &'a [Box<dyn Sink>],
@@ -85,18 +92,40 @@ pub struct PendingEvent<'a> {
 
 impl PendingEvent<'_> {
     pub fn emit(self, body: Fields<'_>) {
-        let source = self.source.base();
-        self.dispatch(source, body, Timestamp::now(), Origin::Event);
+        self.dispatch(None, None, body, Timestamp::now(), Origin::Event);
     }
 
-    fn dispatch(self, source: &Baggage, body: Fields<'_>, time: Timestamp, origin: Origin) {
+    fn dispatch(
+        self,
+        component: Option<&str>,
+        location: Option<&str>,
+        body: Fields<'_>,
+        time: Timestamp,
+        origin: Origin,
+    ) {
         let Some(_guard) = Emitting::enter(origin) else {
             return;
         };
+        let mut source: SmallVec<[(&str, Value<'_>); 8]> =
+            SmallVec::with_capacity(self.source.len() + 2);
+        for (key, value) in self.source {
+            if (key == "component" && component.is_some())
+                || (key == "location" && location.is_some())
+            {
+                continue;
+            }
+            source.push((key, value.into()));
+        }
+        if let Some(component) = component {
+            source.push(("component", component.into()));
+        }
+        if let Some(location) = location {
+            source.push(("location", location.into()));
+        }
         let event = Event {
             time,
             name: self.name,
-            source,
+            source: Fields(&source),
             context: self.context,
             body,
         };
@@ -115,8 +144,13 @@ pub fn emit_static(
     values: &'static [&'static str; 2],
     body: Fields<'_>,
 ) {
-    let source = pending.source.bind(values);
-    pending.dispatch(&source, body, Timestamp::now(), Origin::Event);
+    pending.dispatch(
+        Some(values[0]),
+        Some(values[1]),
+        body,
+        Timestamp::now(),
+        Origin::Event,
+    );
 }
 
 pub fn emit_at(
@@ -126,11 +160,7 @@ pub fn emit_at(
     location: Option<&str>,
     body: Fields<'_>,
 ) {
-    let mut source = pending.source.base().with("component", component);
-    if let Some(location) = location {
-        source = source.with("location", location);
-    }
-    pending.dispatch(&source, body, time, Origin::Event);
+    pending.dispatch(Some(component), location, body, time, Origin::Event);
 }
 
 pub fn emit_record(
@@ -148,38 +178,38 @@ pub fn emit_record(
         target
     };
     let file = file.unwrap_or_default();
-    let base = pending.source.base();
-    let source = match line {
-        Some(line) => base.with_many(
-            [
-                (!component.is_empty()).then_some(("component", format_args!("{component}"))),
-                Some(("location", format_args!("{file}:{line}"))),
-            ]
-            .into_iter()
-            .flatten(),
-        ),
-        None => base.with_many(
-            [("component", component), ("location", file)]
-                .into_iter()
-                .filter(|(_, value)| !value.is_empty()),
-        ),
+    let formatted;
+    let location = match line {
+        Some(line) => {
+            formatted = format!("{file}:{line}");
+            Some(formatted.as_str())
+        }
+        None if !file.is_empty() => Some(file),
+        None => None,
     };
-    pending.dispatch(&source, body, Timestamp::now(), origin);
+    pending.dispatch(
+        (!component.is_empty()).then_some(component),
+        location,
+        body,
+        Timestamp::now(),
+        origin,
+    );
 }
 
 #[derive(Default)]
 pub struct EmitterBuilder {
-    source: Baggage,
+    source: Map<String, Json>,
     sinks: Vec<Box<dyn Sink>>,
 }
 
 impl EmitterBuilder {
-    pub fn source_fields(&self) -> &Baggage {
+    pub fn source_fields(&self) -> &Map<String, Json> {
         &self.source
     }
 
-    pub fn source(mut self, key: impl AsRef<str>, value: impl fmt::Display) -> Self {
-        self.source = self.source.with(key, value);
+    pub fn source(mut self, key: impl Into<String>, value: impl Serialize) -> Self {
+        self.source
+            .insert(key.into(), serde_json::to_value(value).unwrap_or_default());
         self
     }
 
@@ -190,7 +220,7 @@ impl EmitterBuilder {
 
     pub fn build(self) -> Emitter {
         Emitter(Arc::new(Inner {
-            source: StaticFields::new(self.source, ["component", "location"]),
+            source: self.source,
             sinks: self.sinks,
         }))
     }

@@ -60,7 +60,7 @@ async fn snapshots_use_the_emitter_scope_and_include_a_final_delta() {
     assert_eq!(events.len(), 2);
     for event in &events {
         assert_eq!(event.name, "cache.snapshot");
-        assert_eq!(event.source.get("service"), Some("cache"));
+        assert_eq!(event.source["service"], "cache");
         assert!(event.context.is_empty());
     }
     assert_eq!(events[0].body["seq"], 1);

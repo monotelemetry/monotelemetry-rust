@@ -1,9 +1,11 @@
+use std::collections::HashMap;
+
 use monotelemetry::__private::Origin;
-use monotelemetry::Baggage;
 use monotelemetry::Event;
 use monotelemetry::Sink;
 pub use opentelemetry;
 use opentelemetry::InstrumentationScope;
+use opentelemetry::Key;
 use opentelemetry::KeyValue;
 use opentelemetry::logs::AnyValue;
 use opentelemetry::logs::LogRecord as _;
@@ -16,6 +18,7 @@ use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::logs::SdkLogger;
 use opentelemetry_sdk::logs::SdkLoggerProvider;
 use opentelemetry_sdk::resource::EnvResourceDetector;
+use serde_json::Map;
 use serde_json::Value;
 
 #[cfg(feature = "otlp")]
@@ -30,6 +33,7 @@ pub use span::SpanEvents;
 pub struct OtelSink {
     logger: SdkLogger,
     provider: SdkLoggerProvider,
+    resource: Option<Resource>,
 }
 
 impl OtelSink {
@@ -37,7 +41,13 @@ impl OtelSink {
         Self {
             logger: provider.logger_with_scope(scope),
             provider,
+            resource: None,
         }
+    }
+
+    pub fn with_resource(mut self, resource: Resource) -> Self {
+        self.resource = Some(resource);
+        self
     }
 
     pub fn flush(&self) -> opentelemetry_sdk::error::OTelSdkResult {
@@ -49,37 +59,51 @@ impl OtelSink {
     }
 }
 
-pub fn resource(source: &Baggage) -> Resource {
+const RESOURCE_KEYS: &[(&str, &str)] = &[
+    ("service", "service.name"),
+    ("version", "service.version"),
+    ("instance_id", "service.instance.id"),
+    ("env", "deployment.environment.name"),
+    ("region", "cloud.region"),
+    ("zone", "cloud.availability_zone"),
+    ("host", "host.name"),
+    ("process_id", "process.pid"),
+    ("cluster", "k8s.cluster.name"),
+    ("namespace", "k8s.namespace.name"),
+    ("pod", "k8s.pod.name"),
+    ("container", "k8s.container.name"),
+];
+
+fn resource_value(key: &str, value: &Value) -> Option<opentelemetry::Value> {
+    match key {
+        "process_id" | "process.pid" => {
+            let pid = match value {
+                Value::Number(n) => n.as_i64()?,
+                Value::String(text) if text.bytes().all(|b| b.is_ascii_digit()) => {
+                    text.parse().ok()?
+                }
+                _ => return None,
+            };
+            (pid > 0).then(|| pid.into())
+        }
+        "env" if value == "prod" => Some("production".into()),
+        _ => {
+            let text = value.as_str()?;
+            (!text.trim().is_empty()).then(|| text.to_owned().into())
+        }
+    }
+}
+
+pub fn resource(source: &Map<String, Value>) -> Resource {
     let mut attributes = Vec::new();
-    for (key, name) in [
-        ("service", "service.name"),
-        ("version", "service.version"),
-        ("instance_id", "service.instance.id"),
-        ("env", "deployment.environment.name"),
-        ("region", "cloud.region"),
-        ("zone", "cloud.availability_zone"),
-        ("host", "host.name"),
-        ("process_id", "process.pid"),
-        ("cluster", "k8s.cluster.name"),
-        ("namespace", "k8s.namespace.name"),
-        ("pod", "k8s.pod.name"),
-        ("container", "k8s.container.name"),
-    ] {
-        let value = match (source.get(name), source.get(key)) {
-            (Some(value), _) => value,
-            (None, Some("prod")) if key == "env" => "production",
-            (None, Some(value)) => value,
-            (None, None) => continue,
-        };
-        if key == "process_id" {
-            if value.bytes().all(|c| c.is_ascii_digit())
-                && let Ok(pid) = value.parse::<i64>()
-                && pid > 0
+    for &(key, name) in RESOURCE_KEYS {
+        for field in [name, key] {
+            if let Some(value) = source.get(field)
+                && let Some(value) = resource_value(field, value)
             {
-                attributes.push(KeyValue::new(name, pid));
+                attributes.push(KeyValue::new(name, value));
+                break;
             }
-        } else if !value.is_empty() {
-            attributes.push(KeyValue::new(name, value.to_owned()));
         }
     }
     let mut builder = Resource::builder()
@@ -105,68 +129,81 @@ impl Sink for OtelSink {
         record.set_timestamp(event.time.into());
         record.set_event_name(event.name);
 
-        let origin = monotelemetry::__private::origin(event);
-        let mut body = std::collections::HashMap::with_capacity(event.body.len());
+        let origin = monotelemetry::__private::origin();
+        let mut body = HashMap::with_capacity(event.body.len());
         for (key, field) in event.body.unique() {
             body.insert(
-                opentelemetry::Key::new(key.to_owned()),
+                Key::new(key.to_owned()),
                 any_value(field.to_owned_value(), MAX_DEPTH),
             );
+        }
+        let mut source = HashMap::with_capacity(event.source.len());
+        for (key, field) in event.source.unique() {
+            let value = field.to_owned_value();
+            if let Some(resource) = &self.resource
+                && let Some(&(_, name)) = RESOURCE_KEYS
+                    .iter()
+                    .find(|&&(alias, name)| key == alias || key == name)
+                && let Some(mapped) = resource_value(key, &value)
+                && resource.get(&Key::new(name)).as_ref() == Some(&mapped)
+            {
+                continue;
+            }
+            source.insert(Key::new(key.to_owned()), any_value(value, MAX_DEPTH));
         }
         if let Origin::Log { level, error_key } = origin {
             record.set_severity_text(level);
             if let Some(number) = severity(level) {
                 record.set_severity_number(number);
             }
-            if let Some(message) = body.get("message") {
-                record.set_body(message.clone());
+            if matches!(body.get("level"), Some(AnyValue::String(value)) if value.as_str().eq_ignore_ascii_case(level))
+            {
+                body.remove("level");
             }
             if let Some(key) = error_key
-                && let Some(message) = body.get(key.as_ref())
+                && let Some(message) = body.remove(key.as_ref())
             {
-                record.add_attribute("exception.message", message.clone());
+                record.add_attribute("exception.message", message);
             }
-            if let Some(component) = event.source.get("component") {
-                record.set_target(component.to_owned());
+            if let Some(message) = body.remove("message") {
+                record.set_body(message);
+            }
+            if let Some(AnyValue::String(component)) = source.get("component")
+                && !component.as_str().is_empty()
+            {
+                record.set_target(component.as_str().to_owned());
+                source.remove("component");
             }
         }
         let context = opentelemetry::Context::current();
         #[cfg(feature = "trace")]
         let original = context.get::<span::Original>();
-        let location = event.source.get("location");
         #[cfg(feature = "trace")]
-        let location = match original {
-            Some(original) => {
-                let attrs = match (original.flat, body.get("attributes")) {
-                    (true, _) => Some(&body),
-                    (false, Some(AnyValue::Map(attrs))) => Some(attrs.as_ref()),
-                    _ => None,
-                };
-                if let Some(attrs) = attrs {
-                    for (key, value) in attrs {
-                        if !matches!(key.as_str(), "mtel.body" | "mtel.source" | "mtel.context") {
-                            record.add_attribute(key.clone(), value.clone());
-                        }
-                    }
-                }
-                None
+        if let Some(original) = original {
+            if matches!(source.get("component"), Some(AnyValue::String(value)) if value.as_str() == original.scope.name())
+            {
+                source.remove("component");
             }
-            None => location,
-        };
-        record.add_attribute("mtel.body", AnyValue::Map(Box::new(body)));
-        for (name, fields) in [
-            ("mtel.source", event.source),
-            ("mtel.context", event.context),
-        ] {
-            let values: AnyValue = fields
-                .iter()
-                .map(|(k, v)| (k.to_owned(), v.to_owned()))
-                .collect();
-            record.add_attribute(name, values);
+            let attrs = if original.flat {
+                Some(&mut body)
+            } else if let Some(AnyValue::Map(attrs)) = body.get_mut("attributes") {
+                Some(attrs.as_mut())
+            } else {
+                None
+            };
+            if let Some(attrs) = attrs {
+                for (key, value) in attrs.extract_if(|key, _| {
+                    !matches!(key.as_str(), "mtel.body" | "mtel.source" | "mtel.context")
+                }) {
+                    record.add_attribute(key, value);
+                }
+                if !original.flat && attrs.is_empty() {
+                    body.remove("attributes");
+                }
+            }
         }
-
-        if let Some(location) = location
-            && let Some((file, suffix)) = location.rsplit_once(':')
+        if let Some(AnyValue::String(location)) = source.get("location")
+            && let Some((file, suffix)) = location.as_str().rsplit_once(':')
             && !file.trim().is_empty()
             && !file
                 .rsplit_once(':')
@@ -175,11 +212,39 @@ impl Sink for OtelSink {
             && let Ok(line) = suffix.parse::<u32>()
             && line > 0
         {
-            record.add_attribute("code.file.path", file.to_owned());
-            record.add_attribute("code.line.number", i64::from(line));
+            let mut mapped = true;
+            for (name, value) in [
+                ("code.file.path", AnyValue::from(file.to_owned())),
+                ("code.line.number", AnyValue::Int(i64::from(line))),
+            ] {
+                let existing = record
+                    .attributes_iter()
+                    .find(|(key, _)| key.as_str() == name);
+                if let Some((_, stored)) = existing {
+                    mapped &= stored == &value;
+                } else {
+                    record.add_attribute(name, value);
+                }
+            }
+            if mapped {
+                source.remove("location");
+            }
         }
+        record.add_attribute("mtel.body", AnyValue::Map(Box::new(body)));
+        record.add_attribute("mtel.source", AnyValue::Map(Box::new(source)));
         let span = context.span();
         let active = span.span_context();
+        let mut fields = HashMap::with_capacity(event.context.len());
+        for (key, value) in event.context.iter() {
+            if active.is_valid()
+                && ((key == "trace_id" && value == active.trace_id().to_string())
+                    || (key == "span_id" && value == active.span_id().to_string()))
+            {
+                continue;
+            }
+            fields.insert(Key::new(key.to_owned()), AnyValue::from(value.to_owned()));
+        }
+        record.add_attribute("mtel.context", AnyValue::Map(Box::new(fields)));
         let _guard;
         if active.is_valid() {
             record.set_trace_context(

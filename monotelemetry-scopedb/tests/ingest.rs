@@ -112,7 +112,7 @@ async fn writes_typed_events_and_isolates_oversized_integers() {
         .scope()
         .with("post_id", "P42");
     scope.run(|| {
-        monotelemetry::event!("comment.posted", count = 1, level = "owner");
+        monotelemetry::event!("comment.posted", count = 1, role = "owner");
         let stats = json!({"score": 0.125, "delta": -2, "ids": [7, u64::MAX]});
         monotelemetry::event!("comment.ranked", stats, id = u64::MAX, max = i64::MAX);
     });

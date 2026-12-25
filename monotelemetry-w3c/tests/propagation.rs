@@ -33,7 +33,7 @@ fn only_selected_context_crosses_the_boundary() {
         .run(|| monotelemetry::event!("partition.read"));
     let events = memory.take();
     let event = &events[0];
-    assert_eq!(event.source.get("service"), Some("worker"));
+    assert_eq!(event.source["service"], "worker");
     assert_eq!(event.context.get("query_id"), Some("q=1,2"));
     assert_eq!(event.context.get("tenant_id"), Some("verified"));
     assert_eq!(event.context.get("partition_id"), Some("scan-7"));

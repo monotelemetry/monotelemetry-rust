@@ -25,7 +25,7 @@ fn delivers_on_interval_and_on_last_drop_without_a_runtime() {
     scope.run(|| monotelemetry::event!("comment.posted", mentions = 2));
     let rows = received.recv_timeout(Duration::from_secs(5)).unwrap();
     assert_eq!(rows[0].name, "comment.posted");
-    assert_eq!(rows[0].source.get("service"), Some("comments"));
+    assert_eq!(rows[0].source["service"], "comments");
     assert_eq!(rows[0].context.get("user_id"), Some("U7"));
     assert_eq!(rows[0].body["mentions"], 2);
     scope.run(|| monotelemetry::event!("comment.indexed"));

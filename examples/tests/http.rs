@@ -66,7 +66,7 @@ async fn response_frames_and_cancellation_keep_the_request_scope() {
         .zip(["watch.opened", "watch.sent", "watch.closed"])
     {
         assert_eq!(event.name, name);
-        assert_eq!(event.source.get("service"), Some("comments"));
+        assert_eq!(event.source["service"], "comments");
         assert_eq!(event.context.get("comment_id"), Some("C9"));
         assert_eq!(event.context.len(), 1);
     }

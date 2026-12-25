@@ -96,7 +96,7 @@ async fn grpc_isolates_concurrent_calls_and_reuses_the_channel() {
     events.sort_by_key(|e| e.body["service"].as_str().unwrap().to_owned());
     assert_eq!(events.len(), 3);
     for (event, expected) in events.iter().zip([Some("a,1"), Some("b=2"), None]) {
-        assert_eq!(event.source.get("service"), Some("health"));
+        assert_eq!(event.source["service"], "health");
         assert_eq!(event.context.get("request_id"), expected);
         assert_eq!(event.context.get("tenant_id"), Some("local"));
         assert_eq!(event.context.len(), 1 + usize::from(expected.is_some()));
@@ -121,7 +121,7 @@ async fn grpc_isolates_concurrent_calls_and_reuses_the_channel() {
         .zip(["watch.opened", "watch.sent", "watch.sent"])
     {
         assert_eq!(event.name, name);
-        assert_eq!(event.source.get("service"), Some("health"));
+        assert_eq!(event.source["service"], "health");
         assert_eq!(event.context.get("request_id"), Some("C9"));
         assert_eq!(event.context.get("tenant_id"), Some("local"));
         assert_eq!(event.context.len(), 2);

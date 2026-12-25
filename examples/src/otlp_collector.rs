@@ -122,9 +122,11 @@ async fn receive(stream: TcpStream, records: &mut Vec<LogRecord>) {
             if record.severity_text.is_empty() {
                 assert_eq!(scope, "monotelemetry");
             } else {
-                assert_eq!(
-                    attribute(group(record, "mtel.source"), "component"),
-                    &Value::StringValue(scope.clone())
+                assert!(!scope.is_empty());
+                assert!(
+                    group(record, "mtel.source")
+                        .iter()
+                        .all(|a| a.key != "component")
                 );
             }
         }
@@ -186,14 +188,15 @@ async fn run(http: OnRuntime) {
     let emitter = Emitter::builder()
         .source("component", module_path!())
         .source("service", "ingest");
+    let resource = monotelemetry_otel::resource(emitter.source_fields());
     let provider = SdkLoggerProvider::builder()
-        .with_resource(monotelemetry_otel::resource(emitter.source_fields()))
+        .with_resource(resource.clone())
         .with_batch_exporter(exporter)
         .build();
     let scope = InstrumentationScope::builder("monotelemetry").build();
     let memory = MemorySink::new();
     emitter
-        .sink(OtelSink::new(scope, provider.clone()))
+        .sink(OtelSink::new(scope, provider.clone()).with_resource(resource))
         .sink(
             memory
                 .clone()
@@ -218,7 +221,7 @@ async fn run(http: OnRuntime) {
         Some("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"),
     );
     async {
-        monotelemetry::event!("ingest.started", level = "info");
+        monotelemetry::event!("ingest.started");
         log::info!(target: "db::pool", rows = 1_000u64; "read batch");
         let refresh = async {
             let _span = tracing::info_span!("refresh", pool = "ingest").entered();
@@ -256,17 +259,31 @@ async fn run(http: OnRuntime) {
     events.sort_by_key(|event| event.time);
     let mut saw_reqwest = false;
     for (event, record) in events.iter().zip(&records) {
-        let component = event.source.get("component").unwrap();
+        let component = event
+            .source
+            .get("component")
+            .and_then(|v| v.as_str())
+            .unwrap();
         saw_reqwest |= component.starts_with("reqwest::");
         assert_eq!(record.event_name, event.name);
         assert_eq!(
             i128::from(record.time_unix_nano),
             event.time.as_nanosecond()
         );
-        assert_eq!(
-            attribute(group(record, "mtel.source"), "component"),
-            &Value::StringValue(component.into())
-        );
+        let source = group(record, "mtel.source");
+        assert!(source.iter().all(|a| a.key != "service"));
+        if record.severity_text.is_empty() {
+            assert_eq!(
+                attribute(source, "component"),
+                &Value::StringValue(component.into())
+            );
+        } else {
+            assert!(
+                group(record, "mtel.body")
+                    .iter()
+                    .all(|a| !matches!(a.key.as_str(), "message" | "level" | "cause"))
+            );
+        }
     }
     assert!(saw_reqwest);
 
@@ -287,7 +304,7 @@ async fn run(http: OnRuntime) {
     ];
     assert_eq!(records.len(), expected.len());
     assert_eq!(events.len(), expected.len());
-    assert_eq!(events[0].body["level"], "info");
+    assert!(events[0].body.is_empty());
     assert_eq!(events[1].body["level"], "info");
     assert_eq!(events[3].body["level"], "warn");
     assert_eq!(events[4].body["level"], "warn");
@@ -328,10 +345,11 @@ async fn run(http: OnRuntime) {
         } else {
             module_path!()
         };
-        assert_eq!(events[i].source.get("component"), Some(component));
+        assert_eq!(events[i].source["component"], component);
         let line = events[i]
             .source
             .get("location")
+            .and_then(|v| v.as_str())
             .unwrap()
             .strip_prefix(concat!(file!(), ":"))
             .unwrap()
@@ -357,7 +375,7 @@ async fn run(http: OnRuntime) {
         );
         assert!(record.span_id.is_empty());
         assert_eq!(events[i].name, name);
-        assert_eq!(events[i].source.get("service"), Some("ingest"));
+        assert_eq!(events[i].source["service"], "ingest");
         println!("{record:?}");
     }
 }

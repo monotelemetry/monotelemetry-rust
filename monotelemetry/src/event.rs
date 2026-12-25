@@ -53,6 +53,12 @@ impl<'a> Fields<'a> {
         mask.into_boxed_slice()
     }
 
+    fn to_map(self) -> serde_json::Map<String, serde_json::Value> {
+        self.unique()
+            .map(|(key, value)| (key.to_owned(), value.to_owned_value()))
+            .collect()
+    }
+
     pub fn len(self) -> usize {
         self.0.len()
     }
@@ -76,23 +82,19 @@ impl Serialize for Fields<'_> {
 pub struct Event<'a> {
     pub time: Timestamp,
     pub name: &'static str,
-    pub source: &'a Baggage,
+    pub source: Fields<'a>,
     pub context: &'a Baggage,
     pub body: Fields<'a>,
 }
 
 impl Event<'_> {
     pub fn to_owned(&self) -> OwnedEvent {
-        let mut body = serde_json::Map::new();
-        for (key, value) in self.body.unique() {
-            body.insert(key.to_owned(), value.to_owned_value());
-        }
         OwnedEvent {
             time: self.time,
             name: self.name.to_owned(),
-            source: self.source.clone(),
+            source: self.source.to_map(),
             context: self.context.clone(),
-            body,
+            body: self.body.to_map(),
         }
     }
 }
@@ -101,7 +103,7 @@ impl Event<'_> {
 pub struct OwnedEvent {
     pub time: Timestamp,
     pub name: String,
-    pub source: Baggage,
+    pub source: serde_json::Map<String, serde_json::Value>,
     pub context: Baggage,
     pub body: serde_json::Map<String, serde_json::Value>,
 }

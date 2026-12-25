@@ -2,9 +2,9 @@ CREATE TABLE events
 (
     time DateTime64(9, 'UTC'),
     name LowCardinality(String),
-    source Map(String, String),
+    source JSON CODEC(ZSTD),
     context Map(String, String),
-    body String CODEC(ZSTD)
+    body JSON CODEC(ZSTD)
 )
 ENGINE = MergeTree
 ORDER BY (name, time);

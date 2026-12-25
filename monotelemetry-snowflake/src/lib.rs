@@ -33,7 +33,7 @@ pub struct SnowflakeSink {
 struct Row<'a> {
     time: i128,
     name: &'a str,
-    source: &'a Baggage,
+    source: &'a Map<String, Value>,
     context: &'a Baggage,
     body: &'a Map<String, Value>,
 }

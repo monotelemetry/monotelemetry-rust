@@ -195,7 +195,7 @@ pub fn write_event(buf: &mut Vec<u8>, event: &Event<'_>) -> Result<(), Error> {
     buf.extend_from_slice(br#","name":"#);
     serde_json::to_writer(&mut *buf, event.name)?;
     buf.extend_from_slice(br#","source":"#);
-    serde_json::to_writer(&mut *buf, event.source)?;
+    serde_json::to_writer(&mut *buf, &event.source)?;
     buf.extend_from_slice(br#","context":"#);
     serde_json::to_writer(&mut *buf, event.context)?;
     buf.extend_from_slice(br#","body":{"#);
