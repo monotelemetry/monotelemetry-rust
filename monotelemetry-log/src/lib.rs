@@ -37,12 +37,24 @@ impl log::Log for Translator {
         let Some(pending) = scope.prepare("log") else {
             return;
         };
-        let fields = Scope::suppress(|| {
+        let mut fields = Scope::suppress(|| {
             let mut entries = Entries::default();
             let _ = record.key_values().visit(&mut entries);
             entries.0
         });
         let mut body = Vec::with_capacity(fields.len() + 2);
+        let mut extra = BTreeMap::new();
+        for key in ["level", "message"] {
+            if let Some((value, _)) = fields.remove(key) {
+                extra.insert(key, value);
+            }
+        }
+        if !extra.is_empty() {
+            if let Some((value, _)) = fields.remove("extra") {
+                extra.insert("extra", value);
+            }
+            body.push(("extra", Value::serde(&extra)));
+        }
         let mut error_key = None;
         for (key, (value, is_error)) in &fields {
             if *is_error && error_key.is_none() {
@@ -89,9 +101,6 @@ struct Entries<'a>(BTreeMap<kv::Key<'a>, (JsonValue, bool)>);
 
 impl<'a> kv::VisitSource<'a> for Entries<'a> {
     fn visit_pair(&mut self, key: kv::Key<'a>, value: kv::Value<'a>) -> Result<(), kv::Error> {
-        if matches!(key.as_str(), "level" | "message") {
-            return Ok(());
-        }
         let field = match value.to_borrowed_error() {
             Some(error) => (error.to_string().into(), true),
             None => (Value::serde(&value).to_owned_value(), false),

@@ -56,6 +56,7 @@ fn enabled<S>(meta: &Metadata<'_>, _: &layer::Context<'_, S>) -> bool {
 #[derive(Default)]
 struct Recorded {
     values: BTreeMap<&'static str, JsonValue>,
+    message_field: Option<JsonValue>,
     error: Option<&'static str>,
 }
 
@@ -63,6 +64,7 @@ impl Recorded {
     fn insert(&mut self, field: &Field, value: impl FnOnce() -> JsonValue) {
         let key = field.name();
         if key == "message" && self.values.contains_key(key) {
+            self.message_field = Some(value());
             return;
         }
         if self.error == Some(key) {
@@ -107,7 +109,7 @@ impl Visit for Recorded {
 
     fn record_error(&mut self, field: &Field, value: &(dyn std::error::Error + 'static)) {
         self.insert(field, || value.to_string().into());
-        if self.error.is_none() {
+        if self.error.is_none() && !(field.name() == "message" && self.message_field.is_some()) {
             self.error = Some(field.name());
         }
     }
@@ -244,10 +246,20 @@ where
             }
         }
         let mut body = Vec::with_capacity(fields.values.len() + 1);
-        for (&key, value) in &fields.values {
-            if key == "level" {
-                continue;
+        let mut extra = BTreeMap::new();
+        if let Some(level) = fields.values.remove("level") {
+            extra.insert("level", level);
+        }
+        if let Some(message) = fields.message_field {
+            extra.insert("message", message);
+        }
+        if !extra.is_empty() {
+            if let Some(value) = fields.values.remove("extra") {
+                extra.insert("extra", value);
             }
+            body.push(("extra", Value::serde(&extra)));
+        }
+        for (&key, value) in &fields.values {
             body.push((key, Value::from(value)));
         }
         let level = match *meta.level() {
@@ -262,7 +274,10 @@ where
             pending,
             Origin::Log {
                 level: meta.level().as_str(),
-                error_key: fields.error.filter(|key| *key != "level").map(Into::into),
+                error_key: fields
+                    .error
+                    .filter(|key| fields.values.contains_key(key))
+                    .map(Into::into),
             },
             meta.target(),
             meta.module_path(),

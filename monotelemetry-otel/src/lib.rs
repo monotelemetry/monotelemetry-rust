@@ -128,6 +128,7 @@ impl Sink for OtelSink {
         let mut record = self.logger.create_log_record();
         record.set_timestamp(event.time.into());
         record.set_event_name(event.name);
+        record.set_body(event.name.into());
 
         let origin = monotelemetry::__private::origin();
         let mut body = HashMap::with_capacity(event.body.len());
@@ -192,9 +193,9 @@ impl Sink for OtelSink {
                 None
             };
             if let Some(attrs) = attrs {
-                for (key, value) in attrs.extract_if(|key, _| {
-                    !matches!(key.as_str(), "mtel.body" | "mtel.source" | "mtel.context")
-                }) {
+                for (key, value) in attrs
+                    .extract_if(|key, _| !matches!(key.as_str(), "body" | "source" | "context"))
+                {
                     record.add_attribute(key, value);
                 }
                 if !original.flat && attrs.is_empty() {
@@ -230,8 +231,8 @@ impl Sink for OtelSink {
                 source.remove("location");
             }
         }
-        record.add_attribute("mtel.body", AnyValue::Map(Box::new(body)));
-        record.add_attribute("mtel.source", AnyValue::Map(Box::new(source)));
+        record.add_attribute("body", AnyValue::Map(Box::new(body)));
+        record.add_attribute("source", AnyValue::Map(Box::new(source)));
         let span = context.span();
         let active = span.span_context();
         let mut fields = HashMap::with_capacity(event.context.len());
@@ -244,7 +245,7 @@ impl Sink for OtelSink {
             }
             fields.insert(Key::new(key.to_owned()), AnyValue::from(value.to_owned()));
         }
-        record.add_attribute("mtel.context", AnyValue::Map(Box::new(fields)));
+        record.add_attribute("context", AnyValue::Map(Box::new(fields)));
         let _guard;
         if active.is_valid() {
             record.set_trace_context(

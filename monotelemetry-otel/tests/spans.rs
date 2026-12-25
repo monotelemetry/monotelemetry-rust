@@ -93,7 +93,7 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
     child.set_status(Status::error("conflict"));
     child.set_attribute(KeyValue::new("error.type", "Conflict"));
     child.set_attribute(KeyValue::new("http.response.status_code", 409_i64));
-    child.set_attribute(KeyValue::new("mtel.body", "reserved"));
+    child.set_attribute(KeyValue::new("body", "reserved"));
     child.set_attribute(KeyValue::new("rows", 0_i64));
     let unrelated = app.scope().with("user_id", "U8");
     std::thread::spawn(move || unrelated.run(|| child.end_with_timestamp(end)))
@@ -146,19 +146,19 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
     };
     assert_eq!(attrs(3)["error.type"], &AnyValue::from("Conflict"));
     assert_eq!(attrs(3)["http.response.status_code"], &AnyValue::Int(409));
-    let AnyValue::Map(body) = attrs(3)["mtel.body"] else {
+    let AnyValue::Map(body) = attrs(3)["body"] else {
         panic!()
     };
     let AnyValue::Map(original) = &body["attributes"] else {
         panic!()
     };
     assert_eq!(original.len(), 1);
-    assert_eq!(original["mtel.body"], AnyValue::from("reserved"));
-    assert!(matches!(attrs(4)["mtel.body"], AnyValue::Map(map) if map.is_empty()));
+    assert_eq!(original["body"], AnyValue::from("reserved"));
+    assert!(matches!(attrs(4)["body"], AnyValue::Map(map) if map.is_empty()));
     assert!(
-        matches!(attrs(4)["mtel.source"], AnyValue::Map(map) if map.len()==1 && map.contains_key("service"))
+        matches!(attrs(4)["source"], AnyValue::Map(map) if map.len()==1 && map.contains_key("service"))
     );
-    assert_eq!(events[3].body["attributes"]["mtel.body"], "reserved");
+    assert_eq!(events[3].body["attributes"]["body"], "reserved");
     assert_eq!(events[4].source["location"], "src/lib.rs:44");
     assert_eq!(attrs(4)["level"], &AnyValue::from("error"));
     assert_eq!(attrs(4)["message"], &AnyValue::from("queued"));
@@ -170,7 +170,7 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
         assert_eq!(events[i].source["component"], "publish");
         assert_eq!(events[i].context.get("user_id"), Some("U7"));
         assert!(
-            matches!(attrs(i)["mtel.context"], AnyValue::Map(map) if !map.contains_key("trace_id") && !map.contains_key("span_id"))
+            matches!(attrs(i)["context"], AnyValue::Map(map) if !map.contains_key("trace_id") && !map.contains_key("span_id"))
         );
         assert_eq!(
             events[i].context.get("span_id").unwrap(),
@@ -190,7 +190,7 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
     for i in [0, 4, 5] {
         assert_eq!(events[i].context.get("trace_id"), Some("application-trace"));
         assert!(
-            matches!(attrs(i)["mtel.context"], AnyValue::Map(map) if map["trace_id"] == AnyValue::from("application-trace") && map["span_id"] == AnyValue::from("application-span"))
+            matches!(attrs(i)["context"], AnyValue::Map(map) if map["trace_id"] == AnyValue::from("application-trace") && map["span_id"] == AnyValue::from("application-span"))
         );
         assert_eq!(events[i].context.get("span_id"), Some("application-span"));
         let record = &records[i].record;
@@ -199,7 +199,7 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
         assert_eq!(linked.span_id.to_string(), parent_id);
         assert!(record.severity_number().is_none());
         assert!(record.severity_text().is_none());
-        assert!(record.body().is_none());
+        assert_eq!(record.body(), Some(&AnyValue::from(events[i].name.clone())));
     }
     provider.shutdown().unwrap();
     logs.shutdown().unwrap();
@@ -241,7 +241,7 @@ fn dynamic_span_event_names_keep_colliding_attributes_separate() {
         .map(|(k, v)| (k.as_str(), v))
         .collect();
     assert_eq!(attrs["event_name"], &AnyValue::from("from-user"));
-    let AnyValue::Map(body) = attrs["mtel.body"] else {
+    let AnyValue::Map(body) = attrs["body"] else {
         panic!()
     };
     assert_eq!(body["event_name"], AnyValue::from("job.sent"));

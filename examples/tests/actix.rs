@@ -122,18 +122,18 @@ async fn concurrent_actix_requests_reach_the_otlp_receiver() {
                         let kv = map.values.iter().find(|kv| kv.key == key)?;
                         kv.value.as_ref()?.value.clone()
                     };
-                    assert_eq!(field("mtel.body", "mentions"), Some(Value::IntValue(2)));
+                    assert_eq!(field("body", "mentions"), Some(Value::IntValue(2)));
                     assert_eq!(
-                        field("mtel.body", "service"),
+                        field("body", "service"),
                         Some(Value::StringValue("body".into()))
                     );
-                    assert_eq!(field("mtel.source", "service"), None);
-                    assert_eq!(field("mtel.source", "location"), None);
+                    assert_eq!(field("source", "service"), None);
+                    assert_eq!(field("source", "location"), None);
                     assert_eq!(
-                        field("mtel.context", "service"),
+                        field("context", "service"),
                         Some(Value::StringValue("context".into()))
                     );
-                    let context = |key| field("mtel.context", key);
+                    let context = |key| field("context", key);
                     assert_eq!(context("app"), Some(Value::StringValue("comments".into())));
                     assert_eq!(
                         context("tenant_id"),

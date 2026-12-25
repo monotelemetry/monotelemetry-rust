@@ -123,11 +123,7 @@ async fn receive(stream: TcpStream, records: &mut Vec<LogRecord>) {
                 assert_eq!(scope, "monotelemetry");
             } else {
                 assert!(!scope.is_empty());
-                assert!(
-                    group(record, "mtel.source")
-                        .iter()
-                        .all(|a| a.key != "component")
-                );
+                assert!(group(record, "source").iter().all(|a| a.key != "component"));
             }
         }
         records.append(&mut logs.log_records);
@@ -270,7 +266,7 @@ async fn run(http: OnRuntime) {
             i128::from(record.time_unix_nano),
             event.time.as_nanosecond()
         );
-        let source = group(record, "mtel.source");
+        let source = group(record, "source");
         assert!(source.iter().all(|a| a.key != "service"));
         if record.severity_text.is_empty() {
             assert_eq!(
@@ -279,7 +275,7 @@ async fn run(http: OnRuntime) {
             );
         } else {
             assert!(
-                group(record, "mtel.body")
+                group(record, "body")
                     .iter()
                     .all(|a| !matches!(a.key.as_str(), "message" | "level" | "cause"))
             );
@@ -287,11 +283,7 @@ async fn run(http: OnRuntime) {
     }
     assert!(saw_reqwest);
 
-    records.retain(|record| {
-        group(record, "mtel.context")
-            .iter()
-            .any(|a| a.key == "trace_id")
-    });
+    records.retain(|record| group(record, "context").iter().any(|a| a.key == "trace_id"));
     events.retain(|event| event.context.get("trace_id").is_some());
     let expected = [
         ("ingest.started", ""),
@@ -321,15 +313,15 @@ async fn run(http: OnRuntime) {
     assert_eq!(events[2].context, events[3].context);
     assert_eq!(events[2].context, events[5].context);
     assert_eq!(
-        attribute(group(&records[1], "mtel.body"), "rows"),
+        attribute(group(&records[1], "body"), "rows"),
         &Value::IntValue(1_000)
     );
     assert_eq!(
-        attribute(group(&records[3], "mtel.body"), "pool"),
+        attribute(group(&records[3], "body"), "pool"),
         &Value::StringValue("ingest".into())
     );
     assert_eq!(
-        attribute(group(&records[3], "mtel.body"), "attempt"),
+        attribute(group(&records[3], "body"), "attempt"),
         &Value::IntValue(1)
     );
     for (i, (name, severity)) in expected.into_iter().enumerate() {
@@ -365,7 +357,7 @@ async fn run(http: OnRuntime) {
         );
         assert_eq!(record.severity_text, severity);
         assert_eq!(
-            attribute(group(record, "mtel.context"), "trace_id"),
+            attribute(group(record, "context"), "trace_id"),
             &Value::StringValue("4bf92f3577b34da6a3ce929d0e0e4736".into())
         );
         assert!(record.trace_id.is_empty());

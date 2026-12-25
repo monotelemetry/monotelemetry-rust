@@ -154,7 +154,7 @@ fn application_controls_a_shared_provider_across_scopes() {
             log.resource.get(&Key::new("deployment.environment.name")),
             Some("production".into())
         );
-        let source = group(&log.record, "mtel.source");
+        let source = group(&log.record, "source");
         assert!(!source.contains_key("env"));
         assert!(!source.contains_key("process_id"));
         assert!(!source.contains_key("location"));
@@ -215,13 +215,13 @@ fn callsite_fields_in_source_context_and_body_remain_independent() {
     });
     let attrs = attributes(&records[0]);
     assert_eq!(attrs.len(), 5);
-    assert!(group(&records[0], "mtel.body").is_empty());
+    assert!(group(&records[0], "body").is_empty());
     assert_eq!(
-        group(&records[0], "mtel.context")["source"],
+        group(&records[0], "context")["source"],
         AnyValue::from("upstream")
     );
     assert_eq!(
-        group(&records[0], "mtel.source")["component"],
+        group(&records[0], "source")["component"],
         AnyValue::from(module_path!())
     );
     assert_eq!(attrs["code.file.path"], &AnyValue::from(file!()));
@@ -233,13 +233,13 @@ fn callsite_fields_in_source_context_and_body_remain_independent() {
     assert_eq!(attrs.len(), 5);
     assert_eq!(attrs["code.file.path"], &AnyValue::from(file!()));
     assert_eq!(
-        group(&records[1], "mtel.source")["component"],
+        group(&records[1], "source")["component"],
         AnyValue::from(module_path!())
     );
-    let context = group(&records[1], "mtel.context");
+    let context = group(&records[1], "context");
     assert_eq!(context["source"], AnyValue::from("upstream"));
     assert_eq!(context["component"], AnyValue::from("outside"));
-    let body = group(&records[1], "mtel.body");
+    let body = group(&records[1], "body");
     assert_eq!(body["source"], AnyValue::from("customer"));
     assert_eq!(body["component"], AnyValue::from("inside"));
     assert_eq!(body["code.file.path"], AnyValue::from("db.rs"));
@@ -279,18 +279,18 @@ fn locations_preserve_drive_letters_and_skip_incomplete_coordinates() {
     let logs = exporter.get_emitted_logs().unwrap();
     let attrs = attributes(&logs[0].record);
     assert_eq!(
-        group(&logs[0].record, "mtel.source")["component"],
+        group(&logs[0].record, "source")["component"],
         AnyValue::from("driver")
     );
     assert_eq!(attrs["code.file.path"], &AnyValue::from(r"C:\src\db.rs"));
     assert_eq!(attrs["code.line.number"], &AnyValue::Int(42));
-    assert!(!group(&logs[0].record, "mtel.source").contains_key("location"));
+    assert!(!group(&logs[0].record, "source").contains_key("location"));
     for (log, location) in logs.iter().zip(locations).skip(1) {
         let attrs = attributes(&log.record);
         assert!(!attrs.contains_key("code.file.path"));
         assert!(!attrs.contains_key("code.line.number"));
         assert_eq!(
-            group(&log.record, "mtel.source")["location"],
+            group(&log.record, "source")["location"],
             AnyValue::from(location)
         );
     }
@@ -327,11 +327,11 @@ fn typed_fields_and_trace_context_reach_the_exporter_without_duplicate_keys() {
     });
     assert_eq!(records.len(), 2);
     assert_eq!(
-        group(&records[0], "mtel.body")["message"],
+        group(&records[0], "body")["message"],
         AnyValue::from("processed 2")
     );
     assert_eq!(
-        group(&records[1], "mtel.body")["reason"],
+        group(&records[1], "body")["reason"],
         AnyValue::from("expired")
     );
     let buckets = [-7, 0, 128, 300].into_iter().collect::<AnyValue>();
@@ -339,21 +339,24 @@ fn typed_fields_and_trace_context_reach_the_exporter_without_duplicate_keys() {
         .into_iter()
         .collect::<AnyValue>();
     for record in records {
-        assert!(record.body().is_none());
+        assert_eq!(
+            record.body(),
+            Some(&AnyValue::from(record.event_name().unwrap()))
+        );
         assert!(record.severity_number().is_none());
         assert!(record.severity_text().is_none());
         assert!(record.trace_context().is_none());
         let attrs = attributes(&record);
         assert_eq!(attrs.len(), 5);
         assert_eq!(
-            group(&record, "mtel.source")["component"],
+            group(&record, "source")["component"],
             AnyValue::from(module_path!())
         );
-        let context = group(&record, "mtel.context");
+        let context = group(&record, "context");
         assert_eq!(context["span_id"], AnyValue::from("22".repeat(8)));
         assert_eq!(context["trace_id"], AnyValue::from("11".repeat(16)));
         assert_eq!(context["tenant"], AnyValue::from("outside"));
-        let body = group(&record, "mtel.body");
+        let body = group(&record, "body");
         assert_eq!(body["parent_id"], AnyValue::from("parent"));
         assert_eq!(body["tenant"], AnyValue::from("inside"));
         assert_eq!(body["code.file.path"], AnyValue::from("a.rs"));
@@ -383,13 +386,13 @@ fn only_the_active_span_is_linked_regardless_of_event_fields() {
         assert_eq!(trace.span_id, active.span_id());
         assert_eq!(trace.trace_flags, Some(active.trace_flags()));
     }
-    assert!(!group(&records[1], "mtel.context").contains_key("trace_id"));
+    assert!(!group(&records[1], "context").contains_key("trace_id"));
     assert_eq!(
-        group(&records[1], "mtel.body")["span_id"],
+        group(&records[1], "body")["span_id"],
         AnyValue::from("aaaaaaaaaaaaaaaa")
     );
     assert_eq!(
-        group(&records[2], "mtel.context")["trace_id"],
+        group(&records[2], "context")["trace_id"],
         AnyValue::from("11".repeat(16))
     );
     let _invalid = opentelemetry::Context::current()
@@ -426,21 +429,18 @@ fn only_captured_logs_map_severity_and_message() {
     assert_eq!(records.len(), levels.len() + 1);
     for (log, (level, severity)) in records.iter().zip(levels) {
         assert_eq!(log.event_name(), Some("log"));
-        assert!(group(log, "mtel.body").is_empty());
-        assert!(!group(log, "mtel.source").contains_key("component"));
+        assert!(group(log, "body").is_empty());
+        assert!(!group(log, "source").contains_key("component"));
         assert_eq!(log.body(), Some(&AnyValue::from("queued")));
         assert_eq!(log.severity_number(), Some(severity));
         assert_eq!(log.severity_text(), Some(level.as_str()));
     }
     let event = records.last().unwrap();
     assert_eq!(event.event_name(), Some("job.queued"));
-    assert!(event.body().is_none());
+    assert_eq!(event.body(), Some(&AnyValue::from("job.queued")));
     assert!(event.severity_number().is_none());
     assert!(event.severity_text().is_none());
-    assert_eq!(
-        group(event, "mtel.body")["message"],
-        AnyValue::from("queued")
-    );
+    assert_eq!(group(event, "body")["message"], AnyValue::from("queued"));
 }
 
 #[test]
@@ -475,14 +475,11 @@ fn log_errors_are_distinct_from_lookalike_fields() {
         attributes(&records[0])["exception.message"],
         &AnyValue::from("offline")
     );
-    assert!(group(&records[0], "mtel.body").is_empty());
-    assert_eq!(
-        group(&records[1], "mtel.body")["err"],
-        AnyValue::from("offline")
-    );
+    assert!(group(&records[0], "body").is_empty());
+    assert_eq!(group(&records[1], "body")["err"], AnyValue::from("offline"));
     assert!(!attributes(&records[1]).contains_key("exception.message"));
     assert_eq!(
-        group(&records[2], "mtel.body")["error.type"],
+        group(&records[2], "body")["error.type"],
         AnyValue::from("domain")
     );
     for log in records {
@@ -510,11 +507,11 @@ fn direct_emission_uses_the_native_name_and_preserves_invalid_ids_and_large_inte
         assert!(!attributes(record).contains_key("event.name"));
     }
     assert!(records[0].trace_context().is_none());
-    let context = group(&records[0], "mtel.context");
+    let context = group(&records[0], "context");
     assert_eq!(context["trace_id"], AnyValue::from("00".repeat(16)));
     assert_eq!(context["span_id"], AnyValue::from("22".repeat(8)));
     assert_eq!(context["trace_flags"], AnyValue::from("01"));
-    let body = group(&records[0], "mtel.body");
+    let body = group(&records[0], "body");
     assert_eq!(body["total"], AnyValue::from(u64::MAX.to_string()));
     assert_eq!(body["missing"], AnyValue::from("null"));
 }
@@ -533,10 +530,10 @@ fn name_and_callsite_attributes_are_exported_verbatim() {
     });
     assert_eq!(records[0].event_name(), Some("db.pool"));
     let attrs = attributes(&records[0]);
-    let body = group(&records[0], "mtel.body");
+    let body = group(&records[0], "body");
     assert_eq!(body["event.name"], AnyValue::from("query"));
     assert_eq!(
-        group(&records[0], "mtel.context")["monotelemetry.event.name"],
+        group(&records[0], "context")["monotelemetry.event.name"],
         AnyValue::from("context")
     );
     assert!(matches!(body["callsite"], AnyValue::Map(_)));
@@ -584,6 +581,9 @@ fn rewritten_logs_only_export_the_remaining_error_field() {
     });
     let logs = exporter.get_emitted_logs().unwrap();
     assert_eq!(logs.len(), 2);
+    for log in &logs {
+        assert_eq!(log.record.body(), Some(&AnyValue::from("log")));
+    }
     assert_eq!(
         attributes(&logs[0].record)["exception.message"],
         &AnyValue::from("filtered")
