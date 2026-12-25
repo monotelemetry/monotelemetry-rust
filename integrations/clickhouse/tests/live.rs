@@ -1,0 +1,105 @@
+// Copyright 2026 MonoTelemetry Developers
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::env;
+use std::time::Duration;
+
+use monotelemetry::Emitter;
+use monotelemetry::MemorySink;
+use monotelemetry::OwnedEvent;
+use monotelemetry::Timestamp;
+use monotelemetry_clickhouse::ClickHouseSink;
+use monotelemetry_clickhouse::clickhouse::Client;
+use serde_json::json;
+
+#[tokio::test]
+#[ignore]
+async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
+    let client = Client::default()
+        .with_url(env::var("CLICKHOUSE_URL")?)
+        .with_user(env::var("CLICKHOUSE_USER")?)
+        .with_password(env::var("CLICKHOUSE_PASSWORD")?);
+    let sink = ClickHouseSink::new(client.clone(), "events")?;
+    let memory = MemorySink::new();
+    let run_id = Timestamp::now().as_nanosecond().to_string();
+    let scope = Emitter::builder()
+        .source("service", "comments")
+        .source("version", "1.2.3")
+        .source(
+            "node",
+            json!({"id":3, "primary":true, "tags":["writer","db"]}),
+        )
+        .sink(memory.clone())
+        .sink(sink.clone())
+        .build()
+        .scope()
+        .with("run_id", &run_id)
+        .with("user_id", "U7");
+    scope.run(|| {
+        let stats = json!({
+            "empty": {}, "items": [{"a": 1}, {"b": 2}], "mixed": [0.125, 42],
+            "delta": -2, "score": 0.125, "flags": [true, false], "missing": null,
+            "trace.id": "literal", "trace": {"id": "nested"}
+        });
+        monotelemetry::event!(
+            "comment.posted",
+            mentions = 2,
+            tags = ["a", "中文"],
+            stats,
+            ids = [u64::MAX, 7],
+            mixed = [false, "true", 1],
+            day = "2026-09-10",
+            code = "007",
+            missing = None::<u32>
+        );
+    });
+    sink.flush().await?;
+    let query = client
+        .query(
+            "SELECT assumeNotNull(sum(body.mentions.:Int64)), assumeNotNull(any(body.day.:String)) FROM events
+             WHERE name = 'comment.posted' AND context['run_id'] = ?",
+        )
+        .bind(&run_id);
+    let (mentions, day) =
+        tokio::time::timeout(Duration::from_secs(3), query.fetch_one::<(i64, String)>()).await??;
+    assert_eq!(mentions, 2);
+    assert_eq!(day, "2026-09-10");
+    scope.run(|| monotelemetry::event!("notification.sent", recipient_id = "U8"));
+    sink.shutdown().await?;
+    let bytes = client
+        .query(
+            "SELECT time, name, source, context, body FROM events
+             WHERE context['run_id'] = ? AND source.service.:String = 'comments'
+               AND source.node.primary.:Bool AND source.node.id.:Int64 = 3
+             ORDER BY name",
+        )
+        .bind(&run_id)
+        .with_setting("date_time_output_format", "iso")
+        .with_setting("json_type_escape_dots_in_keys", "1")
+        .with_setting("output_format_json_quote_64bit_integers", "0")
+        .fetch_bytes("JSONEachRow")?
+        .collect()
+        .await?;
+    let rows = serde_json::Deserializer::from_slice(&bytes)
+        .into_iter::<OwnedEvent>()
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(rows.len(), 2);
+    let mut expected = memory.take();
+    expected[0].body.remove("missing");
+    let stats = expected[0].body["stats"].as_object_mut().unwrap();
+    stats.remove("missing");
+    stats.remove("empty");
+    assert_eq!(rows, expected);
+    Ok(())
+}

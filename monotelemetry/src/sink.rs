@@ -1,3 +1,17 @@
+// Copyright 2026 MonoTelemetry Developers
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::io;
@@ -9,6 +23,8 @@ use std::sync::Mutex;
 use crate::Event;
 use crate::OwnedEvent;
 use crate::json;
+use crate::scope::Origin;
+use crate::scope::origin;
 
 thread_local! {
     static SCRATCH: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
@@ -273,9 +289,9 @@ impl TerminalSink {
     }
 
     fn write_line(&self, line: &mut Vec<u8>, event: &Event<'_>) {
-        let level = match crate::scope::origin() {
-            crate::scope::Origin::Log { level, .. } => Some(level),
-            crate::scope::Origin::Event => None,
+        let level = match origin() {
+            Origin::Log { level, .. } => Some(level),
+            Origin::Event => None,
         };
         let label = level.unwrap_or("EVENT");
         let color = match label {
