@@ -259,14 +259,19 @@ async fn a_full_stream_keeps_queued_events_and_drops_the_newest() {
     let (table, mut received) = receiver().await;
     let sink = ScopeDBSink::new(table).unwrap();
     let scope = Emitter::builder().sink(sink.clone()).build().scope();
-    scope.run(|| {
-        for index in 0..8192 {
+    let rejected = scope.run(|| {
+        for index in 0_u64..8192 {
             monotelemetry::event!("queued", index);
+            if sink.stats().dropped_by_reason.buffer_full > 0 {
+                return index;
+            }
         }
+        panic!("stream did not fill");
     });
-    let drops = sink.stats().dropped_by_reason.buffer_full;
-    assert!(drops > 0);
+    assert!(rejected >= 2048);
     let report = sink.shutdown().await.unwrap();
+    assert_eq!(report.dropped_rows, 1);
+    assert_eq!(report.committed_rows, rejected);
     let mut indices = Vec::new();
     while let Ok(batch) = received.try_recv() {
         assert!(batch.len() <= 256);
@@ -274,9 +279,6 @@ async fn a_full_stream_keeps_queued_events_and_drops_the_newest() {
             indices.push(row["body"]["index"].as_u64().unwrap());
         }
     }
-    assert_eq!(report.committed_rows, indices.len() as u64);
-    assert_eq!(report.committed_rows + drops, 8192);
-    assert!(indices.len() >= 2048);
-    assert!(indices.contains(&0));
-    assert!(!indices.contains(&8191));
+    indices.sort_unstable();
+    assert!(indices.into_iter().eq(0..rejected));
 }
