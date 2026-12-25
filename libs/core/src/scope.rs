@@ -157,7 +157,7 @@ impl Scope {
     }
 
     pub fn with(&self, key: impl AsRef<str>, value: impl fmt::Display) -> Self {
-        self.with_context(self.context.with(key, value))
+        self.with_context(self.context.clone().with(key, value))
     }
 
     pub fn get(&self, key: &str) -> Option<&str> {

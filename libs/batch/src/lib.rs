@@ -123,10 +123,10 @@ pub fn attach_trace(fields: &mut Baggage) {
             return;
         }
         if fields.get("trace_id").is_none() {
-            *fields = fields.with("trace_id", id.trace_id());
+            *fields = std::mem::take(fields).with("trace_id", id.trace_id());
         }
         if fields.get("span_id").is_none() {
-            *fields = fields.with("span_id", id.span_id());
+            *fields = std::mem::take(fields).with("span_id", id.span_id());
         }
     });
 }

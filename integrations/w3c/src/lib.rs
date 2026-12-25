@@ -183,10 +183,9 @@ impl Propagator {
             && context.get("trace_id").is_none()
             && let Some(parent) = traceparent.and_then(TraceParent::parse)
         {
-            context = context.with_many([
-                ("trace_id", parent.trace_id()),
-                ("trace_flags", parent.flags_hex()),
-            ]);
+            context = context
+                .with("trace_id", parent.trace_id())
+                .with("trace_flags", parent.flags_hex());
         }
         context
     }

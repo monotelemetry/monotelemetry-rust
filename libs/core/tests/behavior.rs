@@ -189,7 +189,7 @@ fn both_filters_apply_to_direct_emissions() {
     let a = left.clone().filter(acme_request).filter_name(included);
     let b = right.clone().filter_name(included).filter(acme_request);
     let baggage = Baggage::new();
-    let acme = baggage.with("tenant", "acme");
+    let acme = baggage.clone().with("tenant", "acme");
     for (name, context) in [
         ("ignored", &acme),
         ("included", &baggage),
