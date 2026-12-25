@@ -15,6 +15,7 @@
 use baggage::Baggage;
 use baggage::MAX_BYTES;
 use baggage::MAX_MEMBERS;
+use monotelemetry::Context;
 
 fn permits(key: &str) -> bool {
     !matches!(
@@ -24,7 +25,7 @@ fn permits(key: &str) -> bool {
         && !key.eq_ignore_ascii_case("tracestate")
 }
 
-pub fn extract<'a>(local: &Baggage, headers: impl IntoIterator<Item = &'a str>) -> Baggage {
+pub fn extract<'a>(local: &Context, headers: impl IntoIterator<Item = &'a str>) -> Context {
     let mut bytes = 0;
     let mut members = 0;
     let mut fields = Vec::new();
@@ -41,13 +42,13 @@ pub fn extract<'a>(local: &Baggage, headers: impl IntoIterator<Item = &'a str>) 
     }
     let mut incoming = Baggage::from_headers(fields);
     incoming.retain(|key, _| permits(key) && local.get(key).is_none());
-    let mut context = local.clone();
+    let mut context = Baggage::from(local.clone());
     context.extend_from(&incoming);
-    context
+    context.into()
 }
 
-pub fn inject(context: &Baggage) -> Option<String> {
-    let mut outgoing = context.clone();
+pub fn inject(context: &Context) -> Option<String> {
+    let mut outgoing = Baggage::from(context.clone());
     outgoing.retain(|key, _| permits(key));
     if outgoing.is_empty() {
         return None;

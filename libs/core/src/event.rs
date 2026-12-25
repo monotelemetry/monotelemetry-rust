@@ -19,7 +19,7 @@ use serde::Serialize;
 use serde::Serializer;
 use serde::ser::SerializeMap as _;
 
-use crate::Baggage;
+use crate::Context;
 use crate::Timestamp;
 use crate::Value;
 
@@ -98,7 +98,7 @@ pub struct Event<'a> {
     pub name: &'static str,
     pub body: Fields<'a>,
     pub source: Fields<'a>,
-    pub context: &'a Baggage,
+    pub context: &'a Context,
 }
 
 impl Event<'_> {
@@ -119,5 +119,5 @@ pub struct OwnedEvent {
     pub name: String,
     pub body: serde_json::Map<String, serde_json::Value>,
     pub source: serde_json::Map<String, serde_json::Value>,
-    pub context: Baggage,
+    pub context: Context,
 }

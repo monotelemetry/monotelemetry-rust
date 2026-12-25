@@ -13,15 +13,16 @@
 // limitations under the License.
 
 use baggage::Baggage;
+use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::MemorySink;
 use monotelemetry::Scope;
 
 #[test]
-fn global_emitter_does_not_capture_the_installing_threads_baggage() {
+fn global_emitter_does_not_capture_the_installing_threads_context() {
     let log = MemorySink::new();
     let app = Emitter::builder().sink(log.clone()).build();
-    let request = Baggage::from_header("user_id=U7;origin=edge");
+    let request = Context::from(Baggage::from_header("user_id=U7;origin=edge;flag"));
     {
         let _guard = request.enter();
         app.install().unwrap();

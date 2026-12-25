@@ -14,7 +14,7 @@
 
 use std::time::Instant;
 
-use monotelemetry::Baggage;
+use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::InScope;
 use monotelemetry::JsonSink;
@@ -73,7 +73,7 @@ async fn execute(worker: Scope) {
 
 async fn read_partition() {
     tokio::task::yield_now().await;
-    let _partition = Baggage::current().with("partition_id", "scan-7").enter();
+    let _partition = Context::current().with("partition_id", "scan-7").enter();
     let rows = 1024;
     let read_bytes = 8192;
     monotelemetry::event!("partition.read", rows, read_bytes);

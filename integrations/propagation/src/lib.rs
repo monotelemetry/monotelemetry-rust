@@ -15,11 +15,12 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![forbid(unsafe_code)]
 
-use monotelemetry::__private;
-pub use monotelemetry::Baggage;
+pub use baggage::Baggage;
 use monotelemetry::Event;
 use monotelemetry::Scope;
 use monotelemetry::Sink;
+use monotelemetry::scopes;
+use monotelemetry::scopes::Key;
 
 #[cfg(feature = "actix")]
 mod actix;
@@ -58,6 +59,8 @@ pub struct Headers {
     pub tracestate: Option<String>,
 }
 
+static REMOTE: Key<Remote> = Key::new();
+
 struct Remote {
     parent: TraceParent,
     state: Option<String>,
@@ -92,7 +95,7 @@ impl Propagator {
             ..Headers::default()
         };
         if self.trace_context
-            && let Some(remote) = __private::propagation::<Remote>(scope)
+            && let Some(remote) = scope.as_ref().get(&REMOTE)
             && active_trace_id().is_none()
         {
             headers.traceparent = Some(remote.parent.to_string());
@@ -109,7 +112,7 @@ impl Propagator {
         tracestate: Option<&str>,
     ) -> Scope {
         let context = baggage_headers::extract(local.context(), baggage);
-        let mut scope = local.with_context(context);
+        let scope = local.with_context(context);
         let remote = if self.trace_context
             && let Some(parent) = traceparent
             && let Some(parent) = TraceParent::parse(parent)
@@ -123,8 +126,10 @@ impl Propagator {
         } else {
             None
         };
-        __private::set_propagation(&mut scope, remote);
-        scope
+        match remote {
+            Some(remote) => scope.as_ref().with(&REMOTE, remote).into(),
+            None => scope.as_ref().without(&REMOTE).into(),
+        }
     }
 }
 
@@ -162,7 +167,7 @@ impl<S: Sink> Sink for TraceIdSink<S> {
         }
         let context = if let Some(id) = active_trace_id() {
             event.context.clone().with("trace_id", id)
-        } else if let Some(remote) = __private::event_propagation::<Remote>() {
+        } else if let Some(remote) = scopes::Scope::current().get(&REMOTE) {
             event
                 .context
                 .clone()

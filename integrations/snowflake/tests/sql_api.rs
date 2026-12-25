@@ -25,7 +25,7 @@ use axum::http::Uri;
 use axum::response::IntoResponse;
 use axum::response::Redirect;
 use axum::response::Response;
-use monotelemetry::Baggage;
+use monotelemetry::Context;
 use monotelemetry::Event;
 use monotelemetry::Fields;
 use monotelemetry::Sink;
@@ -78,7 +78,7 @@ fn config(endpoint: &str) -> SnowflakeConfig<'_> {
 }
 
 fn event() -> Event<'static> {
-    static EMPTY: Baggage = Baggage::new();
+    static EMPTY: Context = Context::new();
     Event {
         time: Timestamp::from_nanosecond(-1).unwrap(),
         name: "comment.posted",
@@ -108,7 +108,7 @@ async fn binds_the_table_and_typed_events_in_one_insert() {
             ("version", "v2".into()),
             ("node", Value::serde(&nested)),
         ]),
-        context: &Baggage::new().with("user_id", "U7").with("post_id", "P42"),
+        context: &Context::new().with("user_id", "U7").with("post_id", "P42"),
         body: Fields(&[("mentions", 3.into()), ("nested", Value::serde(&nested))]),
     });
     sink.clone().emit(&event());

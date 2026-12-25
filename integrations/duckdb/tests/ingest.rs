@@ -14,7 +14,7 @@
 
 use std::io;
 
-use monotelemetry::Baggage;
+use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::Event;
 use monotelemetry::Fields;
@@ -45,7 +45,7 @@ async fn preserves_typed_events_and_supports_field_queries() {
             ("version", "1.0".into()),
             ("node", Value::serde(&stats)),
         ]),
-        context: &Baggage::default()
+        context: &Context::default()
             .with("user_id", "U1")
             .with("post_id", "P42"),
         body: Fields(&[("mentions", Value::Int(2)), ("stats", Value::serde(&stats))]),

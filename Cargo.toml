@@ -28,7 +28,7 @@ version = "0.1.0"
 
 [workspace.dependencies]
 # Workspace dependencies
-baggage = { git = "https://github.com/fast/baggage.git", rev = "9fda41869354d3f5d708c8f1237238ba6f194f8d" }
+baggage = { default-features = false, git = "https://github.com/fast/baggage.git", rev = "69aeec76f17d1284e5a7f324cc600a05eab7dee2" }
 monotelemetry = { version = "0.1.0", path = "libs/core" }
 monotelemetry-batch = { version = "0.1.0", path = "libs/batch" }
 monotelemetry-log = { version = "0.1.0", path = "integrations/log" }
@@ -36,6 +36,7 @@ monotelemetry-macros = { version = "0.1.0", path = "libs/macros" }
 monotelemetry-opentelemetry = { version = "0.1.0", path = "integrations/opentelemetry" }
 monotelemetry-propagation = { version = "0.1.0", path = "integrations/propagation" }
 monotelemetry-tracing = { version = "0.1.0", path = "integrations/tracing" }
+scopes = { git = "https://github.com/fast/scopes.git", rev = "17810cd1966ab7de8e3c43461fa0cd0118c4fb30" }
 
 # Crates.io dependencies
 actix-http = { version = "3.22.0", default-features = false }
@@ -57,7 +58,6 @@ flate2 = { version = "1.1.10", default-features = false, features = [
   "rust_backend",
 ] }
 flume = { version = "0.12.0", default-features = false, features = ["async"] }
-futures-core = { version = "0.3.34", default-features = false }
 gcp_auth = { version = "0.12.7" }
 http = { version = "1.6.0" }
 http-body = { version = "1.1.0" }

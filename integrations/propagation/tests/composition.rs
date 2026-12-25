@@ -17,7 +17,7 @@ use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
 
 use baggage::Baggage;
-use baggage::InBaggage;
+use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::InScope;
 use monotelemetry::MemorySink;
@@ -28,18 +28,18 @@ use monotelemetry_propagation::TraceIdSink;
 const PARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
 
 #[test]
-fn standalone_baggage_is_visible_before_an_emitter_exists() {
-    let outer = Baggage::new().with("user_id", "U7").enter();
-    assert_eq!(Scope::current().context(), &Baggage::current());
+fn standalone_context_is_visible_before_an_emitter_exists() {
+    let outer = Context::new().with("user_id", "U7").enter();
+    assert_eq!(Scope::current().context(), &Context::current());
     let events = MemorySink::new();
     let emitter = Emitter::builder().sink(events.clone()).build();
     monotelemetry::event!(emitter, "bound");
     let inner = emitter.scope().with("user_id", "U8").enter();
     drop(outer);
-    assert_eq!(Baggage::current().get("user_id"), Some("U8"));
+    assert_eq!(Context::current().get("user_id"), Some("U8"));
     monotelemetry::event!("inside");
     drop(inner);
-    assert!(Baggage::current().is_empty());
+    assert!(Context::current().is_empty());
     let events = events.take();
     assert_eq!(events[0].context.get("user_id"), Some("U7"));
     assert_eq!(events[1].context.get("user_id"), Some("U8"));
@@ -49,12 +49,12 @@ fn standalone_baggage_is_visible_before_an_emitter_exists() {
 fn unwind_and_out_of_order_drop_restore_each_live_binding() {
     let events = MemorySink::new();
     let service = Emitter::builder().sink(events.clone()).build();
-    let base = Baggage::new().with("id", "base").enter();
+    let base = Context::new().with("id", "base").enter();
     let outer = service.scope().with("id", "service").enter();
-    let inner = Baggage::current().with("id", "lib").enter();
+    let inner = Context::current().with("id", "lib").enter();
     let result = catch_unwind(AssertUnwindSafe(|| {
         let _guard = Scope::current().with("id", "unwind").enter();
-        assert_eq!(Baggage::current().get("id"), Some("unwind"));
+        assert_eq!(Context::current().get("id"), Some("unwind"));
         panic!("unwind");
     }));
     assert!(result.is_err());
@@ -64,9 +64,9 @@ fn unwind_and_out_of_order_drop_restore_each_live_binding() {
     assert_eq!(Scope::current().get("id"), Some("lib"));
     monotelemetry::event!("no_route");
     drop(inner);
-    assert_eq!(Baggage::current().get("id"), Some("base"));
+    assert_eq!(Context::current().get("id"), Some("base"));
     drop(base);
-    assert!(Baggage::current().is_empty());
+    assert!(Context::current().is_empty());
     assert_eq!(events.take().len(), 1);
 }
 
@@ -85,12 +85,12 @@ async fn capture_and_restore_all_three_without_mixing_wire_fields() {
     let propagator = Propagator::new();
     let request = propagator.extract(&main.scope(), ["user_id=U7"], Some(PARENT), Some("k=v"));
     let task = request.run(|| {
-        assert_eq!(Baggage::current().get("user_id"), Some("U7"));
-        let _guard = Baggage::current().with("post_id", "P42").enter();
+        assert_eq!(Context::current().get("user_id"), Some("U7"));
+        let _guard = Context::current().with("post_id", "P42").enter();
         async move {
             tokio::task::yield_now().await;
             let current = Scope::current();
-            assert_eq!(current.context(), &Baggage::current());
+            assert_eq!(current.context(), &Context::current());
             assert_eq!(current.get("post_id"), Some("P42"));
             let out = Propagator::new().inject(&current);
             assert_eq!(out.baggage.as_deref(), Some("post_id=P42,user_id=U7"));
@@ -102,7 +102,7 @@ async fn capture_and_restore_all_three_without_mixing_wire_fields() {
         }
         .in_scope()
     });
-    assert!(Baggage::current().is_empty());
+    assert!(Context::current().is_empty());
     tokio::spawn(task).await.unwrap();
     let plain = logs.take();
     assert_eq!(plain.len(), 1);
@@ -125,7 +125,7 @@ async fn cancelled_task_cleanup_sees_its_original_baggage_and_trace() {
     struct Cleanup;
     impl Drop for Cleanup {
         fn drop(&mut self) {
-            assert_eq!(Baggage::current().get("id"), Some("inner"));
+            assert_eq!(Context::current().get("id"), Some("inner"));
             monotelemetry::event!("drop");
         }
     }
@@ -146,9 +146,9 @@ async fn cancelled_task_cleanup_sees_its_original_baggage_and_trace() {
         std::task::Poll::Ready(())
     })
     .await;
-    let _outer = Baggage::new().with("id", "outer").enter();
+    let _outer = Context::new().with("id", "outer").enter();
     drop(child);
-    assert_eq!(Baggage::current().get("id"), Some("outer"));
+    assert_eq!(Context::current().get("id"), Some("outer"));
     assert_eq!(
         records.take()[0].context.get("trace_id"),
         Some(&PARENT[3..35])
@@ -179,11 +179,14 @@ fn filtering_and_local_precedence_preserve_only_matching_properties() {
         Some("post_id=P43,user_id=local")
     );
     let nested = scoped.with("a", "1").with("b", "2").with("post_id", "P44");
-    assert_eq!(nested.context().properties("post_id"), Some([].as_slice()));
+    assert_eq!(
+        Baggage::from(nested.context().clone()).properties("post_id"),
+        Some([].as_slice())
+    );
 }
 
 #[tokio::test]
-async fn binding_only_baggage_does_not_install_an_emitter_or_a_trace() {
+async fn binding_only_context_does_not_install_an_emitter_or_a_trace() {
     let logs = MemorySink::new();
     let app = Emitter::builder().sink(logs.clone()).build();
     let scope = Propagator::new().extract(&app.scope(), ["id=X"], Some(PARENT), None);
@@ -200,14 +203,14 @@ async fn binding_only_baggage_does_not_install_an_emitter_or_a_trace() {
             );
             monotelemetry::event!("no_emitter");
         }
-        .in_baggage()
+        .with_scope(Scope::default().with_context(Context::current()))
     });
     tokio::spawn(task).await.unwrap();
     assert!(logs.take().is_empty());
 }
 
 #[tokio::test]
-async fn replacing_only_baggage_keeps_the_current_emitter_and_trace() {
+async fn replacing_only_context_keeps_the_current_emitter_and_trace() {
     let logs = MemorySink::new();
     let app = Emitter::builder()
         .sink(TraceIdSink::new(logs.clone()))
@@ -218,7 +221,7 @@ async fn replacing_only_baggage_keeps_the_current_emitter_and_trace() {
             tokio::task::yield_now().await;
             monotelemetry::event!("inner");
         }
-        .with_baggage(Baggage::from_header("id=child;flag"))
+        .with_scope(Scope::current().with_context(Baggage::from_header("id=child;flag").into()))
         .await;
         monotelemetry::event!("outer");
     }
@@ -231,7 +234,7 @@ async fn replacing_only_baggage_keeps_the_current_emitter_and_trace() {
     for event in events {
         assert_eq!(event.context.get("trace_id"), Some(&PARENT[3..35]));
     }
-    assert!(Baggage::current().is_empty());
+    assert!(Context::current().is_empty());
 }
 
 #[test]
@@ -242,14 +245,15 @@ fn wire_limits_skip_unencodable_members_and_reject_oversized_input() {
             .with("bad key", "local")
             .with("a", " ".repeat(baggage::MAX_BYTES / 2))
             .with("b", "x".repeat(baggage::MAX_BYTES - 1))
-            .with("c", "=".repeat(baggage::MAX_BYTES / 2)),
+            .with("c", "=".repeat(baggage::MAX_BYTES / 2))
+            .into(),
     );
     let header = prop.inject(&scope).baggage.unwrap();
     assert_eq!(header, "z=a%3Db;flag;origin=one=two");
     let restored = prop.extract(&Scope::default(), [header.as_str()], None, None);
     assert_eq!(
         restored.context(),
-        &Baggage::from_header("z=a=b;flag;origin=one=two")
+        &Context::from(Baggage::from_header("z=a=b;flag;origin=one=two"))
     );
 
     let first = format!("a={}", "x".repeat(baggage::MAX_BYTES - 5));
@@ -290,6 +294,54 @@ fn percent_escapes_round_trip_and_malformed_members_leave_their_neighbors_intact
     );
     assert_eq!(
         partial.context(),
-        &Baggage::from_header("id=P42;origin=edge")
+        &Context::from(Baggage::from_header("id=P42;origin=edge"))
+    );
+}
+
+#[test]
+fn properties_follow_inherited_fields_only() {
+    let prop = Propagator::new().trace_context(false);
+    let header = "post_id=P42;origin=edge;flag;tag=a%3Bb;tag=,user_id=U7;vendor=a=b";
+    let events = MemorySink::new();
+    let app = Emitter::builder().sink(events.clone()).build();
+    let request = prop.extract(&app.scope(), [header], None, None);
+    request.run(|| monotelemetry::event!("comment.posted"));
+    let record = events.take().pop().unwrap();
+    let plain = Context::new().with("post_id", "P42").with("user_id", "U7");
+    assert_eq!(record.context, plain);
+    assert_eq!(format!("{:?}", record.context), format!("{plain:?}"));
+    for value in ["P42", "P43"] {
+        let child = request.with("post_id", value);
+        assert_eq!(
+            prop.inject(&child).baggage,
+            Some(format!("post_id={value},user_id=U7;vendor=a=b"))
+        );
+    }
+    let nested = prop.extract(&request, ["post_id=P9;other,extra=1;flag"], None, None);
+    assert_eq!(
+        prop.inject(&nested).baggage,
+        Some(format!("extra=1;flag,{header}"))
+    );
+    assert_eq!(prop.inject(&request).baggage.as_deref(), Some(header));
+}
+
+#[test]
+fn property_validation_and_budget() {
+    let prop = Propagator::new();
+    let local = Scope::default();
+    let raw = "a=1;old,b=2; flag ; k = v ,c=3;bad name,d=4;q=%ZZ,e=5;x=bad\nvalue";
+    let request = prop.extract(&local, [raw, "a=2,b=3;"], None, None);
+    assert_eq!(
+        prop.inject(&request).baggage.as_deref(),
+        Some("a=2,b=2;flag;k=v")
+    );
+    let raw = format!("a=1;v={}", "x".repeat(baggage::MAX_BYTES - 6));
+    let request = prop.extract(&local, [raw.as_str()], None, None);
+    assert_eq!(prop.inject(&request).baggage.as_deref(), Some(raw.as_str()));
+    let oversized = raw + "x";
+    assert!(
+        prop.extract(&local, [oversized.as_str()], None, None)
+            .context()
+            .is_empty()
     );
 }

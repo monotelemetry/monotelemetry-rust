@@ -47,9 +47,8 @@ macro_rules! __record {
 #[macro_export]
 macro_rules! event {
     ($name:literal $(, $($fields:tt)*)?) => {{
-        if let ::core::option::Option::Some(scope) = $crate::Scope::current_if_enabled() {
-            $crate::__record!(@event scope, $name, $($($fields)*)?);
-        }
+        let scope = $crate::Scope::current();
+        $crate::__record!(@event scope, $name, $($($fields)*)?);
     }};
     ($emitter:expr, $name:literal $(, $($fields:tt)*)?) => {{
         let scope = $crate::Emitter::scope(&$emitter);

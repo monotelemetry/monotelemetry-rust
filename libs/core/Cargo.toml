@@ -35,10 +35,9 @@ rustdoc-args = ["--cfg", "docsrs"]
 [dependencies]
 baggage = { workspace = true, features = ["serde"] }
 erased-serde = { workspace = true }
-futures-core = { workspace = true }
 jiff = { workspace = true }
 monotelemetry-macros = { workspace = true }
-pin-project-lite = { workspace = true }
+scopes = { workspace = true, features = ["stream"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 smallvec = { workspace = true }

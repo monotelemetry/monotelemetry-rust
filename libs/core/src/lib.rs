@@ -14,9 +14,11 @@
 
 #![forbid(unsafe_code)]
 
-pub use baggage;
-pub use baggage::Baggage;
 pub use jiff::Timestamp;
+pub use scopes;
+pub use scopes::InScope;
+pub use scopes::ScopeGuard;
+pub use scopes::Scoped;
 
 #[doc(hidden)]
 pub mod __private {
@@ -26,13 +28,13 @@ pub mod __private {
     pub use crate::emitter::emit_record;
     pub use crate::emitter::emit_static;
     pub use crate::scope::Origin;
-    pub use crate::scope::event_propagation;
     pub use crate::scope::origin;
-    pub use crate::scope::propagation;
-    pub use crate::scope::set_propagation;
     pub use crate::value::ToValue;
     pub use crate::value::Wrap;
 }
+
+mod context;
+pub use self::context::Context;
 
 mod emitter;
 pub use self::emitter::Emitter;
@@ -46,10 +48,7 @@ pub use self::event::Fields;
 pub use self::event::OwnedEvent;
 
 mod scope;
-pub use self::scope::InScope;
 pub use self::scope::Scope;
-pub use self::scope::ScopeGuard;
-pub use self::scope::Scoped;
 
 mod sink;
 pub use self::sink::FilterSink;

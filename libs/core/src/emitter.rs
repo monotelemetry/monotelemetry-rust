@@ -63,7 +63,7 @@ impl Emitter {
     }
 
     pub fn scope(&self) -> Scope {
-        Scope::for_emitter(self.clone())
+        Scope::current().with_emitter(self)
     }
 
     pub fn install(&self) -> Result<(), SetGlobalEmitterError> {
@@ -79,7 +79,7 @@ impl Emitter {
         scope: &'a Scope,
         name: &'static str,
     ) -> Option<PendingEvent<'a>> {
-        let _guard = Emitting::enter(Origin::Event, None)?;
+        let _guard = Emitting::enter(Origin::Event)?;
         let mut sinks = self.0.sinks.iter();
         let first = sinks.find(|sink| sink.enabled(name))?;
         Some(PendingEvent {
@@ -113,7 +113,7 @@ impl PendingEvent<'_> {
         time: Timestamp,
         origin: Origin,
     ) {
-        let Some(_guard) = Emitting::enter(origin, Some(self.scope)) else {
+        let Some(_guard) = Emitting::enter(origin) else {
             return;
         };
         let mut source: SmallVec<[(&str, Value<'_>); 8]> =
@@ -139,6 +139,7 @@ impl PendingEvent<'_> {
             context: self.scope.context(),
             body,
         };
+        let _scope = self.scope.enter();
         self.first.emit(&event);
         for sink in self.rest {
             if sink.enabled(self.name) {

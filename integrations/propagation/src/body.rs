@@ -16,7 +16,7 @@ use std::pin::Pin;
 use std::task::Context;
 use std::task::Poll;
 
-use monotelemetry::Scope;
+use monotelemetry::scopes::Scope;
 
 pin_project_lite::pin_project! {
     pub struct ScopedBody<B> {
@@ -58,9 +58,9 @@ impl<B: http_body::Body> http_body::Body for ScopedBody<B> {
 }
 
 impl<B> ScopedBody<B> {
-    pub fn new(scope: &Scope, body: B) -> Self {
+    pub fn new(scope: &impl AsRef<Scope>, body: B) -> Self {
         Self {
-            scope: scope.clone(),
+            scope: scope.as_ref().clone(),
             inner: Some(body),
         }
     }

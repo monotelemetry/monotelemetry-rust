@@ -18,7 +18,7 @@ use std::io;
 use std::sync::Arc;
 use std::sync::Mutex;
 
-use monotelemetry::Baggage;
+use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::Event;
 use monotelemetry::FilterSink;
@@ -188,7 +188,7 @@ fn both_filters_apply_to_direct_emissions() {
     let acme_request = |event: &Event<'_>| event.context.get("tenant") == Some("acme");
     let a = NameFilterSink::new(FilterSink::new(left.clone(), acme_request), included);
     let b = FilterSink::new(NameFilterSink::new(right.clone(), included), acme_request);
-    let baggage = Baggage::new();
+    let baggage = Context::new();
     let acme = baggage.clone().with("tenant", "acme");
     for (name, context) in [
         ("ignored", &acme),
@@ -351,15 +351,15 @@ fn source_json_and_context_are_independent() {
         "location":format!("{}:{line}", file!()),
         "runtime":{"pid":42, "options":[true,null,"v1"]}
     });
-    let context = Baggage::new()
+    let context = Context::new()
         .with("request_id", "abc")
         .with("region", "eu");
     assert_eq!(Value::Object(event.source), source);
     assert_eq!(event.context, context);
     assert_eq!(request.get("region"), None);
     assert_eq!(
-        event.context.to_header().unwrap(),
-        "request_id=abc,region=eu"
+        event.context.iter().collect::<Vec<_>>(),
+        [("request_id", "abc"), ("region", "eu")]
     );
 }
 
@@ -531,7 +531,7 @@ fn replacing_context_keeps_the_emitter_and_restores_request_fields() {
     worker.scope().with("request_id", "R1").run(|| {
         worker
             .scope()
-            .with_context(Baggage::new())
+            .with_context(Context::new())
             .run(|| monotelemetry::event!("tick"));
         monotelemetry::event!("request.finished");
     });
@@ -916,7 +916,7 @@ fn nested_and_duplicate_fields_have_one_json_representation() {
 
     let output = Output::default();
     let memory = MemorySink::new();
-    let attrs = Baggage::new();
+    let attrs = Context::new();
     let entries = [("x", 1.into()), ("x", Field::Null), ("y", "last".into())];
     let fields = [
         ("a", true.into()),
@@ -1026,7 +1026,7 @@ fn json_writer_can_reenter_without_relocking_or_mixing_buffers() {
             output: output.clone(),
         })
     });
-    let attrs = Baggage::new();
+    let attrs = Context::new();
     sink.emit(&Event {
         time: monotelemetry::Timestamp::UNIX_EPOCH,
         name: "outside",

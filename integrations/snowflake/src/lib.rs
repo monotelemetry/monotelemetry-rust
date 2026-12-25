@@ -16,7 +16,7 @@
 
 use std::io;
 
-use monotelemetry::Baggage;
+use monotelemetry::Context;
 use monotelemetry::Event;
 use monotelemetry::Sink;
 use monotelemetry_batch::Batch;
@@ -49,7 +49,7 @@ struct Row<'a> {
     name: &'a str,
     body: &'a Map<String, Value>,
     source: &'a Map<String, Value>,
-    context: &'a Baggage,
+    context: &'a Context,
 }
 
 impl SnowflakeSink {

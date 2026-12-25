@@ -640,9 +640,8 @@ dependencies = [
 [[package]]
 name = "baggage"
 version = "0.0.1"
-source = "git+https://github.com/fast/baggage.git?rev=9fda41869354d3f5d708c8f1237238ba6f194f8d#9fda41869354d3f5d708c8f1237238ba6f194f8d"
+source = "git+https://github.com/fast/baggage.git?rev=69aeec76f17d1284e5a7f324cc600a05eab7dee2#69aeec76f17d1284e5a7f324cc600a05eab7dee2"
 dependencies = [
- "pin-project-lite",
  "serde",
 ]
 
@@ -2404,10 +2403,9 @@ version = "0.1.0"
 dependencies = [
  "baggage",
  "erased-serde",
- "futures-core",
  "jiff",
  "monotelemetry-macros",
- "pin-project-lite",
+ "scopes",
  "serde",
  "serde_json",
  "smallvec",
@@ -3346,6 +3344,15 @@ name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
+
+[[package]]
+name = "scopes"
+version = "0.1.0"
+source = "git+https://github.com/fast/scopes.git?rev=17810cd1966ab7de8e3c43461fa0cd0118c4fb30#17810cd1966ab7de8e3c43461fa0cd0118c4fb30"
+dependencies = [
+ "futures-core",
+ "pin-project-lite",
+]
 
 [[package]]
 name = "security-framework"
