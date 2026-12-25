@@ -1,0 +1,113 @@
+// Copyright 2026 MonoTelemetry Developers
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::io;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use monotelemetry::Emitter;
+use monotelemetry::Scope;
+use monotelemetry_batch::Batch;
+use tokio::time::timeout;
+
+#[test]
+fn delivers_on_interval_and_on_last_drop_without_a_runtime() {
+    let (sent, received) = mpsc::channel();
+    let batch = Batch::new("test-writer", move |events| {
+        assert!(Scope::current_if_enabled().is_none());
+        sent.send(events.to_vec()).unwrap();
+        Ok(())
+    })
+    .unwrap();
+    let scope = Emitter::builder()
+        .source("service", "comments")
+        .sink(batch)
+        .build()
+        .scope()
+        .with("user_id", "U7");
+    scope.run(|| monotelemetry::event!("comment.posted", mentions = 2));
+    let rows = received.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(rows[0].name, "comment.posted");
+    assert_eq!(rows[0].source["service"], "comments");
+    assert_eq!(rows[0].context.get("user_id"), Some("U7"));
+    assert_eq!(rows[0].body["mentions"], 2);
+    scope.run(|| monotelemetry::event!("comment.indexed"));
+    drop(scope);
+    let rows = received.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(rows[0].name, "comment.indexed");
+    assert!(matches!(
+        received.recv_timeout(Duration::from_secs(5)),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    ));
+}
+
+#[tokio::test]
+async fn reports_each_write_failure_and_keeps_accepting_events() {
+    let batch = Batch::new("test-writer", |events| match events[0].name.as_str() {
+        "comment.posted" => Err(io::Error::other("rejected")),
+        "comment.indexed" => Ok(()),
+        _ => Err(io::ErrorKind::TimedOut.into()),
+    })
+    .unwrap();
+    let scope = Emitter::builder().sink(batch.clone()).build().scope();
+    scope.run(|| monotelemetry::event!("comment.posted"));
+    assert_eq!(batch.flush().await.unwrap_err().to_string(), "rejected");
+    scope.run(|| monotelemetry::event!("comment.indexed"));
+    batch.flush().await.unwrap();
+    scope.run(|| monotelemetry::event!("comment.deleted"));
+    let other = batch.clone();
+    let (a, b) = tokio::join!(batch.shutdown(), other.shutdown());
+    assert_eq!(a.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    assert_eq!(b.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    assert_eq!(
+        batch.flush().await.unwrap_err().kind(),
+        io::ErrorKind::BrokenPipe
+    );
+    scope.run(|| monotelemetry::event!("too.late"));
+    assert_eq!(batch.dropped(), 1);
+}
+
+#[tokio::test]
+async fn slow_writer_bounds_the_queue_and_drains_after_cancelled_shutdown() {
+    let (sent, received) = mpsc::channel();
+    let (resume, gate) = mpsc::channel();
+    let mut blocked = true;
+    let batch = Batch::new("test-writer", move |events| {
+        sent.send(events.len()).unwrap();
+        if blocked {
+            blocked = false;
+            gate.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        Ok(())
+    })
+    .unwrap();
+    let scope = Emitter::builder().sink(batch.clone()).build().scope();
+    scope.run(|| monotelemetry::event!("comment.posted"));
+    assert_eq!(received.recv_timeout(Duration::from_secs(5)).unwrap(), 1);
+    scope.run(|| {
+        for i in 0..2049 {
+            monotelemetry::event!("comment.indexed", i);
+        }
+    });
+    assert_eq!(batch.dropped(), 1);
+    let limit = Duration::from_millis(20);
+    assert!(timeout(limit, batch.flush()).await.is_err());
+    assert!(timeout(limit, batch.shutdown()).await.is_err());
+    resume.send(()).unwrap();
+    let result = timeout(Duration::from_secs(5), batch.shutdown())
+        .await
+        .unwrap();
+    assert_eq!(result.unwrap_err().to_string(), "dropped 1 events");
+    assert_eq!(received.try_iter().sum::<usize>(), 2048);
+}

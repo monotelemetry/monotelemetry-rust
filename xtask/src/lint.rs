@@ -1,3 +1,17 @@
+// Copyright 2026 MonoTelemetry Developers
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
 use std::process;
 
 use clap::Parser;
@@ -19,6 +33,8 @@ impl CommandLint {
         run_command(make_format_cmd(self.fix));
         run_command(make_taplo_cmd(self.fix));
         run_command(make_typos_cmd());
+        run_command(make_hawkeye_cmd(self.fix));
+        run_command(make_doc_cmd());
     }
 }
 
@@ -61,5 +77,27 @@ fn make_taplo_cmd(fix: bool) -> process::Command {
     } else {
         cmd.args(["format", "--check"]);
     }
+    cmd
+}
+
+fn make_hawkeye_cmd(fix: bool) -> process::Command {
+    ensure_installed("hawkeye", "hawkeye");
+    let mut cmd = find_command("hawkeye");
+    cmd.arg(if fix { "format" } else { "check" });
+    cmd
+}
+
+fn make_doc_cmd() -> process::Command {
+    let mut cmd = cargo();
+    cmd.env("RUSTDOCFLAGS", "-D warnings --cfg docsrs");
+    cmd.args([
+        "+nightly",
+        "doc",
+        "--workspace",
+        "--exclude",
+        "x",
+        "--all-features",
+        "--no-deps",
+    ]);
     cmd
 }

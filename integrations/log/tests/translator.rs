@@ -1,0 +1,213 @@
+// Copyright 2026 MonoTelemetry Developers
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use log::Level;
+use log::Log as _;
+use log::kv;
+use monotelemetry::Emitter;
+use monotelemetry::Event;
+use monotelemetry::MemorySink;
+use monotelemetry::Sink;
+use monotelemetry::Value;
+use monotelemetry_log::Translator;
+
+struct Reentrant(MemorySink);
+
+impl Sink for Reentrant {
+    fn emit(&self, event: &Event<'_>) {
+        self.0.emit(event);
+        log::warn!(target: "db::pool", "nested");
+    }
+}
+
+#[test]
+fn typed_records_respect_native_severity_name_and_context() {
+    let memory = MemorySink::new();
+    let emitter = Emitter::builder()
+        .source("service", "api")
+        .sink(Reentrant(memory.clone()).filter_name(|name| name == "log"))
+        .build();
+    let entries = [
+        ("n", kv::Value::from(7)),
+        ("message", kv::Value::from("structured")),
+        ("code.file.path", kv::Value::from("shadowed.rs")),
+        ("code.line.number", kv::Value::from(90)),
+        ("n", kv::Value::from(42)),
+        ("ok", kv::Value::from(false)),
+        ("details", kv::Value::from_serde(&[2, 3])),
+    ];
+    let record = log::Record::builder()
+        .level(Level::Warn)
+        .target("db::pool")
+        .file(Some("pool.rs"))
+        .line(Some(7))
+        .key_values(&entries)
+        .args(format_args!("query failed"))
+        .build();
+    Translator::new().install().unwrap();
+    let translator = log::logger();
+    assert!(!translator.enabled(record.metadata()));
+    emitter.scope().with("request_id", "req-42").run(|| {
+        assert!(translator.enabled(record.metadata()));
+        translator.log(&record);
+        assert!(log::log_enabled!(target: "db::query", Level::Trace));
+        log::trace!(target: "db::query", "executing");
+    });
+    let events = memory.take();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[1].source["component"], "db::query");
+    assert_eq!(events[1].body["level"], "trace");
+    let event = &events[0];
+    assert_eq!(event.name, "log");
+    assert_eq!(event.source["component"], "db::pool");
+    assert_eq!(event.body["level"], "warn");
+    assert_eq!(event.context.get("request_id"), Some("req-42"));
+    assert_eq!(event.source["service"], "api");
+    assert_eq!(event.body["n"], 42);
+    assert_eq!(event.body["message"], "query failed");
+    assert_eq!(event.body["ok"], false);
+    assert_eq!(event.body["details"][1], 3);
+    assert_eq!(event.source["location"], "pool.rs:7");
+    assert!(!event.body.contains_key("target"));
+    assert_eq!(event.body["code.file.path"], "shadowed.rs");
+    assert_eq!(event.body["code.line.number"], 90);
+    assert!(!event.body.contains_key("callsite"));
+}
+
+#[test]
+fn file_and_line_are_independent() {
+    let memory = MemorySink::new();
+    let ctx = Emitter::builder().sink(memory.clone()).build().scope();
+    let translator = Translator::new();
+    ctx.run(|| {
+        translator.log(&log::Record::builder().file(Some("pool.rs")).build());
+        translator.log(&log::Record::builder().line(Some(7)).build());
+        let fields = [("code.file.path", kv::Value::from("driver.rs"))];
+        translator.log(&log::Record::builder().key_values(&fields).build());
+        translator.log(
+            &log::Record::builder()
+                .module_path(Some("worker::pool"))
+                .build(),
+        );
+    });
+    let events = memory.take();
+    assert_eq!(events[0].source["location"], "pool.rs");
+    assert_eq!(events[1].source["location"], ":7");
+    assert!(events[2].source.is_empty());
+    assert_eq!(events[3].source["component"], "worker::pool");
+    assert_eq!(events[2].body["code.file.path"], "driver.rs");
+}
+
+#[test]
+fn all_levels_reach_sinks_and_override_conflicting_fields() {
+    let memory = MemorySink::new();
+    let selected = MemorySink::new();
+    let translator = Translator::new();
+    Emitter::builder()
+        .sink(
+            selected.clone().filter(|event| {
+                matches!(event.body.get("level"), Some(Value::Str("trace" | "warn")))
+            }),
+        )
+        .sink(memory.clone())
+        .build()
+        .scope()
+        .run(|| {
+            let entries = [("level", kv::Value::from(42))];
+            for level in [
+                Level::Error,
+                Level::Warn,
+                Level::Info,
+                Level::Debug,
+                Level::Trace,
+            ] {
+                translator.log(
+                    &log::Record::builder()
+                        .level(level)
+                        .key_values(&entries)
+                        .build(),
+                );
+            }
+            monotelemetry::event!("order.paid");
+        });
+    let events = memory.take();
+    assert_eq!(events.len(), 6);
+    for (event, expected) in events
+        .iter()
+        .zip(["error", "warn", "info", "debug", "trace"])
+    {
+        assert_eq!(event.body["level"], expected);
+    }
+    assert!(!events[5].body.contains_key("level"));
+    assert_eq!(selected.take(), [events[1].clone(), events[4].clone()]);
+}
+
+#[test]
+fn filtering_and_formatting_cannot_emit_additional_events() {
+    use std::cell::Cell;
+    use std::fmt;
+
+    struct Probe(Cell<usize>);
+
+    impl fmt::Display for Probe {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            self.0.set(self.0.get() + 1);
+            monotelemetry::event!("formatting");
+            f.write_str("ready")
+        }
+    }
+
+    let probe = Probe(Cell::new(0));
+    let memory = MemorySink::new();
+    let translator = Translator::new();
+    let entries = [("status", kv::Value::from_display(&probe))];
+    let args = format_args!("pool {probe}");
+    let record = log::Record::builder()
+        .level(Level::Info)
+        .target("db::pool")
+        .key_values(&entries)
+        .args(args)
+        .build();
+    let named = Emitter::builder()
+        .sink(memory.clone().filter_name(|name| name == "done"))
+        .build();
+    named.scope().run(|| {
+        assert!(!translator.enabled(record.metadata()));
+        translator.log(&record);
+    });
+    assert_eq!(probe.0.get(), 0);
+
+    let emitter = Emitter::builder()
+        .sink(memory.clone().filter(|event| {
+            monotelemetry::event!("filtering");
+            event.source.get("component").and_then(|v| v.as_str()) != Some("ignored")
+        }))
+        .build();
+    emitter.scope().run(|| {
+        let ignored = record.to_builder().target("ignored").build();
+        assert!(translator.enabled(ignored.metadata()));
+        translator.log(&ignored);
+        assert_eq!(probe.0.get(), 2);
+        translator.log(&record);
+        monotelemetry::event!("done");
+    });
+    let events = memory.take();
+    assert_eq!(events.len(), 2);
+    assert_eq!(probe.0.get(), 4);
+    assert_eq!(events[0].name, "log");
+    assert_eq!(events[0].source["component"], "db::pool");
+    assert_eq!(events[0].body["message"], "pool ready");
+    assert_eq!(events[0].body["status"], "ready");
+    assert_eq!(events[1].name, "done");
+}
