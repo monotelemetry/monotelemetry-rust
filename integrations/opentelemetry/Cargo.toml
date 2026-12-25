@@ -13,11 +13,11 @@
 # limitations under the License.
 
 [package]
-name = "monotelemetry-otel"
+name = "monotelemetry-opentelemetry"
 version.workspace = true
 
-description = "Export MonoTelemetry events as OpenTelemetry log records."
-documentation = "https://docs.rs/monotelemetry-otel"
+description = "Capture OpenTelemetry spans and export MonoTelemetry events as log records."
+documentation = "https://docs.rs/monotelemetry-opentelemetry"
 keywords = [
   "observability",
   "opentelemetry",

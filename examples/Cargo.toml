@@ -33,7 +33,7 @@ hyper-util = { workspace = true, features = [
 log = { workspace = true, features = ["kv", "std"] }
 monotelemetry = { workspace = true }
 monotelemetry-log = { workspace = true }
-monotelemetry-otel = { workspace = true }
+monotelemetry-opentelemetry = { workspace = true }
 monotelemetry-propagation = { workspace = true, features = ["tower"] }
 monotelemetry-tracing = { workspace = true }
 opentelemetry-otlp = { workspace = true, features = [
@@ -59,7 +59,7 @@ tracing = { workspace = true }
 [dev-dependencies]
 actix-web = { workspace = true, features = ["macros"] }
 awc = { workspace = true }
-monotelemetry-otel = { workspace = true, features = ["trace"] }
+monotelemetry-opentelemetry = { workspace = true, features = ["trace"] }
 monotelemetry-propagation = { workspace = true, features = [
   "actix",
   "poem",

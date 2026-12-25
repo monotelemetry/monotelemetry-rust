@@ -4,14 +4,14 @@ This document is the single source of truth for workspace structure, development
 
 ## Workspace Layout
 
-| Directory              | Package(s)                      | Purpose                                                                                                                                                           |
-| :--------------------- | :------------------------------ | :---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `libs/core`            | `monotelemetry`                 | Core library: `Emitter`, `Scope`, `Event`, `Fields`, `Value`, `Sink`, built-in sinks, and `event!`.                                                               |
-| `libs/macros`          | `monotelemetry-macros`          | Zero-dependency procedural macro field parser backing `monotelemetry::event!`.                                                                                    |
-| `libs/batch`           | `monotelemetry-batch`           | Shared worker for batched database sinks.                                                                                                                         |
-| `integrations/*`       | `monotelemetry-*`               | Ecosystem bridges (`log`, `tracing`), W3C propagation (`propagation`) and sinks (`bigquery`, `clickhouse`, `duckdb`, `otel`, `postgres`, `scopedb`, `snowflake`). |
-| `examples`             | `examples`                      | Runnable end-to-end scenarios and HTTP, gRPC, Actix, and OTLP integration tests (`publish = false`).                                                              |
-| `xtask`                | `x`                             | Workspace automation entrypoint exposed via the `cargo x` alias in `.cargo/config.toml`.                                                                          |
+| Directory              | Package(s)                      | Purpose                                                                                                                                                                    |
+| :--------------------- | :------------------------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `libs/core`            | `monotelemetry`                 | Core library: `Emitter`, `Scope`, `Event`, `Fields`, `Value`, `Sink`, built-in sinks, and `event!`.                                                                        |
+| `libs/macros`          | `monotelemetry-macros`          | Zero-dependency procedural macro field parser backing `monotelemetry::event!`.                                                                                             |
+| `libs/batch`           | `monotelemetry-batch`           | Shared worker for batched database sinks.                                                                                                                                  |
+| `integrations/*`       | `monotelemetry-*`               | Ecosystem bridges (`log`, `tracing`), W3C propagation (`propagation`) and sinks (`bigquery`, `clickhouse`, `duckdb`, `opentelemetry`, `postgres`, `scopedb`, `snowflake`). |
+| `examples`             | `examples`                      | Runnable end-to-end scenarios and HTTP, gRPC, Actix, and OTLP integration tests (`publish = false`).                                                                       |
+| `xtask`                | `x`                             | Workspace automation entrypoint exposed via the `cargo x` alias in `.cargo/config.toml`.                                                                                   |
 
 ## Workflows
 

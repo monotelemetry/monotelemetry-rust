@@ -43,14 +43,14 @@ mod span;
 pub use self::span::SpanEvents;
 
 #[derive(Clone, Debug)]
-pub struct OtelSink {
+pub struct OpenTelemetrySink {
     logger: SdkLogger,
     #[cfg(feature = "trace")]
     provider: SdkLoggerProvider,
     resource: Option<Resource>,
 }
 
-impl OtelSink {
+impl OpenTelemetrySink {
     pub fn new(scope: InstrumentationScope, provider: SdkLoggerProvider) -> Self {
         Self {
             logger: provider.logger_with_scope(scope),
@@ -118,7 +118,7 @@ pub fn resource(source: &Map<String, Value>) -> Resource {
         .build()
 }
 
-impl Sink for OtelSink {
+impl Sink for OpenTelemetrySink {
     fn enabled(&self, _name: &str) -> bool {
         !opentelemetry::Context::is_current_telemetry_suppressed()
     }

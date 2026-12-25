@@ -1278,7 +1278,7 @@ dependencies = [
  "log",
  "monotelemetry",
  "monotelemetry-log",
- "monotelemetry-otel",
+ "monotelemetry-opentelemetry",
  "monotelemetry-propagation",
  "monotelemetry-tracing",
  "opentelemetry-otlp",
@@ -2475,7 +2475,7 @@ name = "monotelemetry-macros"
 version = "0.1.0"
 
 [[package]]
-name = "monotelemetry-otel"
+name = "monotelemetry-opentelemetry"
 version = "0.1.0"
 dependencies = [
  "log",

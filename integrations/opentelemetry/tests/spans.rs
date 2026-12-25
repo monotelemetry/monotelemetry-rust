@@ -20,8 +20,8 @@ use std::time::UNIX_EPOCH;
 use monotelemetry::Emitter;
 use monotelemetry::MemorySink;
 use monotelemetry::Timestamp;
-use monotelemetry_otel::OtelSink;
-use monotelemetry_otel::SpanEvents;
+use monotelemetry_opentelemetry::OpenTelemetrySink;
+use monotelemetry_opentelemetry::SpanEvents;
 use opentelemetry::Array;
 use opentelemetry::Context;
 use opentelemetry::InstrumentationScope;
@@ -47,7 +47,7 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
     let app = Emitter::builder()
         .source("service", "comments")
         .sink(memory.clone())
-        .sink(OtelSink::new(
+        .sink(OpenTelemetrySink::new(
             InstrumentationScope::builder("mtel").build(),
             logs.clone(),
         ))
@@ -223,7 +223,7 @@ fn dynamic_span_event_names_keep_colliding_attributes_separate() {
         .with_simple_exporter(exporter.clone())
         .build();
     let app = Emitter::builder()
-        .sink(OtelSink::new(
+        .sink(OpenTelemetrySink::new(
             InstrumentationScope::builder("app").build(),
             logs.clone(),
         ))

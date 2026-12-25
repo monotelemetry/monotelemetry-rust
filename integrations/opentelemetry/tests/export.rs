@@ -22,7 +22,7 @@ use monotelemetry::MemorySink;
 use monotelemetry::Scope;
 use monotelemetry::Sink;
 use monotelemetry::Value;
-use monotelemetry_otel::OtelSink;
+use monotelemetry_opentelemetry::OpenTelemetrySink;
 use opentelemetry::InstrumentationScope;
 use opentelemetry::Key;
 use opentelemetry::logs::AnyValue;
@@ -44,7 +44,7 @@ fn capture(emit: impl FnOnce(&Scope)) -> Vec<SdkLogRecord> {
         .build();
     let scope = InstrumentationScope::builder("shop").build();
     let emitter = Emitter::builder()
-        .sink(OtelSink::new(scope, provider))
+        .sink(OpenTelemetrySink::new(scope, provider))
         .build();
     emit(&emitter.scope());
     exporter
@@ -76,7 +76,7 @@ fn otel_suppression_skips_field_evaluation_without_silencing_other_sinks() {
     let provider = SdkLoggerProvider::builder()
         .with_simple_exporter(exporter.clone())
         .build();
-    let otel = OtelSink::new(InstrumentationScope::builder("app").build(), provider);
+    let otel = OpenTelemetrySink::new(InstrumentationScope::builder("app").build(), provider);
     let only_otel = Emitter::builder().sink(otel.clone()).build();
     let memory = MemorySink::new();
     let both = Emitter::builder().sink(otel).sink(memory.clone()).build();
@@ -126,7 +126,7 @@ fn application_controls_a_shared_provider_across_scopes() {
             "node",
             serde_json::json!({"primary":true,"count":3,"roles":["db"]}),
         );
-    let resource = monotelemetry_otel::resource(shop.source_fields());
+    let resource = monotelemetry_opentelemetry::resource(shop.source_fields());
     let provider = SdkLoggerProvider::builder()
         .with_batch_exporter(exporter.clone())
         .with_resource(resource.clone())
@@ -136,7 +136,7 @@ fn application_controls_a_shared_provider_across_scopes() {
         .build();
     let audit = InstrumentationScope::builder("audit").build();
     let shop = shop
-        .sink(OtelSink::new(app.clone(), provider.clone()).with_resource(resource.clone()))
+        .sink(OpenTelemetrySink::new(app.clone(), provider.clone()).with_resource(resource.clone()))
         .build();
     shop.scope()
         .run(|| monotelemetry::event!("checkout.finished"));
@@ -146,7 +146,7 @@ fn application_controls_a_shared_provider_across_scopes() {
         .source("process_id", 17)
         .source("service", "audit")
         .source("version", false)
-        .sink(OtelSink::new(audit.clone(), provider.clone()).with_resource(resource))
+        .sink(OpenTelemetrySink::new(audit.clone(), provider.clone()).with_resource(resource))
         .build();
     emitter
         .scope()
@@ -266,7 +266,7 @@ fn locations_preserve_drive_letters_and_skip_incomplete_coordinates() {
     let provider = SdkLoggerProvider::builder()
         .with_simple_exporter(exporter.clone())
         .build();
-    let sink = OtelSink::new(InstrumentationScope::builder("db").build(), provider);
+    let sink = OpenTelemetrySink::new(InstrumentationScope::builder("db").build(), provider);
     let locations = [
         r"C:\src\db.rs:42",
         "pool.rs",
@@ -281,7 +281,7 @@ fn locations_preserve_drive_letters_and_skip_incomplete_coordinates() {
         let emitter = Emitter::builder()
             .source("component", "driver")
             .source("location", location);
-        let resource = monotelemetry_otel::resource(emitter.source_fields());
+        let resource = monotelemetry_opentelemetry::resource(emitter.source_fields());
         assert_eq!(resource.get(&Key::new("component")), None);
         assert_eq!(resource.get(&Key::new("location")), None);
         emitter
@@ -557,7 +557,7 @@ fn name_and_callsite_attributes_are_exported_verbatim() {
 
 #[test]
 fn rewritten_logs_only_export_the_remaining_error_field() {
-    struct Filter(OtelSink);
+    struct Filter(OpenTelemetrySink);
 
     impl Sink for Filter {
         fn emit(&self, event: &Event<'_>) {
@@ -578,7 +578,7 @@ fn rewritten_logs_only_export_the_remaining_error_field() {
     let provider = SdkLoggerProvider::builder()
         .with_simple_exporter(exporter.clone())
         .build();
-    let sink = OtelSink::new(
+    let sink = OpenTelemetrySink::new(
         InstrumentationScope::builder("app").build(),
         provider.clone(),
     );

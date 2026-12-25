@@ -24,7 +24,7 @@ use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use monotelemetry::Emitter;
-use monotelemetry_otel::OtelSink;
+use monotelemetry_opentelemetry::OpenTelemetrySink;
 use opentelemetry::InstrumentationScope;
 use opentelemetry_otlp::LogExporter;
 use opentelemetry_otlp::WithExportConfig as _;
@@ -131,14 +131,14 @@ fn main() {
     let emitter = Emitter::builder()
         .source("service", "bench")
         .source("instance_id", "bench-0");
-    let resource = monotelemetry_otel::resource(emitter.source_fields());
+    let resource = monotelemetry_opentelemetry::resource(emitter.source_fields());
     let provider = SdkLoggerProvider::builder()
         .with_resource(resource.clone())
         .with_log_processor(processor)
         .build();
     let scope = InstrumentationScope::builder("bench").build();
     let emitter = emitter
-        .sink(OtelSink::new(scope, provider.clone()).with_resource(resource))
+        .sink(OpenTelemetrySink::new(scope, provider.clone()).with_resource(resource))
         .build();
     let ctx = emitter
         .scope()

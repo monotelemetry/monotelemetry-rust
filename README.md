@@ -61,18 +61,21 @@ Use `TerminalSink::new()` for human-readable terminal output and `MemorySink::ne
 
 ### Export to OpenTelemetry
 
-Pass an OpenTelemetry logger provider to `OtelSink`. The provider owns batching, delivery and shutdown. This example uses the official OTLP exporter with HTTP Protobuf.
+Pass an OpenTelemetry logger provider to `OpenTelemetrySink`. The provider owns batching, delivery and shutdown. This example uses the official OTLP exporter with HTTP Protobuf.
 
 ```shell
-cargo add monotelemetry monotelemetry-otel
+cargo add monotelemetry monotelemetry-opentelemetry
 cargo add opentelemetry-otlp@0.33 --no-default-features --features logs,http-proto,reqwest-blocking-client
 ```
 
 ```rust
 use monotelemetry::Emitter;
-use monotelemetry_otel::opentelemetry::InstrumentationScope;
-use monotelemetry_otel::opentelemetry_sdk::logs::SdkLoggerProvider;
-use monotelemetry_otel::{OtelSink, resource};
+use monotelemetry_opentelemetry::{
+    OpenTelemetrySink,
+    opentelemetry::InstrumentationScope,
+    opentelemetry_sdk::logs::SdkLoggerProvider,
+    resource,
+};
 use opentelemetry_otlp::LogExporter;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -86,7 +89,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_batch_exporter(exporter)
         .build();
     let scope = InstrumentationScope::builder("monotelemetry").build();
-    let sink = OtelSink::new(scope, provider.clone()).with_resource(resource);
+    let sink = OpenTelemetrySink::new(scope, provider.clone()).with_resource(resource);
     let app = builder.sink(sink).build();
 
     let scope = app
@@ -114,21 +117,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Workspace crates
 
-| Crate                       | Path                       | Purpose                                                                                 |
-| :-------------------------- | :------------------------- | :-------------------------------------------------------------------------------------- |
-| `monotelemetry`             | `libs/core`                | Core event model, `Emitter`, `Scope`, `Value`, `Sink`, built-in sinks, `event!`.        |
-| `monotelemetry-otel`        | `integrations/otel`        | OpenTelemetry Logs bridge (`OtelSink`) and OpenTelemetry span processor (`SpanEvents`). |
-| `monotelemetry-bigquery`    | `integrations/bigquery`    | Batched BigQuery writes and table schema (`BigQuerySink`).                              |
-| `monotelemetry-clickhouse`  | `integrations/clickhouse`  | Batched event sink and table schema for ClickHouse (`ClickHouseSink`).                  |
-| `monotelemetry-duckdb`      | `integrations/duckdb`      | Batched event sink and table schema for DuckDB (`DuckDBSink`).                          |
-| `monotelemetry-postgres`    | `integrations/postgres`    | Batched PostgreSQL writes using SQLx (`PostgresSink`).                                  |
-| `monotelemetry-scopedb`     | `integrations/scopedb`     | Streaming event sink and table catalog for ScopeDB (`ScopeDBSink`).                     |
-| `monotelemetry-snowflake`   | `integrations/snowflake`   | Batched SQL API event sink and table schema for Snowflake (`SnowflakeSink`).            |
-| `monotelemetry-log`         | `integrations/log`         | Bridge translating `log` records and `log::kv` pairs into MonoTelemetry events.         |
-| `monotelemetry-tracing`     | `integrations/tracing`     | `tracing_subscriber` layer translating spans and events into MonoTelemetry.             |
-| `monotelemetry-propagation` | `integrations/propagation` | W3C propagation for Tower, Actix, Poem and reqwest. Includes `TraceIdSink`.             |
-| `monotelemetry-batch`       | `libs/batch`               | Shared background worker for database sinks.                                            |
-| `monotelemetry-macros`      | `libs/macros`              | Procedural macro field parser backing `monotelemetry::event!`.                          |
+| Crate                         | Path                         | Purpose                                                                                 |
+| :---------------------------- | :--------------------------- | :-------------------------------------------------------------------------------------- |
+| `monotelemetry`               | `libs/core`                  | Core event model, `Emitter`, `Scope`, `Value`, `Sink`, built-in sinks, `event!`.        |
+| `monotelemetry-opentelemetry` | `integrations/opentelemetry` | Log export (`OpenTelemetrySink`) and span capture (`SpanEvents`).                       |
+| `monotelemetry-bigquery`      | `integrations/bigquery`      | Batched BigQuery writes and table schema (`BigQuerySink`).                              |
+| `monotelemetry-clickhouse`    | `integrations/clickhouse`    | Batched event sink and table schema for ClickHouse (`ClickHouseSink`).                  |
+| `monotelemetry-duckdb`        | `integrations/duckdb`        | Batched event sink and table schema for DuckDB (`DuckDBSink`).                          |
+| `monotelemetry-postgres`      | `integrations/postgres`      | Batched PostgreSQL writes using SQLx (`PostgresSink`).                                  |
+| `monotelemetry-scopedb`       | `integrations/scopedb`       | Streaming event sink and table catalog for ScopeDB (`ScopeDBSink`).                     |
+| `monotelemetry-snowflake`     | `integrations/snowflake`     | Batched SQL API event sink and table schema for Snowflake (`SnowflakeSink`).            |
+| `monotelemetry-log`           | `integrations/log`           | Bridge translating `log` records and `log::kv` pairs into MonoTelemetry events.         |
+| `monotelemetry-tracing`       | `integrations/tracing`       | `tracing_subscriber` layer translating spans and events into MonoTelemetry.             |
+| `monotelemetry-propagation`   | `integrations/propagation`   | W3C propagation for Tower, Actix, Poem and reqwest. Includes `TraceIdSink`.             |
+| `monotelemetry-batch`         | `libs/batch`                 | Shared background worker for database sinks.                                            |
+| `monotelemetry-macros`        | `libs/macros`                | Procedural macro field parser backing `monotelemetry::event!`.                          |
 
 ## Examples
 

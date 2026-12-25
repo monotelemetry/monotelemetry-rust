@@ -13,14 +13,14 @@
 // limitations under the License.
 
 use monotelemetry::EmitterBuilder;
-use monotelemetry_otel::OtelSink;
-use monotelemetry_otel::opentelemetry::InstrumentationScope;
-use monotelemetry_otel::opentelemetry_sdk::logs::SdkLoggerProvider;
+use monotelemetry_opentelemetry::OpenTelemetrySink;
+use monotelemetry_opentelemetry::opentelemetry::InstrumentationScope;
+use monotelemetry_opentelemetry::opentelemetry_sdk::logs::SdkLoggerProvider;
 use opentelemetry_otlp::LogExporter;
 use opentelemetry_otlp::WithExportConfig as _;
 
-pub fn collector(app: &EmitterBuilder, endpoint: &str) -> (OtelSink, SdkLoggerProvider) {
-    let resource = monotelemetry_otel::resource(app.source_fields());
+pub fn collector(app: &EmitterBuilder, endpoint: &str) -> (OpenTelemetrySink, SdkLoggerProvider) {
+    let resource = monotelemetry_opentelemetry::resource(app.source_fields());
     let exporter = LogExporter::builder()
         .with_http()
         .with_endpoint(endpoint)
@@ -30,7 +30,7 @@ pub fn collector(app: &EmitterBuilder, endpoint: &str) -> (OtelSink, SdkLoggerPr
         .with_resource(resource.clone())
         .with_batch_exporter(exporter)
         .build();
-    let sink = OtelSink::new(
+    let sink = OpenTelemetrySink::new(
         InstrumentationScope::builder("monotelemetry").build(),
         provider.clone(),
     )

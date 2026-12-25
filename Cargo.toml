@@ -33,7 +33,7 @@ monotelemetry = { version = "0.1.0", path = "libs/core" }
 monotelemetry-batch = { version = "0.1.0", path = "libs/batch" }
 monotelemetry-log = { version = "0.1.0", path = "integrations/log" }
 monotelemetry-macros = { version = "0.1.0", path = "libs/macros" }
-monotelemetry-otel = { version = "0.1.0", path = "integrations/otel" }
+monotelemetry-opentelemetry = { version = "0.1.0", path = "integrations/opentelemetry" }
 monotelemetry-propagation = { version = "0.1.0", path = "integrations/propagation" }
 monotelemetry-tracing = { version = "0.1.0", path = "integrations/tracing" }
 

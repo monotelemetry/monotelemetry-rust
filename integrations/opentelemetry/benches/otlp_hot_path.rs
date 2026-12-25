@@ -17,7 +17,7 @@ use std::time::Duration;
 use std::time::Instant;
 
 use monotelemetry::Emitter;
-use monotelemetry_otel::OtelSink;
+use monotelemetry_opentelemetry::OpenTelemetrySink;
 use opentelemetry::InstrumentationScope;
 use opentelemetry_sdk::logs::BatchConfigBuilder;
 use opentelemetry_sdk::logs::BatchLogProcessor;
@@ -48,7 +48,7 @@ fn bench_concurrent_producers(threads: usize, iters: usize) {
         .build();
     let scope = InstrumentationScope::builder("bench").build();
     let emitter = Emitter::builder()
-        .sink(OtelSink::new(scope, provider.clone()))
+        .sink(OpenTelemetrySink::new(scope, provider.clone()))
         .build();
     let context = emitter
         .scope()

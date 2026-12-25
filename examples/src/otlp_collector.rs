@@ -19,10 +19,10 @@ use flate2::read::GzDecoder;
 use monotelemetry::Emitter;
 use monotelemetry::InScope;
 use monotelemetry::MemorySink;
-use monotelemetry_otel::OtelSink;
-use monotelemetry_otel::opentelemetry::Context;
-use monotelemetry_otel::opentelemetry::InstrumentationScope;
-use monotelemetry_otel::opentelemetry_sdk::logs::SdkLoggerProvider;
+use monotelemetry_opentelemetry::OpenTelemetrySink;
+use monotelemetry_opentelemetry::opentelemetry::Context;
+use monotelemetry_opentelemetry::opentelemetry::InstrumentationScope;
+use monotelemetry_opentelemetry::opentelemetry_sdk::logs::SdkLoggerProvider;
 use monotelemetry_propagation::Propagator;
 use monotelemetry_propagation::TraceIdSink;
 use opentelemetry_otlp::Compression;
@@ -153,7 +153,7 @@ async fn main() {
     let emitter = Emitter::builder()
         .source("component", module_path!())
         .source("service", "ingest");
-    let resource = monotelemetry_otel::resource(emitter.source_fields());
+    let resource = monotelemetry_opentelemetry::resource(emitter.source_fields());
     let provider = SdkLoggerProvider::builder()
         .with_resource(resource.clone())
         .with_batch_exporter(exporter)
@@ -162,7 +162,7 @@ async fn main() {
     let memory = MemorySink::new();
     let request = emitter
         .sink(TraceIdSink::new(
-            OtelSink::new(scope, provider.clone()).with_resource(resource),
+            OpenTelemetrySink::new(scope, provider.clone()).with_resource(resource),
         ))
         .sink(TraceIdSink::new(memory.clone()))
         .build()
