@@ -42,7 +42,7 @@ actix-web = { version = "4.23.0", default-features = false }
 async-trait = { version = "0.1.92" }
 awc = { version = "3.11.0", default-features = false }
 axum = { version = "0.8.9", default-features = false }
-baggage = { git = "https://github.com/fast/baggage", rev = "dcafd070b257d086289c555acd3e2fd5e6e18f4c", default-features = false }
+baggage = { git = "https://github.com/fast/baggage", rev = "55529a94b68d1d0621364cf6ac122bb0337282a1" }
 cargo_metadata = { version = "0.23.1" }
 clap = { version = "4.6.0", features = ["derive"] }
 clickhouse = { version = "0.15.3", default-features = false, features = [

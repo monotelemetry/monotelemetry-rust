@@ -631,7 +631,7 @@ dependencies = [
 [[package]]
 name = "baggage"
 version = "0.0.1"
-source = "git+https://github.com/fast/baggage?rev=dcafd070b257d086289c555acd3e2fd5e6e18f4c#dcafd070b257d086289c555acd3e2fd5e6e18f4c"
+source = "git+https://github.com/fast/baggage?rev=55529a94b68d1d0621364cf6ac122bb0337282a1#55529a94b68d1d0621364cf6ac122bb0337282a1"
 dependencies = [
  "serde",
 ]
