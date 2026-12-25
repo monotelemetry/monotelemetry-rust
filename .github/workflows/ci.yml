@@ -113,6 +113,15 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-bin: "false"
+      # rust-cache strips `target/duckdb-download`, where `libduckdb-sys` keeps
+      # `duckdb.lib` on Windows (`OUT_DIR` only retains `duckdb.dll`).
+      - name: Restore DuckDB import library
+        if: runner.os == 'Windows'
+        run: |
+          if [ -d target ]; then
+            cargo clean --locked -p libduckdb-sys
+          fi
+        shell: bash
       - name: Run tests
         run: cargo x test --no-capture
         shell: bash

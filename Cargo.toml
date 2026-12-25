@@ -13,14 +13,7 @@
 # limitations under the License.
 
 [workspace]
-members = [
-  "examples",
-  "integrations/*",
-  "libs/*",
-  "macros",
-  "monotelemetry",
-  "xtask",
-]
+members = ["examples", "integrations/*", "libs/*", "xtask"]
 resolver = "3"
 
 [workspace.package]
@@ -34,11 +27,11 @@ rust-version = "1.91.0"
 
 [workspace.dependencies]
 # Workspace dependencies
-monotelemetry = { version = "0.1.0", path = "monotelemetry" }
+monotelemetry = { version = "0.1.0", path = "libs/core" }
 monotelemetry-baggage = { version = "0.1.0", path = "libs/baggage" }
 monotelemetry-batch = { version = "0.1.0", path = "libs/batch" }
 monotelemetry-log = { version = "0.1.0", path = "integrations/log" }
-monotelemetry-macros = { version = "0.1.0", path = "macros" }
+monotelemetry-macros = { version = "0.1.0", path = "libs/macros" }
 monotelemetry-otel = { version = "0.1.0", path = "integrations/otel" }
 monotelemetry-snapshot = { version = "0.1.0", path = "integrations/snapshot" }
 monotelemetry-tracing = { version = "0.1.0", path = "integrations/tracing" }
