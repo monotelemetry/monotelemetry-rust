@@ -36,7 +36,7 @@ monotelemetry-macros = { version = "0.1.0", path = "libs/macros" }
 monotelemetry-opentelemetry = { version = "0.1.0", path = "integrations/opentelemetry" }
 monotelemetry-propagation = { version = "0.1.0", path = "integrations/propagation" }
 monotelemetry-tracing = { version = "0.1.0", path = "integrations/tracing" }
-scopes = { git = "https://github.com/fast/scopes.git", rev = "17810cd1966ab7de8e3c43461fa0cd0118c4fb30" }
+scopes = { git = "https://github.com/fast/scopes.git", rev = "460811f86321cfc3ce6cd0219122c0c6b3198bb8" }
 
 # Crates.io dependencies
 actix-http = { version = "3.22.0", default-features = false }
