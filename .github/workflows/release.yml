@@ -1,0 +1,123 @@
+# Copyright 2026 MonoTelemetry Developers
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: Release
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: read
+
+concurrency: release-${{ github.ref }}
+
+env:
+  RUSTUP_TOOLCHAIN: stable
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+jobs:
+  build:
+    if: github.event.created
+    runs-on: ubuntu-24.04
+    outputs:
+      checksums: ${{ steps.package.outputs.checksums }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --no-self-update
+      - name: Verify workspace and tag
+        shell: bash
+        run: |
+          cargo metadata --locked --no-deps --format-version 1 |
+            jq -e --arg version "${GITHUB_REF_NAME#v}" '
+              [.packages[] | select(.publish != [])] |
+              length > 0 and all(.version == $version and (.name | startswith("monotelemetry")))
+            '
+      - run: cargo x test
+      - name: Package and verify all crates
+        id: package
+        run: |
+          cargo package --locked --package 'monotelemetry*'
+          cd target/package
+          {
+            echo 'checksums<<EOF'
+            sha256sum -- monotelemetry*-"${GITHUB_REF_NAME#v}".crate
+            echo 'EOF'
+          } >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    environment: crates-io
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      HAS_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --no-self-update
+      - name: Check for previously published crates
+        id: pending
+        shell: bash
+        env:
+          CHECKSUMS: ${{ needs.build.outputs.checksums }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          index="$RUNNER_TEMP/crate-index"
+          test -n "$CHECKSUMS"
+          pending=()
+          while read -r checksum file; do
+            name="${file%-"$version".crate}"
+            status=$(curl -sS --retry 3 -o "$index" -w '%{http_code}' "https://index.crates.io/mo/no/$name")
+            case "$status" in
+              404) published="" ;;
+              200) published=$(jq -r --arg v "$version" 'select(.vers == $v) | if .yanked then error("yanked version") else .cksum end' "$index") ;;
+              *) echo "Could not check $name (HTTP $status)" >&2; exit 1 ;;
+            esac
+            if [[ -z "$published" ]]; then
+              pending+=("$name")
+            elif [[ "$published" != "$checksum" ]]; then
+              echo "$file differs from the published crate" >&2
+              exit 1
+            fi
+          done <<< "$CHECKSUMS"
+          echo "packages=${pending[*]}" >> "$GITHUB_OUTPUT"
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9
+        if: steps.pending.outputs.packages != '' && env.HAS_TOKEN != 'true'
+        id: auth
+      - name: Publish in dependency order
+        if: steps.pending.outputs.packages != ''
+        shell: bash
+        env:
+          PACKAGES: ${{ steps.pending.outputs.packages }}
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token || secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          read -r -a names <<< "$PACKAGES"
+          cargo publish --locked --no-verify "${names[@]/#/--package=}"
+
+  release:
+    needs: publish
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

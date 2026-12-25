@@ -14,7 +14,7 @@
 
 [package]
 name = "monotelemetry-propagation"
-version = "0.1.0"
+version.workspace = true
 
 description = "W3C Baggage and Trace Context propagation for MonoTelemetry."
 documentation = "https://docs.rs/monotelemetry-propagation"

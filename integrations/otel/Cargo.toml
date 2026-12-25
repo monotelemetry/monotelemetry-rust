@@ -14,7 +14,7 @@
 
 [package]
 name = "monotelemetry-otel"
-version = "0.1.0"
+version.workspace = true
 
 description = "Export MonoTelemetry events as OpenTelemetry log records."
 documentation = "https://docs.rs/monotelemetry-otel"

@@ -14,7 +14,7 @@
 
 [package]
 name = "monotelemetry-macros"
-version = "0.1.0"
+version.workspace = true
 
 description = "Field parsing for the MonoTelemetry event macro."
 documentation = "https://docs.rs/monotelemetry-macros"

@@ -14,7 +14,7 @@
 
 [package]
 name = "monotelemetry-clickhouse"
-version = "0.1.0"
+version.workspace = true
 
 description = "Write MonoTelemetry events to ClickHouse."
 documentation = "https://docs.rs/monotelemetry-clickhouse"
