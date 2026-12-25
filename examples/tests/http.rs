@@ -21,9 +21,9 @@ use axum::http::Request;
 use axum::http::Response;
 use axum::routing::get;
 use monotelemetry::Emitter;
-use monotelemetry::InScope;
 use monotelemetry::MemorySink;
 use monotelemetry::Scope;
+use monotelemetry::ScopedExt;
 use monotelemetry_propagation::Propagator;
 use tokio_stream::StreamExt;
 use tower::ServiceBuilder;
@@ -70,7 +70,7 @@ async fn response_frames_and_cancellation_keep_the_request_scope() {
         drop(body);
         assert_eq!(Scope::current().get("comment_id"), Some("C10"));
     }
-    .with_scope(Scope::current().with("comment_id", "C10"))
+    .in_scope(Scope::current().with("comment_id", "C10"))
     .await;
 
     let events = events.take();
@@ -110,8 +110,8 @@ async fn client_injects_before_the_buffer_dispatches_to_a_worker() {
     let call = || client.clone().oneshot(Request::new(()));
     let scope = Scope::current().with("user_id", "U7");
     let (a, b) = tokio::join!(
-        call().with_scope(scope.with("comment_id", "C9")),
-        call().with_scope(scope.with("comment_id", "C10")),
+        call().in_scope(scope.with("comment_id", "C9")),
+        call().in_scope(scope.with("comment_id", "C10")),
     );
     for (response, id) in [(a.unwrap(), "C9"), (b.unwrap(), "C10")] {
         assert_eq!(
@@ -129,9 +129,10 @@ async fn client_injects_before_the_buffer_dispatches_to_a_worker() {
         .layer(propagation.client_layer())
         .service(echo);
     let mut request = Request::new(());
-    scope
-        .with("comment_id", "C11")
-        .run(|| propagation.inject_request(&mut request));
+    {
+        let _scope = scope.with("comment_id", "C11").enter();
+        propagation.inject_request(&mut request);
+    }
     assert_eq!(
         buffered.oneshot(request).await.unwrap().headers()["baggage"],
         "comment_id=C11,user_id=U7"

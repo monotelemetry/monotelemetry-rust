@@ -28,7 +28,8 @@ pin_project_lite::pin_project! {
     impl<B> PinnedDrop for ScopedBody<B> {
         fn drop(this: Pin<&mut Self>) {
             let mut this = this.project();
-            this.scope.run(|| this.inner.set(None));
+            let _guard = this.scope.enter();
+            this.inner.set(None);
         }
     }
 }
@@ -43,17 +44,18 @@ impl<B: http_body::Body> http_body::Body for ScopedBody<B> {
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
         let this = self.project();
-        this.scope
-            .run(|| this.inner.as_pin_mut().unwrap().poll_frame(cx))
+        let _guard = this.scope.enter();
+        this.inner.as_pin_mut().unwrap().poll_frame(cx)
     }
 
     fn is_end_stream(&self) -> bool {
-        self.scope
-            .run(|| self.inner.as_ref().unwrap().is_end_stream())
+        let _guard = self.scope.enter();
+        self.inner.as_ref().unwrap().is_end_stream()
     }
 
     fn size_hint(&self) -> http_body::SizeHint {
-        self.scope.run(|| self.inner.as_ref().unwrap().size_hint())
+        let _guard = self.scope.enter();
+        self.inner.as_ref().unwrap().size_hint()
     }
 }
 
@@ -71,7 +73,8 @@ impl<B: actix_http::body::MessageBody> actix_http::body::MessageBody for ScopedB
     type Error = B::Error;
 
     fn size(&self) -> actix_http::body::BodySize {
-        self.scope.run(|| self.inner.as_ref().unwrap().size())
+        let _guard = self.scope.enter();
+        self.inner.as_ref().unwrap().size()
     }
 
     fn poll_next(
@@ -79,7 +82,7 @@ impl<B: actix_http::body::MessageBody> actix_http::body::MessageBody for ScopedB
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<actix_web::web::Bytes, Self::Error>>> {
         let this = self.project();
-        this.scope
-            .run(|| this.inner.as_pin_mut().unwrap().poll_next(cx))
+        let _guard = this.scope.enter();
+        this.inner.as_pin_mut().unwrap().poll_next(cx)
     }
 }

@@ -50,7 +50,7 @@ fn bench_concurrent_producers(threads: usize, iters: usize) {
     let emitter = Emitter::builder()
         .sink(OpenTelemetrySink::new(scope, provider.clone()))
         .build();
-    let context = emitter
+    let request = emitter
         .scope()
         .with("tenant_id", "acme")
         .with("request_id", "req-bench-1")
@@ -61,22 +61,21 @@ fn bench_concurrent_producers(threads: usize, iters: usize) {
     std::thread::scope(|s| {
         let mut handles = Vec::with_capacity(threads);
         for _ in 0..threads {
-            let context = context.clone();
+            let request = request.clone();
             handles.push(s.spawn(move || {
-                context.run(|| {
-                    let mut local = Vec::with_capacity(iters);
-                    for i in 0..iters {
-                        let t0 = Instant::now();
-                        monotelemetry::event!(
-                            "checkout.finished",
-                            status = black_box(200u16),
-                            duration_s = black_box(0.018f64),
-                            seq = black_box(i as u64),
-                        );
-                        local.push(t0.elapsed().as_nanos() as u64);
-                    }
-                    local
-                })
+                let _scope = request.enter();
+                let mut local = Vec::with_capacity(iters);
+                for i in 0..iters {
+                    let t0 = Instant::now();
+                    monotelemetry::event!(
+                        "checkout.finished",
+                        status = black_box(200u16),
+                        duration_s = black_box(0.018f64),
+                        seq = black_box(i as u64),
+                    );
+                    local.push(t0.elapsed().as_nanos() as u64);
+                }
+                local
             }));
         }
         for h in handles {

@@ -13,10 +13,10 @@
 // limitations under the License.
 
 use monotelemetry::Emitter;
-use monotelemetry::InScope;
 use monotelemetry::MemorySink;
 use monotelemetry::NameFilterSink;
 use monotelemetry::Scope;
+use monotelemetry::ScopedExt;
 use monotelemetry::SetGlobalEmitterError;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -31,12 +31,13 @@ async fn global_emitter_is_only_used_outside_explicit_scopes() {
     let scoped = Emitter::builder()
         .sink(NameFilterSink::new(local.clone(), |name| name == "setup"))
         .build();
-    scoped.scope().with("request_id", "setup").run(|| {
+    {
+        let _scope = scoped.scope().with("request_id", "setup").enter();
         app.install().unwrap();
         assert_eq!(scoped.install(), Err(SetGlobalEmitterError));
         monotelemetry::event!("excluded.by.local");
         monotelemetry::event!("setup");
-    });
+    }
 
     monotelemetry::event!("startup");
     let request = Scope::current().with("request_id", "q42");
@@ -47,13 +48,14 @@ async fn global_emitter_is_only_used_outside_explicit_scopes() {
         std::thread::spawn(|| monotelemetry::event!("thread"))
             .join()
             .unwrap();
-        Scope::default().run(|| {
+        {
+            let _scope = Scope::default().enter();
             assert!(Scope::current_if_enabled().is_none());
             monotelemetry::event!("suppressed");
-        });
+        }
         monotelemetry::event!("request");
     }
-    .with_scope(request)
+    .in_scope(request)
     .await;
     monotelemetry::event!("shutdown");
 

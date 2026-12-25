@@ -30,9 +30,9 @@ use actix_web::dev::ServiceRequest;
 use actix_web::dev::ServiceResponse;
 use actix_web::dev::Transform;
 use awc::ConnectRequest;
-use monotelemetry::InScope;
 use monotelemetry::Scope;
 use monotelemetry::Scoped;
+use monotelemetry::ScopedExt;
 
 use crate::Propagator;
 use crate::ScopedBody;
@@ -115,8 +115,10 @@ where
             parent,
             state.as_deref(),
         );
+        let _guard = scope.enter();
         ActixResponseFuture {
-            inner: scope.run(|| self.inner.call(req).in_scope()),
+            inner: self.inner.call(req).in_scope(scope.clone()),
+            scope,
         }
     }
 }
@@ -125,6 +127,7 @@ pin_project_lite::pin_project! {
     pub struct ActixResponseFuture<F> {
         #[pin]
         inner: Scoped<F>,
+        scope: Scope,
     }
 }
 
@@ -135,10 +138,10 @@ where
     type Output = Result<ServiceResponse<ScopedBody<B>>, E>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut this = self.project();
-        let response = ready!(this.inner.as_mut().poll(cx))?;
+        let this = self.project();
+        let response = ready!(this.inner.poll(cx))?;
         Poll::Ready(Ok(
-            response.map_body(|_, body| ScopedBody::new(this.inner.scope(), body))
+            response.map_body(|_, body| ScopedBody::new(this.scope, body))
         ))
     }
 }

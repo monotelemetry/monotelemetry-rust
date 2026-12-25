@@ -36,9 +36,10 @@ async fn writes_to_an_existing_table() -> Result<(), Box<dyn std::error::Error>>
         .sink(sink.clone())
         .build()
         .scope()
-        .with("run_id", Timestamp::now().as_nanosecond().to_string())
+        .with("run_id", Timestamp::now().as_nanosecond())
         .with("user_id", "U7");
-    scope.run(|| {
+    {
+        let _scope = scope.enter();
         monotelemetry::event!(
             "comment.posted",
             mentions = 2,
@@ -47,7 +48,7 @@ async fn writes_to_an_existing_table() -> Result<(), Box<dyn std::error::Error>>
             missing = None::<u32>
         );
         monotelemetry::event!("notification.sent", recipient_id = "U8");
-    });
+    }
     sink.shutdown().await?;
     assert_eq!(sink.dropped(), 0);
     Ok(())

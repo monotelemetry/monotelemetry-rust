@@ -28,7 +28,7 @@ version = "0.1.0"
 
 [workspace.dependencies]
 # Workspace dependencies
-baggage = { default-features = false, git = "https://github.com/fast/baggage.git", rev = "69aeec76f17d1284e5a7f324cc600a05eab7dee2" }
+baggage = { default-features = false, git = "https://github.com/monotelemetry/baggage.git", rev = "d505912d14aadde5767fad1e6cf63296aeeb29f3" }
 monotelemetry = { version = "0.1.0", path = "libs/core" }
 monotelemetry-batch = { version = "0.1.0", path = "libs/batch" }
 monotelemetry-log = { version = "0.1.0", path = "integrations/log" }
@@ -36,7 +36,7 @@ monotelemetry-macros = { version = "0.1.0", path = "libs/macros" }
 monotelemetry-opentelemetry = { version = "0.1.0", path = "integrations/opentelemetry" }
 monotelemetry-propagation = { version = "0.1.0", path = "integrations/propagation" }
 monotelemetry-tracing = { version = "0.1.0", path = "integrations/tracing" }
-scopes = { git = "https://github.com/fast/scopes.git", rev = "460811f86321cfc3ce6cd0219122c0c6b3198bb8" }
+scopes = { git = "https://github.com/monotelemetry/scopes.git", rev = "49a592e5c1dd08ffb9a223771538e44305f3504d" }
 
 # Crates.io dependencies
 actix-http = { version = "3.22.0", default-features = false }

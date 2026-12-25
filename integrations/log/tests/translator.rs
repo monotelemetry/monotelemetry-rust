@@ -62,12 +62,13 @@ fn typed_records_respect_native_severity_name_and_context() {
     Translator::new().install().unwrap();
     let translator = log::logger();
     assert!(!translator.enabled(record.metadata()));
-    emitter.scope().with("request_id", "req-42").run(|| {
+    {
+        let _scope = emitter.scope().with("request_id", "req-42").enter();
         assert!(translator.enabled(record.metadata()));
         translator.log(&record);
         assert!(log::log_enabled!(target: "db::query", Level::Trace));
         log::trace!(target: "db::query", "executing");
-    });
+    }
     let events = memory.take();
     assert_eq!(events.len(), 2);
     assert_eq!(events[1].source["component"], "db::query");
@@ -94,7 +95,8 @@ fn file_and_line_are_independent() {
     let memory = MemorySink::new();
     let ctx = Emitter::builder().sink(memory.clone()).build().scope();
     let translator = Translator::new();
-    ctx.run(|| {
+    {
+        let _scope = ctx.enter();
         translator.log(&log::Record::builder().file(Some("pool.rs")).build());
         translator.log(&log::Record::builder().line(Some(7)).build());
         let fields = [("code.file.path", kv::Value::from("driver.rs"))];
@@ -104,7 +106,7 @@ fn file_and_line_are_independent() {
                 .module_path(Some("worker::pool"))
                 .build(),
         );
-    });
+    }
     let events = memory.take();
     assert_eq!(events[0].source["location"], "pool.rs");
     assert_eq!(events[1].source["location"], ":7");
@@ -118,31 +120,31 @@ fn all_levels_reach_sinks_and_override_conflicting_fields() {
     let memory = MemorySink::new();
     let selected = MemorySink::new();
     let translator = Translator::new();
-    Emitter::builder()
-        .sink(FilterSink::new(selected.clone(), |event| {
-            matches!(event.body.get("level"), Some(Value::Str("trace" | "warn")))
-        }))
-        .sink(memory.clone())
-        .build()
-        .scope()
-        .run(|| {
-            let entries = [("level", kv::Value::from(42))];
-            for level in [
-                Level::Error,
-                Level::Warn,
-                Level::Info,
-                Level::Debug,
-                Level::Trace,
-            ] {
-                translator.log(
-                    &log::Record::builder()
-                        .level(level)
-                        .key_values(&entries)
-                        .build(),
-                );
-            }
-            monotelemetry::event!("order.paid");
-        });
+    {
+        let _emitter = Emitter::builder()
+            .sink(FilterSink::new(selected.clone(), |event| {
+                matches!(event.body.get("level"), Some(Value::Str("trace" | "warn")))
+            }))
+            .sink(memory.clone())
+            .build()
+            .bind();
+        let entries = [("level", kv::Value::from(42))];
+        for level in [
+            Level::Error,
+            Level::Warn,
+            Level::Info,
+            Level::Debug,
+            Level::Trace,
+        ] {
+            translator.log(
+                &log::Record::builder()
+                    .level(level)
+                    .key_values(&entries)
+                    .build(),
+            );
+        }
+        monotelemetry::event!("order.paid");
+    }
     let events = memory.take();
     assert_eq!(events.len(), 6);
     for (event, expected) in events
@@ -184,10 +186,11 @@ fn filtering_and_formatting_cannot_emit_additional_events() {
     let named = Emitter::builder()
         .sink(NameFilterSink::new(memory.clone(), |name| name == "done"))
         .build();
-    named.scope().run(|| {
+    {
+        let _emitter = named.bind();
         assert!(!translator.enabled(record.metadata()));
         translator.log(&record);
-    });
+    }
     assert_eq!(probe.0.get(), 0);
 
     let emitter = Emitter::builder()
@@ -196,14 +199,15 @@ fn filtering_and_formatting_cannot_emit_additional_events() {
             event.source.get("component").and_then(|v| v.as_str()) != Some("ignored")
         }))
         .build();
-    emitter.scope().run(|| {
+    {
+        let _emitter = emitter.bind();
         let ignored = record.to_builder().target("ignored").build();
         assert!(translator.enabled(ignored.metadata()));
         translator.log(&ignored);
         assert_eq!(probe.0.get(), 2);
         translator.log(&record);
         monotelemetry::event!("done");
-    });
+    }
     let events = memory.take();
     assert_eq!(events.len(), 2);
     assert_eq!(probe.0.get(), 4);

@@ -16,10 +16,10 @@ use std::time::Instant;
 
 use monotelemetry::Context;
 use monotelemetry::Emitter;
-use monotelemetry::InScope;
 use monotelemetry::JsonSink;
 use monotelemetry::MemorySink;
 use monotelemetry::Scope;
+use monotelemetry::ScopedExt;
 use monotelemetry_propagation::Propagator;
 
 #[tokio::main(flavor = "current_thread")]
@@ -38,7 +38,7 @@ async fn main() {
         .scope()
         .with("query_id", "q42")
         .with("session_id", "s7");
-    execute(worker.scope()).with_scope(request).await;
+    execute(worker.scope()).in_scope(request).await;
 
     let events = output.take();
     assert_eq!(events.len(), 3);
@@ -62,7 +62,7 @@ async fn execute(worker: Scope) {
         headers.traceparent.as_deref(),
         headers.tracestate.as_deref(),
     );
-    let result = tokio::spawn(read_partition().with_scope(remote)).await;
+    let result = tokio::spawn(read_partition().in_scope(remote)).await;
     let outcome = if result.is_ok() { "ok" } else { "failed" };
     monotelemetry::event!(
         "query.finished",
@@ -73,7 +73,7 @@ async fn execute(worker: Scope) {
 
 async fn read_partition() {
     tokio::task::yield_now().await;
-    let _partition = Context::current().with("partition_id", "scan-7").enter();
+    let _partition = Context::current().with("partition_id", "scan-7").bind();
     let rows = 1024;
     let read_bytes = 8192;
     monotelemetry::event!("partition.read", rows, read_bytes);

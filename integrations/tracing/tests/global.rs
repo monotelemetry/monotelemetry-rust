@@ -39,7 +39,8 @@ fn only_name_filters_skip_evaluation_and_forwarded_logs_arrive_once() {
             },
         ))
         .build();
-    emitter.scope().with("request_id", "req-42").run(|| {
+    {
+        let _scope = emitter.scope().with("request_id", "req-42").enter();
         let span = tracing::info_span!("session", tenant = "acme", phase = tracing::field::Empty);
         let _enter = span.enter();
         span.record("phase", "commit");
@@ -54,7 +55,7 @@ fn only_name_filters_skip_evaluation_and_forwarded_logs_arrive_once() {
         assert!(log::log_enabled!(target: "storage", log::Level::Warn));
         assert!(log::log_enabled!(target: "storage::retry", log::Level::Warn));
         log::warn!(target: "storage::retry", "reconnect");
-    });
+    }
     let events = memory.take();
     assert_eq!(events.len(), 2);
     for event in &events {

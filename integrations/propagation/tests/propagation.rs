@@ -47,9 +47,10 @@ fn all_eligible_fields_cross_the_boundary_and_local_values_win() {
         None,
         None,
     );
-    incoming
-        .with("partition_id", "scan-7")
-        .run(|| monotelemetry::event!("partition.read"));
+    {
+        let _scope = incoming.with("partition_id", "scan-7").enter();
+        monotelemetry::event!("partition.read");
+    }
     let events = memory.take();
     let event = &events[0];
     assert_eq!(event.source["service"], "worker");
@@ -66,7 +67,7 @@ const PARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
 
 #[tokio::test]
 async fn request_scope_forwards_the_pair_and_enriches_only_one_sink() {
-    use monotelemetry::InScope;
+    use monotelemetry::ScopedExt;
     let plain = MemorySink::new();
     let enriched = MemorySink::new();
     let local = Emitter::builder()
@@ -105,15 +106,19 @@ async fn request_scope_forwards_the_pair_and_enriches_only_one_sink() {
         async {
             monotelemetry::event!("comment.posted");
         }
-        .with_scope(nested.clone()),
+        .in_scope(nested.clone()),
     )
     .await
     .unwrap();
     nested.emit("comment.saved", monotelemetry::Fields(&[]));
-    nested
-        .with("trace_id", "explicit")
-        .run(|| monotelemetry::event!("own"));
-    local.run(|| monotelemetry::event!("outside"));
+    {
+        let _scope = nested.with("trace_id", "explicit").enter();
+        monotelemetry::event!("own");
+    }
+    {
+        let _scope = local.enter();
+        monotelemetry::event!("outside");
+    }
     let raw = plain.take();
     let recorded = enriched.take();
     assert_eq!(raw.len(), 4);
@@ -158,11 +163,12 @@ fn explicit_scope_determines_the_trace_for_the_event() {
     let a = wire.extract(&local, [], Some(PARENT), None);
     let parent = PARENT.replace("4bf9", "cccc");
     let b = wire.extract(&local, [], Some(&parent), None);
-    a.run(|| {
+    {
+        let _scope = a.enter();
         b.emit("other", monotelemetry::Fields(&[]));
         local.emit("local", monotelemetry::Fields(&[]));
         monotelemetry::event!("current");
-    });
+    }
     let events = records.take();
     assert_eq!(events[0].context.get("trace_id"), Some(&parent[3..35]));
     assert_eq!(events[1].context.get("trace_id"), None);
@@ -196,7 +202,10 @@ fn full_baggage_allows_sink_enrichment_without_changing_the_wire() {
         .collect::<Vec<_>>()
         .join(",");
     let request = wire.extract(&local, [header.as_str()], Some(PARENT), None);
-    request.run(|| monotelemetry::event!("comment.posted"));
+    {
+        let _scope = request.enter();
+        monotelemetry::event!("comment.posted");
+    }
     let events = memory.take();
     assert_eq!(events[0].context.len(), 65);
     assert_eq!(events[0].context.get("trace_id"), Some(&PARENT[3..35]));

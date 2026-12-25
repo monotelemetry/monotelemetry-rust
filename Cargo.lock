@@ -640,7 +640,7 @@ dependencies = [
 [[package]]
 name = "baggage"
 version = "0.0.1"
-source = "git+https://github.com/fast/baggage.git?rev=69aeec76f17d1284e5a7f324cc600a05eab7dee2#69aeec76f17d1284e5a7f324cc600a05eab7dee2"
+source = "git+https://github.com/monotelemetry/baggage.git?rev=d505912d14aadde5767fad1e6cf63296aeeb29f3#d505912d14aadde5767fad1e6cf63296aeeb29f3"
 dependencies = [
  "serde",
 ]
@@ -3348,10 +3348,9 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 [[package]]
 name = "scopes"
 version = "0.1.0"
-source = "git+https://github.com/fast/scopes.git?rev=460811f86321cfc3ce6cd0219122c0c6b3198bb8#460811f86321cfc3ce6cd0219122c0c6b3198bb8"
+source = "git+https://github.com/monotelemetry/scopes.git?rev=49a592e5c1dd08ffb9a223771538e44305f3504d#49a592e5c1dd08ffb9a223771538e44305f3504d"
 dependencies = [
  "futures-core",
- "pin-project-lite",
 ]
 
 [[package]]

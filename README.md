@@ -30,9 +30,10 @@ Add `monotelemetry` to `Cargo.toml`:
 cargo add monotelemetry
 ```
 
-Build an `Emitter`, bind request context on a `Scope`, and emit structured fields with `monotelemetry::event!`:
+Bind an `Emitter` and a request `Context` for the duration of a synchronous call.
 
 ```rust
+use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::JsonSink;
 
@@ -42,18 +43,17 @@ fn main() {
         .sink(JsonSink::stdout())
         .build();
 
-    let request = app
-        .scope()
+    let _emitter = app.bind();
+    let _request = Context::current()
         .with("workspace_id", "W7")
-        .with("file_id", "F42");
+        .with("file_id", "F42")
+        .bind();
 
-    request.run(|| {
-        monotelemetry::event!(
-            "file.uploaded",
-            size_bytes = 4096,
-            content_type = "application/pdf",
-        );
-    });
+    monotelemetry::event!(
+        "file.uploaded",
+        size_bytes = 4096,
+        content_type = "application/pdf",
+    );
 }
 ```
 
@@ -96,13 +96,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .scope()
         .with("tenant_id", "acme")
         .with("order_id", "ord_42");
-    scope.run(|| {
+    {
+        let _guard = scope.enter();
         monotelemetry::event!(
             "order.created",
             items = 3,
             total_cents = 4900,
         );
-    });
+    }
     provider.shutdown()?;
     Ok(())
 }
@@ -112,7 +113,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 - Install `monotelemetry_log::Translator::new().install()?` after `app.install()?` to capture `log` records.
 - Attach `monotelemetry_tracing::Translator::new().layer()` to a `tracing_subscriber` registry or call `Translator::new().install()?` to capture `tracing` spans and events.
-- Import `monotelemetry::InScope` to bind futures and streams with `.in_scope()` or `.with_scope(scope)`.
+- Use `emitter.bind()` or `context.bind()` to replace just that value. Use `scope.enter()` to restore a complete snapshot. Keep the guard alive for the synchronous work and drop it before `.await`.
+- Import `monotelemetry::ScopedExt` for futures, streams and thread closures. Call `task.in_current_scope()` to capture the current scope immediately or `task.in_scope(scope)` to use a saved snapshot.
 - Use `monotelemetry_propagation::Propagator` on internal routes and clients that can share all eligible context fields. Its middleware forwards W3C Baggage and Trace Context separately. Use `.trace_context(false)` when OpenTelemetry handles tracing. Wrap an output in `TraceIdSink` to include `trace_id` in that output.
 
 ## Workspace crates

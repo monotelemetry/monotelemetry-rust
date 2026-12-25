@@ -20,8 +20,8 @@ use actix_web::HttpResponse;
 use actix_web::HttpServer;
 use actix_web::web;
 use monotelemetry::Emitter;
-use monotelemetry::InScope;
 use monotelemetry::Scope;
+use monotelemetry::ScopedExt;
 use monotelemetry::event;
 mod common;
 use monotelemetry_propagation::Propagator;
@@ -101,7 +101,7 @@ async fn concurrent_actix_requests_reach_the_otlp_receiver() {
             };
             assert_eq!(res.body().await.unwrap(), user);
         }
-        .with_scope(
+        .in_scope(
             Scope::current()
                 .with("tenant_id", "untrusted")
                 .with("project_id", "p1")

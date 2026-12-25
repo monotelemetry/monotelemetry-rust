@@ -16,9 +16,9 @@
 
 pub use jiff::Timestamp;
 pub use scopes;
-pub use scopes::InScope;
 pub use scopes::ScopeGuard;
 pub use scopes::Scoped;
+pub use scopes::ScopedExt;
 
 #[doc(hidden)]
 pub mod __private {

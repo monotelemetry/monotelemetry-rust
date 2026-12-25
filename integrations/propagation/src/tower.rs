@@ -21,9 +21,9 @@ use std::task::ready;
 use http::Request;
 use http::Response;
 use http_body::Body;
-use monotelemetry::InScope;
 use monotelemetry::Scope;
 use monotelemetry::Scoped;
+use monotelemetry::ScopedExt;
 use tower_layer::Layer;
 use tower_service::Service;
 
@@ -97,8 +97,10 @@ where
                 scope
             }
         };
+        let _guard = scope.enter();
         ResponseFuture {
-            inner: scope.run(|| self.inner.call(request).in_scope()),
+            inner: self.inner.call(request).in_scope(scope.clone()),
+            scope,
         }
     }
 }
@@ -107,6 +109,7 @@ pin_project_lite::pin_project! {
     pub struct ResponseFuture<F> {
         #[pin]
         inner: Scoped<F>,
+        scope: Scope,
     }
 }
 
@@ -117,10 +120,8 @@ where
     type Output = Result<Response<ScopedBody<B>>, E>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut this = self.project();
-        let response = ready!(this.inner.as_mut().poll(cx))?;
-        Poll::Ready(Ok(
-            response.map(|body| ScopedBody::new(this.inner.scope(), body))
-        ))
+        let this = self.project();
+        let response = ready!(this.inner.poll(cx))?;
+        Poll::Ready(Ok(response.map(|body| ScopedBody::new(this.scope, body))))
     }
 }

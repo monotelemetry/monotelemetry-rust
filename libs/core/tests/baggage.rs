@@ -24,7 +24,7 @@ fn global_emitter_does_not_capture_the_installing_threads_context() {
     let app = Emitter::builder().sink(log.clone()).build();
     let request = Context::from(Baggage::from_header("user_id=U7;origin=edge;flag"));
     {
-        let _guard = request.enter();
+        let _guard = request.bind();
         app.install().unwrap();
         assert_eq!(Scope::current().context(), &request);
         monotelemetry::event!("inside");

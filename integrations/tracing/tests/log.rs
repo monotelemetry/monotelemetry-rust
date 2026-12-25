@@ -40,17 +40,16 @@ fn log_records_have_the_same_name_and_fields_through_either_route() {
         .args(format_args!("connection lost"))
         .build();
     tracing::subscriber::with_default(subscriber, || {
-        emitter.scope().with("request", "req-1").run(|| {
-            direct.log(&record);
-            assert!(forwarded.enabled(record.metadata()));
-            forwarded.log(&record);
-            let other = log::Record::builder()
-                .level(log::Level::Trace)
-                .target("http")
-                .build();
-            assert!(forwarded.enabled(other.metadata()));
-            forwarded.log(&other);
-        });
+        let _scope = emitter.scope().with("request", "req-1").enter();
+        direct.log(&record);
+        assert!(forwarded.enabled(record.metadata()));
+        forwarded.log(&record);
+        let other = log::Record::builder()
+            .level(log::Level::Trace)
+            .target("http")
+            .build();
+        assert!(forwarded.enabled(other.metadata()));
+        forwarded.log(&other);
     });
     let events = memory.take();
     assert_eq!(events.len(), 3);
@@ -72,42 +71,41 @@ fn source_and_body_fields_are_independent_across_translators() {
     let ctx = Emitter::builder().sink(memory.clone()).build().scope();
     let subscriber = tracing_subscriber::registry().with(Translator::new().layer());
     tracing::subscriber::with_default(subscriber, || {
-        ctx.run(|| {
-            tracing::info!(
-                target: "db::pool",
-                target = "orders",
-                source = "customer",
-                component = "cart",
-                location = "east",
-                level = 42,
-                message = "shadowed",
-                "code.file.path" = "shadowed.rs",
-                "code.line.number" = 0,
-                fields = 7,
-                rows = 12,
-                callsite = "orders",
-                "read {}", 12
-            );
-            let fields = [
-                ("target", log::kv::Value::from("orders")),
-                ("source", log::kv::Value::from("customer")),
-                ("component", log::kv::Value::from("cart")),
-                ("location", log::kv::Value::from("east")),
-                ("level", log::kv::Value::from(42)),
-                ("message", log::kv::Value::from("shadowed")),
-                ("fields", log::kv::Value::from(7)),
-                ("rows", log::kv::Value::from(12)),
-                ("callsite", log::kv::Value::from("orders")),
-            ];
-            monotelemetry_log::Translator::new().log(
-                &log::Record::builder()
-                    .level(log::Level::Info)
-                    .target("db::pool")
-                    .args(format_args!("read 12"))
-                    .key_values(&fields)
-                    .build(),
-            );
-        });
+        let _scope = ctx.enter();
+        tracing::info!(
+            target: "db::pool",
+            target = "orders",
+            source = "customer",
+            component = "cart",
+            location = "east",
+            level = 42,
+            message = "shadowed",
+            "code.file.path" = "shadowed.rs",
+            "code.line.number" = 0,
+            fields = 7,
+            rows = 12,
+            callsite = "orders",
+            "read {}", 12
+        );
+        let fields = [
+            ("target", log::kv::Value::from("orders")),
+            ("source", log::kv::Value::from("customer")),
+            ("component", log::kv::Value::from("cart")),
+            ("location", log::kv::Value::from("east")),
+            ("level", log::kv::Value::from(42)),
+            ("message", log::kv::Value::from("shadowed")),
+            ("fields", log::kv::Value::from(7)),
+            ("rows", log::kv::Value::from(12)),
+            ("callsite", log::kv::Value::from("orders")),
+        ];
+        monotelemetry_log::Translator::new().log(
+            &log::Record::builder()
+                .level(log::Level::Info)
+                .target("db::pool")
+                .args(format_args!("read 12"))
+                .key_values(&fields)
+                .build(),
+        );
     });
     let events = memory.take();
     assert_eq!(events.len(), 2);
@@ -161,7 +159,8 @@ fn probes_and_sink_order_do_not_change_event_filtering() {
                 builder.sink(all.clone()).sink(sampled)
             }
             .build();
-            emitter.scope().run(|| {
+            {
+                let _emitter = emitter.bind();
                 for _ in 0..10 {
                     monotelemetry::event!("log");
                 }
@@ -177,7 +176,7 @@ fn probes_and_sink_order_do_not_change_event_filtering() {
                     assert!(tracing::event_enabled!(target: "db", Level::WARN));
                     tracing::warn!(target: "db", "warning");
                 }
-            });
+            }
             let all = all.take();
             assert_eq!(all.len(), 30);
             assert_eq!(kept.take(), all.into_iter().step_by(2).collect::<Vec<_>>());
@@ -218,23 +217,28 @@ fn a_custom_sink_reads_the_same_scalar_types_from_all_three_sources() {
     let emitter = Emitter::builder().sink(Check(count.clone())).build();
     let subscriber = tracing_subscriber::registry().with(Translator::new().layer());
     tracing::subscriber::with_default(subscriber, || {
-        emitter.scope().run(|| {
-            monotelemetry::event!("log", rows = 7u64, cached = true, cost = 0.125, status = "ok");
-            tracing::info!(target: "db::query", rows = 7u64, cached = true, cost = 0.125, status = "ok");
-            let entries = [
-                ("rows", log::kv::Value::from(7u64)),
-                ("cached", log::kv::Value::from(true)),
-                ("cost", log::kv::Value::from(0.125)),
-                ("status", log::kv::Value::from("ok")),
-            ];
-            monotelemetry_log::Translator::new().log(
-                &log::Record::builder()
-                    .level(log::Level::Info)
-                    .target("db::query")
-                    .key_values(&entries)
-                    .build(),
-            );
-        });
+        let _emitter = emitter.bind();
+        monotelemetry::event!(
+            "log",
+            rows = 7u64,
+            cached = true,
+            cost = 0.125,
+            status = "ok"
+        );
+        tracing::info!(target: "db::query", rows = 7u64, cached = true, cost = 0.125, status = "ok");
+        let entries = [
+            ("rows", log::kv::Value::from(7u64)),
+            ("cached", log::kv::Value::from(true)),
+            ("cost", log::kv::Value::from(0.125)),
+            ("status", log::kv::Value::from("ok")),
+        ];
+        monotelemetry_log::Translator::new().log(
+            &log::Record::builder()
+                .level(log::Level::Info)
+                .target("db::query")
+                .key_values(&entries)
+                .build(),
+        );
     });
     assert_eq!(count.load(Ordering::Relaxed), 3);
 }

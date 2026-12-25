@@ -19,9 +19,9 @@ use std::task::Poll;
 use std::thread;
 
 use monotelemetry::Emitter;
-use monotelemetry::InScope;
 use monotelemetry::MemorySink;
 use monotelemetry::Scope;
+use monotelemetry::ScopedExt;
 use tokio_stream::Stream;
 use tokio_stream::StreamExt;
 
@@ -52,16 +52,17 @@ fn entered_scopes_restore_the_live_parent_after_early_exit() {
 }
 
 #[tokio::test]
-async fn run_and_in_scope_cover_creation_and_polling() {
+async fn enter_and_in_scope_cover_creation_and_polling() {
     let scope = Scope::current().with("comment_id", "C9");
-    let task = scope.run(|| {
+    let task = {
+        let _scope = scope.enter();
         assert_eq!(Scope::current().get("comment_id"), Some("C9"));
         async {
             tokio::task::yield_now().await;
             Scope::current().get("comment_id").unwrap().to_owned()
         }
-        .in_scope()
-    });
+        .in_current_scope()
+    };
     assert!(Scope::current().get("comment_id").is_none());
     assert_eq!(task.await, "C9");
     assert!(Scope::current().get("comment_id").is_none());
@@ -79,15 +80,20 @@ async fn in_scope_captures_at_binding_even_when_spawned_elsewhere() {
         tokio::task::yield_now().await;
         monotelemetry::event!("task.started");
         let send = || monotelemetry::event!("notification.sent");
-        tokio::task::spawn_blocking(send.in_scope()).await.unwrap();
+        tokio::task::spawn_blocking(send.in_current_scope())
+            .await
+            .unwrap();
     };
-    let child = scope.run(|| task.in_scope());
+    let child = {
+        let _scope = scope.enter();
+        task.in_current_scope()
+    };
     let other = service.scope().with("comment_id", "C10");
     async {
         tokio::spawn(child).await.unwrap();
         assert_eq!(Scope::current().get("comment_id"), Some("C10"));
     }
-    .with_scope(other)
+    .in_scope(other)
     .await;
     assert_eq!(Scope::current().get("comment_id"), None);
     let events = events.take();
@@ -105,13 +111,12 @@ async fn local_tasks_keep_independent_scopes_on_one_thread() {
             let mut tasks = Vec::new();
             for id in ["U7", "U2"] {
                 let value = Rc::new(id);
-                tasks.push(Scope::current().with("user_id", id).run(|| {
-                    let task = async move {
-                        tokio::task::yield_now().await;
-                        assert_eq!(Scope::current().get("user_id"), Some(*value));
-                    };
-                    tokio::task::spawn_local(task.in_scope())
-                }));
+                let _scope = Scope::current().with("user_id", id).enter();
+                let task = async move {
+                    tokio::task::yield_now().await;
+                    assert_eq!(Scope::current().get("user_id"), Some(*value));
+                };
+                tasks.push(tokio::task::spawn_local(task.in_current_scope()));
             }
             for task in tasks {
                 task.await.unwrap();
@@ -125,12 +130,15 @@ async fn local_tasks_keep_independent_scopes_on_one_thread() {
 fn closures_capture_the_scope_before_dispatch_and_return_their_result() {
     let request = Scope::current().with("request_id", "R1");
     let work = || Scope::current().get("request_id").unwrap().to_owned();
-    let bound = request.run(|| work.in_scope());
+    let bound = {
+        let _scope = request.enter();
+        work.in_current_scope()
+    };
     assert_eq!(thread::spawn(bound).join().unwrap(), "R1");
     let expected = String::from("R1");
     thread::scope(|threads| {
         let check = || assert_eq!(Scope::current().get("request_id"), Some(expected.as_str()));
-        threads.spawn(check.with_scope(request)).join().unwrap();
+        threads.spawn(check.in_scope(request)).join().unwrap();
     });
     assert!(Scope::current().get("request_id").is_none());
 }
@@ -161,16 +169,17 @@ async fn streams_restore_the_consumer_scope_on_pending_items_and_drop() {
 
     let events = MemorySink::new();
     let scope = Emitter::builder().sink(events.clone()).build().scope();
-    let mut chunks = scope
-        .with("request_id", "R1")
-        .run(|| Chunks(false).in_scope());
+    let mut chunks = {
+        let _scope = scope.with("request_id", "R1").enter();
+        Chunks(false).in_current_scope()
+    };
     async move {
         assert_eq!(chunks.next().await.as_deref(), Some("R1"));
         assert_eq!(Scope::current().get("request_id"), Some("R2"));
         drop(chunks);
         assert_eq!(Scope::current().get("request_id"), Some("R2"));
     }
-    .with_scope(scope.with("request_id", "R2"))
+    .in_scope(scope.with("request_id", "R2"))
     .await;
     let events = events.take();
     assert_eq!(events.len(), 3);

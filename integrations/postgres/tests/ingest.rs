@@ -53,9 +53,9 @@ async fn validates_table_names_before_connecting() {
 async fn flush_reports_closed_pool() {
     let pool = PgPool::connect_lazy("postgres://localhost/test").unwrap();
     let sink = PostgresSink::new(pool.clone(), "events").unwrap();
-    let scope = Emitter::builder().sink(sink.clone()).build().scope();
+    let emitter = Emitter::builder().sink(sink.clone()).build();
     pool.close().await;
-    scope.run(|| monotelemetry::event!("comment.posted"));
+    monotelemetry::event!(emitter, "comment.posted");
     assert!(sink.flush().await.is_err());
     sink.shutdown().await.unwrap();
 }
@@ -81,7 +81,10 @@ async fn postgres_round_trip() {
         .build()
         .scope()
         .with("user_id", "U7");
-    scope.run(|| monotelemetry::event!("comment.posted", data = ["O'Brien 的评论", true, 42]));
+    {
+        let _scope = scope.enter();
+        monotelemetry::event!("comment.posted", data = ["O'Brien 的评论", true, 42]);
+    }
     sink.flush().await.unwrap();
     let Json(event): Json<OwnedEvent> =
         sqlx::query_scalar("SELECT to_jsonb(e) FROM pg_temp.events e")
@@ -93,11 +96,12 @@ async fn postgres_round_trip() {
     assert_eq!(event.body["data"], json!(["O'Brien 的评论", true, 42]));
     assert!(event.time.as_second() > 0);
     assert_eq!(event.source["service"], "comments");
-    scope.run(|| {
+    {
+        let _scope = scope.enter();
         for i in 0..300 {
             monotelemetry::event!("comment.indexed", index = i);
         }
-    });
+    }
     sink.shutdown().await.unwrap();
     assert_eq!(sink.dropped(), 0);
     let count: i64 =
@@ -112,8 +116,8 @@ async fn postgres_round_trip() {
         .await
         .unwrap();
     let missing = PostgresSink::new(pool.clone(), "pg_temp.events").unwrap();
-    let scope = Emitter::builder().sink(missing.clone()).build().scope();
-    scope.run(|| monotelemetry::event!("missing"));
+    let emitter = Emitter::builder().sink(missing.clone()).build();
+    monotelemetry::event!(emitter, "missing");
     assert!(missing.shutdown().await.is_err());
     pool.close().await;
 }

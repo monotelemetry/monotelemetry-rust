@@ -13,9 +13,9 @@
 // limitations under the License.
 
 use std::cell::RefCell;
+use std::fmt;
 use std::sync::Arc;
 
-use scopes::Key;
 use scopes::ScopeGuard;
 
 use crate::Context;
@@ -23,9 +23,9 @@ use crate::Emitter;
 use crate::Fields;
 use crate::PendingEvent;
 use crate::context::CONTEXT;
+use crate::emitter::EMITTER;
 use crate::emitter::GLOBAL;
 
-static EMITTER: Key<Emitter> = Key::new();
 static EMPTY: Context = Context::new();
 
 thread_local! {
@@ -69,7 +69,7 @@ impl Drop for Emitting {
 }
 
 #[derive(Clone)]
-#[must_use = "Scope is immutable. Run or bind work with the returned scope."]
+#[must_use = "Enter the returned scope or bind it to work."]
 pub struct Scope(scopes::Scope);
 
 impl Default for Scope {
@@ -135,8 +135,8 @@ impl Scope {
         Self(self.0.with(&EMITTER, emitter.clone()))
     }
 
-    pub fn with(&self, key: impl AsRef<str>, value: impl AsRef<str>) -> Self {
-        self.with_context(self.context().clone().with(key, value.as_ref()))
+    pub fn with(&self, key: impl AsRef<str>, value: impl fmt::Display) -> Self {
+        self.with_context(self.context().clone().with(key, value))
     }
 
     pub fn get(&self, key: &str) -> Option<&str> {
@@ -145,10 +145,6 @@ impl Scope {
 
     pub fn enter(&self) -> ScopeGuard {
         self.0.enter()
-    }
-
-    pub fn run<R>(&self, f: impl FnOnce() -> R) -> R {
-        self.0.run(f)
     }
 
     pub fn prepare(&self, name: &'static str) -> Option<PendingEvent<'_>> {

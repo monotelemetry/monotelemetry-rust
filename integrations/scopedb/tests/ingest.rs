@@ -100,12 +100,19 @@ async fn sends_active_trace_ids_without_overwriting_explicit_context() {
             TraceState::default(),
         );
         let _guard = Context::new().with_remote_span_context(span).attach();
-        scope.run(|| monotelemetry::event!("comment.posted"));
-        scope
-            .with("trace_id", "own")
-            .run(|| monotelemetry::event!("comment.hidden"));
+        {
+            let _scope = scope.enter();
+            monotelemetry::event!("comment.posted");
+        }
+        {
+            let _scope = scope.with("trace_id", "own").enter();
+            monotelemetry::event!("comment.hidden");
+        }
     }
-    scope.run(|| monotelemetry::event!("comment.restored"));
+    {
+        let _scope = scope.enter();
+        monotelemetry::event!("comment.restored");
+    }
     assert_eq!(sink.shutdown().await.unwrap().committed_rows, 3);
     let rows = received.try_recv().unwrap();
     assert_eq!(
@@ -128,11 +135,12 @@ async fn writes_typed_events_and_isolates_oversized_integers() {
         .build()
         .scope()
         .with("post_id", "P42");
-    scope.run(|| {
+    {
+        let _scope = scope.enter();
         monotelemetry::event!("comment.posted", count = 1, role = "owner");
         let stats = json!({"score": 0.125, "delta": -2, "ids": [7, u64::MAX]});
         monotelemetry::event!("comment.ranked", stats, id = u64::MAX, max = i64::MAX);
-    });
+    }
     let report = sink.flush().await.unwrap();
     assert_eq!(report.outcome, AppendDeliveryOutcome::Succeeded);
     assert_eq!(report.committed_rows, 2);
@@ -171,8 +179,8 @@ async fn reports_a_missing_table_without_creating_it() {
         .unwrap()
         .table("missing");
     let sink = ScopeDBSink::new(table).unwrap();
-    let scope = Emitter::builder().sink(sink.clone()).build().scope();
-    scope.run(|| monotelemetry::event!("comment.posted"));
+    let emitter = Emitter::builder().sink(sink.clone()).build();
+    monotelemetry::event!(emitter, "comment.posted");
     let report = sink.shutdown().await.unwrap();
     assert_eq!(report.failed_rows, 1);
     assert_eq!(report.committed_rows, 0);
@@ -190,7 +198,7 @@ async fn drains_when_the_last_sink_leaves_a_synchronous_thread() {
     std::thread::spawn(move || {
         let sink = ScopeDBSink::new(table).unwrap();
         let emitter = Emitter::builder().sink(sink).build();
-        emitter.scope().run(|| monotelemetry::event!("last"));
+        monotelemetry::event!(emitter, "last");
     })
     .join()
     .unwrap();
@@ -205,17 +213,17 @@ async fn drains_when_the_last_sink_leaves_a_synchronous_thread() {
 async fn reports_losses_without_replaying_ambiguous_batches_or_stopping() {
     let (table, mut received) = receiver().await;
     let sink = ScopeDBSink::new(table).unwrap();
-    let scope = Emitter::builder().sink(sink.clone()).build().scope();
-    scope.run(|| monotelemetry::event!("refused"));
+    let emitter = Emitter::builder().sink(sink.clone()).build();
+    monotelemetry::event!(emitter, "refused");
     let refused = sink.flush().await.unwrap();
     assert_eq!(refused.failed_rows, 1);
     assert_eq!(refused.ambiguous_rows, 0);
-    scope.run(|| monotelemetry::event!("unknown"));
+    monotelemetry::event!(emitter, "unknown");
     let unknown = sink.flush().await.unwrap();
     assert_eq!(unknown.outcome, AppendDeliveryOutcome::Ambiguous);
     assert_eq!(unknown.ambiguous_rows, 1);
     assert_eq!(unknown.retries, 0);
-    scope.run(|| monotelemetry::event!("ok"));
+    monotelemetry::event!(emitter, "ok");
     let report = sink.shutdown().await.unwrap();
     assert_eq!(report.committed_rows, 1);
     assert_eq!(report, sink.clone().shutdown().await.unwrap());
@@ -223,7 +231,7 @@ async fn reports_losses_without_replaying_ambiguous_batches_or_stopping() {
         assert_eq!(received.try_recv().unwrap()[0]["name"], name);
     }
     assert!(received.try_recv().is_err());
-    scope.run(|| monotelemetry::event!("too.late"));
+    monotelemetry::event!(emitter, "too.late");
     let stats = sink.stats();
     assert_eq!(stats.failed_rows, 1);
     assert_eq!(stats.ambiguous_rows, 1);
@@ -235,12 +243,13 @@ async fn reports_losses_without_replaying_ambiguous_batches_or_stopping() {
 async fn bounds_pending_bytes_and_finishes_after_a_cancelled_shutdown() {
     let (table, mut received) = receiver().await;
     let sink = ScopeDBSink::new(table).unwrap();
-    let scope = Emitter::builder().sink(sink.clone()).build().scope();
-    scope.run(|| {
+    let emitter = Emitter::builder().sink(sink.clone()).build();
+    {
+        let _emitter = emitter.bind();
         monotelemetry::event!("timeout", data = "x".repeat(4 * 1024 * 1024));
         monotelemetry::event!("overflow", data = "x".repeat(4 * 1024 * 1024));
         monotelemetry::event!("too.large", data = "x".repeat(8 * 1024 * 1024));
-    });
+    }
     let drops = sink.stats().dropped_by_reason;
     assert_eq!(drops.buffer_full, 1);
     assert_eq!(drops.record_too_large, 1);
@@ -258,16 +267,17 @@ async fn bounds_pending_bytes_and_finishes_after_a_cancelled_shutdown() {
 async fn a_full_stream_keeps_queued_events_and_drops_the_newest() {
     let (table, mut received) = receiver().await;
     let sink = ScopeDBSink::new(table).unwrap();
-    let scope = Emitter::builder().sink(sink.clone()).build().scope();
-    let rejected = scope.run(|| {
+    let emitter = Emitter::builder().sink(sink.clone()).build();
+    let rejected = 'filled: {
+        let _emitter = emitter.bind();
         for index in 0_u64..8192 {
             monotelemetry::event!("queued", index);
             if sink.stats().dropped_by_reason.buffer_full > 0 {
-                return index;
+                break 'filled index;
             }
         }
         panic!("stream did not fill");
-    });
+    };
     assert!(rejected >= 2048);
     let report = sink.shutdown().await.unwrap();
     assert_eq!(report.dropped_rows, 1);

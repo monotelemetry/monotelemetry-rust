@@ -86,7 +86,8 @@ fn main() {
         ))
         .build();
     let query = emitter.scope().with("query_id", "q42");
-    query.run(|| {
+    {
+        let _scope = query.enter();
         bench("filtered_name", 1_000_000, || {
             monotelemetry::event!("query.plan", plan = format!("plan={}", black_box(42)),);
         });
@@ -114,7 +115,7 @@ fn main() {
         bench("context_with_field", 100_000, || {
             let _ = black_box(query.with("fragment_id", black_box("42")));
         });
-    });
+    }
 
     let mut worker = Emitter::builder().sink(CountingSink(AtomicU64::new(0)));
     for i in 0..32 {
@@ -122,16 +123,17 @@ fn main() {
     }
     let mut request = worker.build().scope();
     for i in 0..16 {
-        request = request.with(format!("field_{i}"), i.to_string());
+        request = request.with(format!("field_{i}"), i);
     }
-    request.run(|| {
+    {
+        let _scope = request.enter();
         bench("event_with_large_source", 500_000, || {
             monotelemetry::event!("partition.read", rows = black_box(42u64));
         });
         bench("extend_large_context", 100_000, || {
             let _ = black_box(request.with("fragment_id", black_box("42")));
         });
-    });
+    }
 
     emitter.install().unwrap();
     bench("global_filtered_name", 1_000_000, || {
@@ -149,7 +151,8 @@ fn main() {
         .source("service", "query")
         .sink(JsonSink::new(DiscardWriter))
         .build();
-    json.scope().with("query_id", "q42").run(|| {
+    {
+        let _scope = json.scope().with("query_id", "q42").enter();
         bench("json_sink_ndjson", 200_000, || {
             monotelemetry::event!(
                 "query.finished",
@@ -179,5 +182,5 @@ fn main() {
                 stats = { rows: stats.rows, buckets: [stats.buckets[0], stats.buckets[1], stats.buckets[2]] },
             );
         });
-    });
+    }
 }

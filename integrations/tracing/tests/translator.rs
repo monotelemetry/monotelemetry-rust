@@ -43,15 +43,14 @@ fn sinks_can_exclude_specific_levels_without_losing_unleveled_events() {
         .build();
     let subscriber = registry().with(Translator::new().layer());
     with_default(subscriber, || {
-        emitter.scope().run(|| {
-            tracing::trace!("trace");
-            tracing::debug!("debug");
-            tracing::info!("info");
-            tracing::warn!("warn");
-            tracing::error!("error");
-            tracing::warn!(name: "failed", target: "game", level = 42, message = "no moves");
-            monotelemetry::event!("order.paid");
-        });
+        let _emitter = emitter.bind();
+        tracing::trace!("trace");
+        tracing::debug!("debug");
+        tracing::info!("info");
+        tracing::warn!("warn");
+        tracing::error!("error");
+        tracing::warn!(name: "failed", target: "game", level = 42, message = "no moves");
+        monotelemetry::event!("order.paid");
     });
     let events = memory.take();
     assert_eq!(events.len(), 7);
@@ -120,7 +119,8 @@ fn the_translator_does_not_filter_sibling_layers() {
         let request = tracing::info_span!("request", request_id = tracing::field::Empty);
         request.record("request_id", "r1");
         record();
-        emitter.scope().run(|| {
+        {
+            let _emitter = emitter.bind();
             let _request = request.enter();
             let session = tracing::info_span!("session", user_id = tracing::field::Empty);
             session.record("user_id", 42);
@@ -129,7 +129,7 @@ fn the_translator_does_not_filter_sibling_layers() {
             tracing::debug!(target: "db::pool", "debug");
             tracing::warn!(target: "other::pool", "warning");
             tracing::info!(name: "db.query", target: "db::pool", "read");
-        });
+        }
         assert_eq!(sibling.spans.swap(0, Ordering::Relaxed), 2);
         assert_eq!(sibling.updates.swap(0, Ordering::Relaxed), 2);
         assert_eq!(sibling.events.swap(0, Ordering::Relaxed), 5);
@@ -156,13 +156,12 @@ fn explicit_names_and_raw_targets_are_independent() {
     let emitter = Emitter::builder().sink(memory.clone()).build();
     let subscriber = registry().with(Translator::new().layer());
     with_default(subscriber, || {
-        emitter.scope().run(|| {
-            tracing::info!(target: "sqlx::pool", "ready");
-            tracing::info!(name: "acquire", target: "sqlx::pool", duration_ms = 12);
-            tracing::info!(name: "sqlx::pool::release", target: "sqlx::pool", "released");
-            tracing::info!(name: "sqlx.pool", target: "sqlx::pool", "closed");
-            tracing::info!(name: "sqlx.pool.acquire", target: "unrelated", "opened");
-        });
+        let _emitter = emitter.bind();
+        tracing::info!(target: "sqlx::pool", "ready");
+        tracing::info!(name: "acquire", target: "sqlx::pool", duration_ms = 12);
+        tracing::info!(name: "sqlx::pool::release", target: "sqlx::pool", "released");
+        tracing::info!(name: "sqlx.pool", target: "sqlx::pool", "closed");
+        tracing::info!(name: "sqlx.pool.acquire", target: "unrelated", "opened");
     });
     let events = memory.take();
     assert_eq!(
@@ -198,21 +197,19 @@ fn events_inherit_span_fields_with_the_nearest_value_taking_precedence() {
     let emitter = Emitter::builder().sink(memory.clone()).build();
     let subscriber = registry().with(Translator::new().layer());
     with_default(subscriber, || {
-        emitter.scope().run(|| {
-            let _request = tracing::info_span!(
-                "request",
-                request_id = "r1",
-                order = 1,
-                tenant = "root",
-                level = "info"
-            )
-            .entered();
-            let _detail =
-                tracing::debug_span!("detail", order = 2, region = "eu", message = "scope")
-                    .entered();
-            tracing::warn!(target: "db", tenant = "event", attempt = 2);
-            monotelemetry::event!("app.finished");
-        });
+        let _emitter = emitter.bind();
+        let _request = tracing::info_span!(
+            "request",
+            request_id = "r1",
+            order = 1,
+            tenant = "root",
+            level = "info"
+        )
+        .entered();
+        let _detail =
+            tracing::debug_span!("detail", order = 2, region = "eu", message = "scope").entered();
+        tracing::warn!(target: "db", tenant = "event", attempt = 2);
+        monotelemetry::event!("app.finished");
     });
     let events = memory.take();
     assert_eq!(events.len(), 6);
@@ -247,14 +244,13 @@ fn inherited_fields_follow_the_event_parent() {
     let emitter = Emitter::builder().sink(memory.clone()).build();
     let subscriber = registry().with(Translator::new().layer());
     with_default(subscriber, || {
-        emitter.scope().run(|| {
-            let parent = tracing::info_span!("request", request_id = "r1");
-            let _other = tracing::info_span!("worker", worker_id = 2).entered();
-            tracing::info!(parent: &parent, "started");
-            parent.record("request_id", "r2");
-            tracing::info!(parent: &parent, "finished");
-            tracing::info!(parent: None, "detached");
-        });
+        let _emitter = emitter.bind();
+        let parent = tracing::info_span!("request", request_id = "r1");
+        let _other = tracing::info_span!("worker", worker_id = 2).entered();
+        tracing::info!(parent: &parent, "started");
+        parent.record("request_id", "r2");
+        tracing::info!(parent: &parent, "finished");
+        tracing::info!(parent: None, "detached");
     });
     let events = memory.take();
     assert_eq!(events.len(), 7);
@@ -275,10 +271,9 @@ fn tracing_keeps_the_application_span_id() {
     let emitter = Emitter::builder().sink(memory.clone()).build();
     let subscriber = registry().with(Translator::new().layer());
     with_default(subscriber, || {
-        emitter.scope().with("span_id", "local").run(|| {
-            let _request = tracing::info_span!("request").entered();
-            tracing::warn!("missing");
-        });
+        let _scope = emitter.scope().with("span_id", "local").enter();
+        let _request = tracing::info_span!("request").entered();
+        tracing::warn!("missing");
     });
     let events = memory.take();
     assert_eq!(events.len(), 3);
@@ -299,14 +294,14 @@ fn suppressed_span_updates_clear_stale_values_without_formatting() {
     let emitter = Emitter::builder().sink(memory.clone()).build();
     let subscriber = registry().with(Translator::new().layer());
     with_default(subscriber, || {
-        emitter.scope().run(|| {
-            let span = tracing::info_span!("checkout", order = "A", keep = "yes");
-            let _enter = span.enter();
-            Scope::default().run(|| {
-                span.record("order", tracing::field::debug(Suppressed));
-            });
-            tracing::info!(target: "shop::orders", "finished");
-        });
+        let _emitter = emitter.bind();
+        let span = tracing::info_span!("checkout", order = "A", keep = "yes");
+        let _enter = span.enter();
+        {
+            let _scope = Scope::default().enter();
+            span.record("order", tracing::field::debug(Suppressed));
+        }
+        tracing::info!(target: "shop::orders", "finished");
     });
     let events = memory.take();
     assert_eq!(events.len(), 3);

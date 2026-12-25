@@ -91,14 +91,15 @@ async fn rolls_back_the_whole_batch_and_accepts_later_events() {
     db.execute_batch("CREATE UNIQUE INDEX names ON events (name)")
         .unwrap();
     let sink = DuckDBSink::new(db.try_clone().unwrap(), "events").unwrap();
-    let scope = Emitter::builder().sink(sink.clone()).build().scope();
-    scope.run(|| {
+    let emitter = Emitter::builder().sink(sink.clone()).build();
+    {
+        let _emitter = emitter.bind();
         monotelemetry::event!("first");
         monotelemetry::event!("duplicate");
         monotelemetry::event!("duplicate");
-    });
+    }
     assert!(sink.flush().await.is_err());
-    scope.run(|| monotelemetry::event!("last"));
+    monotelemetry::event!(emitter, "last");
     sink.shutdown().await.unwrap();
     let names: String = db
         .query_row("SELECT string_agg(name) FROM events", [], |row| row.get(0))
@@ -110,8 +111,8 @@ async fn rolls_back_the_whole_batch_and_accepts_later_events() {
 async fn reports_a_missing_table_without_creating_it() {
     let db = Connection::open_in_memory().unwrap();
     let sink = DuckDBSink::new(db.try_clone().unwrap(), "events").unwrap();
-    let scope = Emitter::builder().sink(sink.clone()).build().scope();
-    scope.run(|| monotelemetry::event!("comment.posted"));
+    let emitter = Emitter::builder().sink(sink.clone()).build();
+    monotelemetry::event!(emitter, "comment.posted");
     assert!(sink.shutdown().await.is_err());
     db.execute_batch(SCHEMA).unwrap();
 }

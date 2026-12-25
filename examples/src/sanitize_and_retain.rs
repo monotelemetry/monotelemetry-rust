@@ -54,14 +54,15 @@ fn main() {
             name == "payment.finished"
         })))
         .build();
-    emitter.scope().with("order_id", "ord-42").run(|| {
+    {
+        let _scope = emitter.scope().with("order_id", "ord-42").enter();
         monotelemetry::event!("payment.retry", attempt = 2);
         monotelemetry::event!(
             "payment.finished",
             outcome = "ok",
             authorization = "private"
         );
-    });
+    }
     let events = all.take();
     assert_eq!(events.len(), 2);
     assert_eq!(events[1].body["authorization"], "[REDACTED]");

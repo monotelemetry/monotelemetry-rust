@@ -46,7 +46,8 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
         .scope()
         .with("run_id", &run_id)
         .with("user_id", "U7");
-    scope.run(|| {
+    {
+        let _scope = scope.enter();
         let stats = json!({
             "empty": {}, "items": [{"a": 1}, {"b": 2}], "mixed": [0.125, 42],
             "delta": -2, "score": 0.125, "flags": [true, false], "missing": null,
@@ -63,7 +64,7 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
             code = "007",
             missing = None::<u32>
         );
-    });
+    }
     sink.flush().await?;
     let query = client
         .query(
@@ -75,7 +76,10 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
         tokio::time::timeout(Duration::from_secs(3), query.fetch_one::<(i64, String)>()).await??;
     assert_eq!(mentions, 2);
     assert_eq!(day, "2026-09-10");
-    scope.run(|| monotelemetry::event!("notification.sent", recipient_id = "U8"));
+    {
+        let _scope = scope.enter();
+        monotelemetry::event!("notification.sent", recipient_id = "U8");
+    }
     sink.shutdown().await?;
     let bytes = client
         .query(

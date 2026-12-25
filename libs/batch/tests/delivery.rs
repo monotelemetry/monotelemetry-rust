@@ -36,13 +36,19 @@ fn delivers_on_interval_and_on_last_drop_without_a_runtime() {
         .build()
         .scope()
         .with("user_id", "U7");
-    scope.run(|| monotelemetry::event!("comment.posted", mentions = 2));
+    {
+        let _scope = scope.enter();
+        monotelemetry::event!("comment.posted", mentions = 2);
+    }
     let rows = received.recv_timeout(Duration::from_secs(5)).unwrap();
     assert_eq!(rows[0].name, "comment.posted");
     assert_eq!(rows[0].source["service"], "comments");
     assert_eq!(rows[0].context.get("user_id"), Some("U7"));
     assert_eq!(rows[0].body["mentions"], 2);
-    scope.run(|| monotelemetry::event!("comment.indexed"));
+    {
+        let _scope = scope.enter();
+        monotelemetry::event!("comment.indexed");
+    }
     drop(scope);
     let rows = received.recv_timeout(Duration::from_secs(5)).unwrap();
     assert_eq!(rows[0].name, "comment.indexed");
@@ -60,12 +66,12 @@ async fn reports_each_write_failure_and_keeps_accepting_events() {
         _ => Err(io::ErrorKind::TimedOut.into()),
     })
     .unwrap();
-    let scope = Emitter::builder().sink(batch.clone()).build().scope();
-    scope.run(|| monotelemetry::event!("comment.posted"));
+    let emitter = Emitter::builder().sink(batch.clone()).build();
+    monotelemetry::event!(emitter, "comment.posted");
     assert_eq!(batch.flush().await.unwrap_err().to_string(), "rejected");
-    scope.run(|| monotelemetry::event!("comment.indexed"));
+    monotelemetry::event!(emitter, "comment.indexed");
     batch.flush().await.unwrap();
-    scope.run(|| monotelemetry::event!("comment.deleted"));
+    monotelemetry::event!(emitter, "comment.deleted");
     let other = batch.clone();
     let (a, b) = tokio::join!(batch.shutdown(), other.shutdown());
     assert_eq!(a.unwrap_err().kind(), io::ErrorKind::TimedOut);
@@ -74,7 +80,7 @@ async fn reports_each_write_failure_and_keeps_accepting_events() {
         batch.flush().await.unwrap_err().kind(),
         io::ErrorKind::BrokenPipe
     );
-    scope.run(|| monotelemetry::event!("too.late"));
+    monotelemetry::event!(emitter, "too.late");
     assert_eq!(batch.dropped(), 1);
 }
 
@@ -98,14 +104,15 @@ async fn slow_writer_bounds_the_queue_and_drains_after_cancelled_shutdown() {
         Ok(())
     })
     .unwrap();
-    let scope = Emitter::builder().sink(batch.clone()).build().scope();
-    scope.run(|| monotelemetry::event!("comment.posted"));
+    let emitter = Emitter::builder().sink(batch.clone()).build();
+    monotelemetry::event!(emitter, "comment.posted");
     assert_eq!(received.recv_timeout(Duration::from_secs(5)).unwrap(), 1);
-    scope.run(|| {
+    {
+        let _emitter = emitter.bind();
         for i in 0..2049 {
             monotelemetry::event!("comment.indexed", i);
         }
-    });
+    }
     assert_eq!(batch.dropped(), 1);
     let limit = Duration::from_millis(20);
     assert!(timeout(limit, batch.flush()).await.is_err());

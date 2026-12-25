@@ -145,7 +145,8 @@ fn main() {
         .with("tenant_id", "acme")
         .with("request_id", "req-bench-1")
         .with("trace_id", "4bf92f3577b34da6a3ce929d0e0e4736");
-    ctx.run(|| {
+    {
+        let _scope = ctx.enter();
         bench(&provider, &received, "flat", |seq| {
             monotelemetry::event!(
                 "checkout.finished",
@@ -172,7 +173,7 @@ fn main() {
                 seq,
             );
         });
-    });
+    }
     provider.shutdown().unwrap();
     collector.join().unwrap();
 }

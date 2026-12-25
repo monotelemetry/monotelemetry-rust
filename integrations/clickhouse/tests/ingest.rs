@@ -79,14 +79,15 @@ async fn writes_typed_rows_with_credentials_only_in_headers() {
         .build()
         .scope()
         .with("user_id", "U7");
-    scope.run(|| {
+    {
+        let _scope = scope.enter();
         monotelemetry::event!("comment.posted", mentions = 2, flags = { public: true });
         monotelemetry::event!(
             "comment.ranked",
             ids = [u64::MAX, 7],
             text = "第一行\n\"quoted\""
         );
-    });
+    }
     sink.flush().await.unwrap();
     let (uri, headers, params, body) = requests.try_recv().unwrap();
     assert_eq!(headers["x-clickhouse-user"], "writer");
@@ -116,7 +117,10 @@ async fn writes_typed_rows_with_credentials_only_in_headers() {
     sink.shutdown().await.unwrap();
     assert!(requests.try_recv().is_err());
     assert_eq!(sink.dropped(), 0);
-    scope.run(|| monotelemetry::event!("too.late"));
+    {
+        let _scope = scope.enter();
+        monotelemetry::event!("too.late");
+    }
     assert_eq!(sink.dropped(), 1);
 }
 
@@ -142,15 +146,15 @@ async fn reports_redacted_failures_without_ddl_or_retries() {
         .with_password("test-key")
         .with_compression(Compression::None);
     let sink = ClickHouseSink::new(client, "events").unwrap();
-    let scope = Emitter::builder().sink(sink.clone()).build().scope();
-    scope.run(|| monotelemetry::event!("missing"));
+    let emitter = Emitter::builder().sink(sink.clone()).build();
+    monotelemetry::event!(emitter, "missing");
     let error = sink.flush().await.unwrap_err();
     assert!(error.to_string().contains("60"));
     assert!(!format!("{error:?}").contains("test-key"));
-    scope.run(|| monotelemetry::event!("unknown"));
+    monotelemetry::event!(emitter, "unknown");
     let error = sink.flush().await.unwrap_err();
     assert!(!format!("{error:?}").contains("test-key"));
-    scope.run(|| monotelemetry::event!("ok"));
+    monotelemetry::event!(emitter, "ok");
     sink.shutdown().await.unwrap();
     for _ in 0..3 {
         assert!(requests.try_recv().unwrap().starts_with("INSERT INTO "));

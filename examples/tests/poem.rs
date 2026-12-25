@@ -15,9 +15,9 @@
 use std::time::Duration;
 
 use monotelemetry::Emitter;
-use monotelemetry::InScope;
 use monotelemetry::MemorySink;
 use monotelemetry::Scope;
+use monotelemetry::ScopedExt;
 use monotelemetry_propagation::Propagator;
 use monotelemetry_propagation::TraceIdSink;
 use poem::Body;
@@ -96,11 +96,11 @@ async fn reqwest_propagates_to_selected_poem_routes() {
         .get(format!("{url}/index"))
         .header("baggage", "owner=explicit;property")
         .send()
-        .with_scope(upload.clone());
+        .in_scope(upload.clone());
     let second = client
         .get(format!("{url}/index"))
         .send()
-        .with_scope(Scope::default().with("file_id", "F43"));
+        .in_scope(Scope::default().with("file_id", "F43"));
     let (a, b) = tokio::join!(first, second);
     assert_eq!(
         a.unwrap().text().await.unwrap(),
@@ -123,14 +123,14 @@ async fn reqwest_propagates_to_selected_poem_routes() {
     let response = client
         .get(format!("{url}/public"))
         .send()
-        .with_scope(upload.clone())
+        .in_scope(upload.clone())
         .await
         .unwrap();
     assert_eq!(response.text().await.unwrap(), "ok");
     let response = client
         .get(format!("{url}/same"))
         .send()
-        .with_scope(upload.clone())
+        .in_scope(upload.clone())
         .await
         .unwrap();
     assert_eq!(
@@ -140,7 +140,7 @@ async fn reqwest_propagates_to_selected_poem_routes() {
     let response = client
         .get(format!("{url}/external"))
         .send()
-        .with_scope(upload.clone())
+        .in_scope(upload.clone())
         .await
         .unwrap();
     assert_eq!(response.status(), reqwest::StatusCode::TEMPORARY_REDIRECT);
@@ -152,7 +152,7 @@ async fn reqwest_propagates_to_selected_poem_routes() {
     let response = http
         .get(format!("{url}/index"))
         .send()
-        .with_scope(upload)
+        .in_scope(upload)
         .await
         .unwrap();
     assert_eq!(response.text().await.unwrap(), "::");

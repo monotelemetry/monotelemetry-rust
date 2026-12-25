@@ -20,10 +20,10 @@ use axum::routing::post;
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
 use monotelemetry::Emitter;
-use monotelemetry::InScope;
 use monotelemetry::JsonSink;
 use monotelemetry::MemorySink;
 use monotelemetry::Scope;
+use monotelemetry::ScopedExt;
 use monotelemetry_propagation::client_layer;
 use monotelemetry_propagation::server_layer;
 use tokio::net::TcpListener;
@@ -34,7 +34,7 @@ async fn notify(Path(recipient_id): Path<String>) {
     let task = async move {
         monotelemetry::event!("notification.sent", recipient_id);
     };
-    tokio::spawn(task.in_scope()).await.unwrap();
+    tokio::spawn(task.in_current_scope()).await.unwrap();
 }
 
 #[tokio::main]
@@ -79,7 +79,7 @@ async fn main() -> Result<(), tower::BoxError> {
         }
         Ok::<_, tower::BoxError>(())
     }
-    .with_scope(comment.clone())
+    .in_scope(comment.clone())
     .await?;
     server.abort();
 

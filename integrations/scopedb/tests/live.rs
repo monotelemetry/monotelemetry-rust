@@ -47,7 +47,8 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
         .with("post_id", "P42")
         .with("user_id", "U7")
         .with("session_id", "S1");
-    comments.run(|| {
+    {
+        let _scope = comments.enter();
         monotelemetry::event!(
             "comment.posted",
             replies = 3,
@@ -56,17 +57,18 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
             ids = [u64::MAX, 7]
         );
         log::warn!(target: "comments", "moderation pending");
-    });
+    }
     assert_eq!(sink.flush().await?.committed_rows, 2);
     let propagator = Propagator::new();
     let headers = propagator.inject(&comments);
     let indexer = emitter("indexer").scope();
     let incoming = propagator.extract(&indexer, headers.baggage.as_deref(), None, None);
     assert_eq!(incoming.get("session_id"), Some("S1"));
-    incoming.run(|| {
+    {
+        let _scope = incoming.enter();
         let _span = tracing::info_span!("index", shard = 7).entered();
         tracing::info!(name: "comment.indexed", tokens = 12);
-    });
+    }
     assert_eq!(sink.shutdown().await?.committed_rows, 3);
     assert_eq!(sink.stats().committed_rows, 5);
     let rows = client

@@ -17,8 +17,8 @@ use std::time::Duration;
 
 use flate2::read::GzDecoder;
 use monotelemetry::Emitter;
-use monotelemetry::InScope;
 use monotelemetry::MemorySink;
+use monotelemetry::ScopedExt;
 use monotelemetry_opentelemetry::OpenTelemetrySink;
 use monotelemetry_opentelemetry::opentelemetry::Context;
 use monotelemetry_opentelemetry::opentelemetry::InstrumentationScope;
@@ -177,7 +177,7 @@ async fn main() {
             .error_for_status()
             .unwrap();
     }
-    .with_scope(request.clone())
+    .in_scope(request.clone())
     .await;
 
     let incoming = Propagator::new().extract(
@@ -200,10 +200,10 @@ async fn main() {
             );
             tracing::warn!(target: "db::pool", "waiting for connection");
         };
-        tokio::spawn(refresh.in_scope()).await.unwrap();
+        tokio::spawn(refresh.in_current_scope()).await.unwrap();
         monotelemetry::event!("ingest.finished", outcome = "ok", rows = 1_000u64);
     }
-    .with_scope(incoming)
+    .in_scope(incoming)
     .await;
 
     let mut events = memory.take();

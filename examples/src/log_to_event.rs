@@ -31,8 +31,7 @@ fn main() {
             event.source.get("component").and_then(|v| v.as_str()) != Some("db::wire")
         }))
         .build();
-    emitter.scope().with("request_id", "req-1").run(|| {
-        query();
-        monotelemetry::event!("order.loaded", order_id = 42);
-    });
+    let _scope = emitter.scope().with("request_id", "req-1").enter();
+    query();
+    monotelemetry::event!("order.loaded", order_id = 42);
 }

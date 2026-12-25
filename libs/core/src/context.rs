@@ -17,7 +17,6 @@ use std::fmt;
 
 use baggage::Baggage;
 use scopes::Key;
-use scopes::Scope;
 use scopes::ScopeGuard;
 use serde::Deserialize;
 use serde::Serialize;
@@ -35,11 +34,11 @@ impl Context {
     }
 
     pub fn current() -> Self {
-        Scope::current().get(&CONTEXT).cloned().unwrap_or_default()
+        CONTEXT.get().unwrap_or_default()
     }
 
-    pub fn enter(&self) -> ScopeGuard {
-        CONTEXT.enter(self.clone())
+    pub fn bind(&self) -> ScopeGuard {
+        CONTEXT.bind(self.clone())
     }
 
     pub fn with(self, key: impl AsRef<str>, value: impl fmt::Display) -> Self {

@@ -247,7 +247,10 @@ mod tests {
             .build()
             .scope()
             .with("user_id", "U7");
-        scope.run(|| monotelemetry::event!("comment.posted", data = ["中文", true, 42]));
+        {
+            let _scope = scope.enter();
+            monotelemetry::event!("comment.posted", data = ["中文", true, 42]);
+        }
         sink.flush().await.unwrap();
         let row = rx.recv().await.unwrap();
         assert_eq!(
@@ -259,7 +262,10 @@ mod tests {
             json!({"data":["中文",true,42]})
         );
         assert_eq!(row["time"].as_str().unwrap().len(), 27);
-        scope.run(|| monotelemetry::event!("rejected"));
+        {
+            let _scope = scope.enter();
+            monotelemetry::event!("rejected");
+        }
         assert!(sink.shutdown().await.is_err());
     }
 
@@ -279,9 +285,10 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        app.scope()
-            .with("request_id", key.to_string())
-            .run(|| monotelemetry::event!("comment.posted", data = ["中文", true, 42]));
+        {
+            let _scope = app.scope().with("request_id", key).enter();
+            monotelemetry::event!("comment.posted", data = ["中文", true, 42]);
+        }
         sink.shutdown().await.unwrap();
         let query = format!(
             "SELECT COUNT(*) FROM telemetry.events

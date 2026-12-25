@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use monotelemetry::InScope;
 use monotelemetry::Scope;
+use monotelemetry::ScopedExt;
 use poem::Endpoint;
 use poem::IntoResponse;
 use poem::Middleware;
@@ -67,7 +67,7 @@ impl<E: Endpoint> Endpoint for Poem<E> {
                 .map(|body| ScopedBody::new(&Scope::current(), body))
                 .into())
         }
-        .with_scope(scope)
+        .in_scope(scope)
         .await
     }
 }

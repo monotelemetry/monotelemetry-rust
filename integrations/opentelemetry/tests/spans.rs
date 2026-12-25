@@ -65,23 +65,27 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
     let start = UNIX_EPOCH + Duration::new(1_790_000_000, 42);
     let at = start + Duration::from_nanos(1);
     let end = start + Duration::from_nanos(2);
-    let parent = app
-        .scope()
-        .with("post_id", "P42")
-        .with("trace_id", "application-trace")
-        .with("span_id", "application-span")
-        .run(|| tracer.start("POST"));
+    let parent = {
+        let _scope = app
+            .scope()
+            .with("post_id", "P42")
+            .with("trace_id", "application-trace")
+            .with("span_id", "application-span")
+            .enter();
+        tracer.start("POST")
+    };
     let parent_id = parent.span_context().span_id().to_string();
     provider.force_flush().unwrap();
     let root = Context::new().with_span(parent);
-    let mut child = app.scope().with("user_id", "U7").run(|| {
+    let mut child = {
+        let _scope = app.scope().with("user_id", "U7").enter();
         tracer
             .span_builder("insert")
             .with_start_time(start)
             .with_kind(SpanKind::Client)
             .with_attributes([KeyValue::new("table", "comments")])
             .start_with_context(&tracer, &root)
-    });
+    };
     let trace = child.span_context().clone();
     provider.force_flush().unwrap();
     provider.force_flush().unwrap();
@@ -105,9 +109,12 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
     child.set_attribute(KeyValue::new("body", "reserved"));
     child.set_attribute(KeyValue::new("rows", 0_i64));
     let unrelated = app.scope().with("user_id", "U8");
-    std::thread::spawn(move || unrelated.run(|| child.end_with_timestamp(end)))
-        .join()
-        .unwrap();
+    std::thread::spawn(move || {
+        let _scope = unrelated.enter();
+        child.end_with_timestamp(end);
+    })
+    .join()
+    .unwrap();
     root.span().add_event(
         "log",
         vec![
@@ -231,7 +238,8 @@ fn dynamic_span_event_names_keep_colliding_attributes_separate() {
     let provider = SdkTracerProvider::builder()
         .with_span_processor(SpanEvents::default())
         .build();
-    app.scope().run(|| {
+    {
+        let _emitter = app.bind();
         let mut span = provider.tracer("worker").start("sync");
         span.add_event(
             String::from("job.sent"),
@@ -242,7 +250,7 @@ fn dynamic_span_event_names_keep_colliding_attributes_separate() {
             vec![KeyValue::new("count", 1_i64)],
         );
         span.end();
-    });
+    }
     let rows = exporter.get_emitted_logs().unwrap();
     assert_eq!(rows.len(), 4);
     let sent = &rows[1].record;

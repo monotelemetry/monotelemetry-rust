@@ -73,10 +73,10 @@ impl SpanProcessor for SpanEvents {
         let context = &data.span_context;
         let key = (context.trace_id(), context.span_id());
         if scope.get("trace_id").is_none() {
-            scope = scope.with("trace_id", key.0.to_string());
+            scope = scope.with("trace_id", key.0);
         }
         if scope.get("span_id").is_none() {
-            scope = scope.with("span_id", key.1.to_string());
+            scope = scope.with("span_id", key.1);
         }
         let started = Started {
             scope,

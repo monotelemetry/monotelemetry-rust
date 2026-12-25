@@ -16,6 +16,8 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::OnceLock;
 
+use scopes::Key;
+use scopes::ScopeGuard;
 use serde::Serialize;
 use serde_json::Map;
 use serde_json::Value as Json;
@@ -30,6 +32,7 @@ use crate::Value;
 use crate::scope::Emitting;
 use crate::scope::Origin;
 
+pub static EMITTER: Key<Emitter> = Key::new();
 pub(crate) static GLOBAL: OnceLock<Emitter> = OnceLock::new();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +63,10 @@ impl Default for Emitter {
 impl Emitter {
     pub fn builder() -> EmitterBuilder {
         EmitterBuilder::default()
+    }
+
+    pub fn bind(&self) -> ScopeGuard {
+        EMITTER.bind(self.clone())
     }
 
     pub fn scope(&self) -> Scope {
