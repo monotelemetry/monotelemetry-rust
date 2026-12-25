@@ -18,6 +18,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use monotelemetry_core::__private::Origin;
+use monotelemetry_core::__private::current_or_parent;
 use monotelemetry_core::Fields;
 use monotelemetry_core::Scope;
 use monotelemetry_core::Value;
@@ -38,6 +39,7 @@ use tracing_subscriber::filter::dynamic_filter_fn;
 use tracing_subscriber::layer;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::registry::LookupSpan;
+use tracing_subscriber::registry::SpanRef;
 
 #[derive(Clone, Copy, Default)]
 pub struct Translator;
@@ -62,8 +64,18 @@ impl Translator {
     }
 }
 
-fn enabled<S>(meta: &Metadata<'_>, _: &layer::Context<'_, S>) -> bool {
-    let Some(scope) = Scope::current_if_enabled() else {
+fn span_scope<'a, S: LookupSpan<'a>>(span: Option<SpanRef<'a, S>>) -> Option<Scope> {
+    span?
+        .extensions()
+        .get::<ActiveSpan>()
+        .map(|active| active.scope.clone())
+}
+
+fn enabled<S>(meta: &Metadata<'_>, ctx: &layer::Context<'_, S>) -> bool
+where
+    S: Subscriber + for<'a> LookupSpan<'a>,
+{
+    let Some(scope) = current_or_parent(|| span_scope(ctx.lookup_current())) else {
         return false;
     };
     meta.is_span() || scope.prepare(event_name(meta)).is_some()
@@ -77,6 +89,14 @@ struct Recorded {
 }
 
 impl Recorded {
+    fn tag(&self, key: &str, values: &[&'static str]) -> Option<&'static str> {
+        let text = self.values.get(key)?.as_str()?;
+        values
+            .iter()
+            .copied()
+            .find(|value| value.eq_ignore_ascii_case(text))
+    }
+
     fn insert(&mut self, field: &Field, value: impl FnOnce() -> JsonValue) {
         let key = field.name();
         if key == "message" && self.values.contains_key(key) {
@@ -152,13 +172,47 @@ impl ActiveSpan {
         let Some(pending) = self.scope.prepare(name) else {
             return;
         };
+        let kind = fields.tag(
+            "otel.kind",
+            &["internal", "client", "server", "producer", "consumer"],
+        );
+        let ended = name == "span.ended";
+        let status = if ended {
+            fields.tag("otel.status_code", &["unset", "ok", "error"])
+        } else {
+            None
+        };
+        let message = fields
+            .values
+            .get("otel.status_message")
+            .and_then(JsonValue::as_str)
+            .filter(|_| ended);
+        let filtered;
+        let attributes = if kind.is_some() || status.is_some() || message.is_some() {
+            filtered = fields
+                .values
+                .iter()
+                .filter(|(key, _)| match **key {
+                    "otel.kind" => kind.is_none(),
+                    "otel.status_code" => status.is_none(),
+                    "otel.status_message" => message.is_none(),
+                    _ => true,
+                })
+                .collect::<BTreeMap<_, _>>();
+            Value::serde(&filtered)
+        } else {
+            Value::serde(&fields.values)
+        };
         let mut body = vec![
             ("span_name", Value::Str(meta.name())),
-            ("kind", Value::Str("internal")),
-            ("attributes", Value::serde(&fields.values)),
+            ("kind", Value::Str(kind.unwrap_or("internal"))),
+            ("attributes", attributes),
         ];
-        if name == "span.ended" {
-            body.push(("status", Value::Str("unset")));
+        if ended {
+            body.push(("status", Value::Str(status.unwrap_or("unset"))));
+            if let Some(message) = message {
+                body.push(("status_message", Value::Str(message)));
+            }
         }
         monotelemetry_core::__private::emit_record(
             pending,
@@ -179,10 +233,10 @@ where
     S: Subscriber + for<'a> LookupSpan<'a>,
 {
     fn on_new_span(&self, attrs: &span::Attributes<'_>, id: &span::Id, ctx: layer::Context<'_, S>) {
-        let Some(scope) = Scope::current_if_enabled() else {
+        let Some(span) = ctx.span(id) else {
             return;
         };
-        let Some(span) = ctx.span(id) else {
+        let Some(scope) = current_or_parent(|| span_scope(span.parent())) else {
             return;
         };
         if span.extensions().get::<Recorded>().is_some() {
@@ -214,7 +268,7 @@ where
         let Some(span) = ctx.span(id) else {
             return;
         };
-        if Scope::current_if_enabled().is_none() {
+        if current_or_parent(|| span_scope(ctx.span(id))).is_none() {
             let mut keys = Keys(Vec::new());
             values.record(&mut keys);
             if let Some(fields) = span.extensions_mut().get_mut::<Recorded>() {
@@ -235,7 +289,7 @@ where
     }
 
     fn on_event(&self, event: &tracing_core::Event<'_>, ctx: layer::Context<'_, S>) {
-        let Some(scope) = Scope::current_if_enabled() else {
+        let Some(scope) = current_or_parent(|| span_scope(ctx.event_span(event))) else {
             return;
         };
         let normalized = event.normalized_metadata();

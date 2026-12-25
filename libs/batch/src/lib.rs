@@ -96,11 +96,13 @@ impl Batch {
             Err(error) => Err(io::Error::new(error.kind(), error.to_string())),
         }
     }
-}
 
-impl Sink for Batch {
-    fn emit(&self, event: &Event<'_>) {
+    pub fn emit_checked(&self, event: &Event<'_>, accepts: impl FnOnce(&OwnedEvent) -> bool) {
         let row = event.to_owned();
+        if !accepts(&row) {
+            self.0.dropped.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
         let queue = self.0.queue.lock().unwrap();
         if let Some(queue) = &*queue
             && queue.try_send(Message::Row(row)).is_ok()
@@ -108,6 +110,12 @@ impl Sink for Batch {
             return;
         }
         self.0.dropped.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+impl Sink for Batch {
+    fn emit(&self, event: &Event<'_>) {
+        self.emit_checked(event, |_| true);
     }
 }
 

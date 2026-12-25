@@ -22,6 +22,7 @@ use monotelemetry_batch::Batch;
 use monotelemetry_core::Event;
 use monotelemetry_core::Sink;
 use pqb::query::Insert;
+use serde_json::Value;
 pub use sqlx;
 use sqlx::AssertSqlSafe;
 use sqlx::PgPool;
@@ -70,7 +71,29 @@ impl PostgresSink {
 
 impl Sink for PostgresSink {
     fn emit(&self, event: &Event<'_>) {
-        self.batch.emit(event);
+        self.batch.emit_checked(event, |row| {
+            !row.name.contains('\0')
+                && row
+                    .context
+                    .iter()
+                    .all(|(key, value)| !key.contains('\0') && !value.contains('\0'))
+                && row
+                    .body
+                    .iter()
+                    .chain(&row.source)
+                    .all(|(key, value)| !key.contains('\0') && !has_nul(value))
+        });
+    }
+}
+
+fn has_nul(value: &Value) -> bool {
+    match value {
+        Value::String(text) => text.contains('\0'),
+        Value::Array(items) => items.iter().any(has_nul),
+        Value::Object(fields) => fields
+            .iter()
+            .any(|(key, value)| key.contains('\0') || has_nul(value)),
+        _ => false,
     }
 }
 

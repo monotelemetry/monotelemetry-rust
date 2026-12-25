@@ -96,7 +96,6 @@ sqlx = { version = "0.9.1", default-features = false, features = [
   "json",
   "postgres",
   "runtime-tokio",
-  "tls-rustls-ring-webpki",
 ] }
 tokio = { version = "1.53.3", default-features = false }
 tokio-stream = { version = "0.1.19", default-features = false }

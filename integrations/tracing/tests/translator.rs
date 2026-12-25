@@ -239,6 +239,63 @@ fn events_inherit_span_fields_with_the_nearest_value_taking_precedence() {
 }
 
 #[test]
+fn explicit_span_kind_and_status_survive_capture() {
+    let memory = MemorySink::new();
+    let emitter = Emitter::builder().sink(memory.clone()).build();
+    with_default(registry().with(Translator::new().layer()), || {
+        let _scope = emitter.bind();
+        let span = tracing::info_span!(
+            "db.query",
+            otel.kind = "client",
+            otel.status_code = tracing::field::Empty,
+            otel.status_message = tracing::field::Empty,
+            rows = 0,
+        );
+        span.record("otel.status_code", "ERROR");
+        span.record("otel.status_message", "missing table");
+    });
+    let events = memory.take();
+    assert_eq!(events.len(), 2);
+    for event in &events {
+        assert_eq!(event.body["kind"], "client");
+        assert_eq!(event.body["attributes"], serde_json::json!({"rows": 0}));
+    }
+    assert_eq!(events[1].body["status"], "error");
+    assert_eq!(events[1].body["status_message"], "missing table");
+}
+
+#[test]
+fn instrumented_work_inherits_scope_when_no_local_scope_is_bound() {
+    let memory = MemorySink::new();
+    let emitter = Emitter::builder().sink(memory.clone()).build();
+    with_default(registry().with(Translator::new().layer()), || {
+        let request = {
+            let _scope = emitter.scope().with("request_id", "R1").enter();
+            tracing::info_span!("request")
+        };
+        let _guard = request.enter();
+        let _child = tracing::info_span!("db.query").entered();
+        tracing::warn!("slow query");
+        Scope::suppress(|| tracing::warn!("suppressed"));
+        {
+            let _scope = Scope::default().enter();
+            tracing::info!("disabled");
+        }
+        tracing::info!(parent: None, "detached");
+        let _scope = emitter.scope().with("request_id", "R2").enter();
+        tracing::info!("local");
+    });
+    let events = memory.take();
+    assert_eq!(events.len(), 6);
+    for (index, event) in events.iter().enumerate() {
+        let expected = if index == 3 { "R2" } else { "R1" };
+        assert_eq!(event.context.get("request_id"), Some(expected));
+    }
+    assert_eq!(events[2].body["message"], "slow query");
+    assert_eq!(events[3].body["message"], "local");
+}
+
+#[test]
 fn inherited_fields_follow_the_event_parent() {
     let memory = MemorySink::new();
     let emitter = Emitter::builder().sink(memory.clone()).build();

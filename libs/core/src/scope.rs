@@ -96,6 +96,24 @@ impl From<Scope> for scopes::Scope {
     }
 }
 
+#[inline]
+pub fn current_or_parent(parent: impl FnOnce() -> Option<Scope>) -> Option<Scope> {
+    if EMITTING.try_with(|slot| slot.borrow().is_some()).ok()? {
+        return None;
+    }
+    let mut scope = Scope::current();
+    if scope.0.get(&EMITTER).is_none()
+        && scope.0.get(&CONTEXT).is_none()
+        && let Some(inherited) = parent()
+    {
+        scope = inherited;
+    }
+    if !scope.emitter()?.enabled() {
+        return None;
+    }
+    Some(scope)
+}
+
 impl Scope {
     #[inline]
     pub fn current() -> Self {
@@ -108,14 +126,7 @@ impl Scope {
 
     #[inline]
     pub fn current_if_enabled() -> Option<Self> {
-        if EMITTING.try_with(|slot| slot.borrow().is_some()).ok()? {
-            return None;
-        }
-        let scope = Self::current();
-        if !scope.emitter()?.enabled() {
-            return None;
-        }
-        Some(scope)
+        current_or_parent(|| None)
     }
 
     pub fn suppress<R>(f: impl FnOnce() -> R) -> R {

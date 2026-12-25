@@ -111,6 +111,28 @@ async fn postgres_round_trip() {
             .unwrap();
     assert_eq!(count, 300);
 
+    let sink = PostgresSink::new(pool.clone(), "pg_temp.events").unwrap();
+    let emitter = Emitter::builder().sink(sink.clone()).build();
+    monotelemetry::event!(emitter, "index.started");
+    monotelemetry::event!(emitter, "index.raw", files = ["a\0b"]);
+    monotelemetry::event!(emitter, "index.finished", text = r"\u0000");
+    assert!(sink.flush().await.is_err());
+    assert_eq!(sink.dropped(), 1);
+    sink.shutdown().await.unwrap();
+    let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT name, body->>'text' FROM pg_temp.events WHERE name LIKE 'index.%' ORDER BY name",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        [
+            ("index.finished".into(), Some(r"\u0000".into())),
+            ("index.started".into(), None)
+        ]
+    );
+
     sqlx::query("DROP TABLE pg_temp.events")
         .execute(&pool)
         .await
