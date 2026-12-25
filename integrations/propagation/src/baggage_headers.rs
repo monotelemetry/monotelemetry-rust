@@ -15,7 +15,7 @@
 use baggage::Baggage;
 use baggage::MAX_BYTES;
 use baggage::MAX_MEMBERS;
-use monotelemetry::Context;
+use monotelemetry_core::Context;
 
 fn permits(key: &str) -> bool {
     !matches!(

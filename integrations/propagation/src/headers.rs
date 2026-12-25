@@ -15,7 +15,7 @@
 use http::HeaderMap;
 #[cfg(any(feature = "tower", feature = "reqwest"))]
 use http::HeaderValue;
-use monotelemetry::Scope;
+use monotelemetry_core::Scope;
 
 use crate::Propagator;
 use crate::TraceParent;

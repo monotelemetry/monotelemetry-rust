@@ -17,9 +17,9 @@
 use std::io;
 use std::time::Duration;
 
-use monotelemetry::Event;
-use monotelemetry::Sink;
 use monotelemetry_batch::Batch;
+use monotelemetry_core::Event;
+use monotelemetry_core::Sink;
 use serde::Deserialize;
 use serde::Serialize;
 use tokio::runtime::Builder;
@@ -208,7 +208,7 @@ mod tests {
     use axum::body::Bytes;
     use axum::http::HeaderMap;
     use axum::routing::post;
-    use monotelemetry::Emitter;
+    use monotelemetry_core::Emitter;
     use serde_json::Value;
     use serde_json::json;
     use tokio::net::TcpListener;

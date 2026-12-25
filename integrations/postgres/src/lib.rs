@@ -18,9 +18,9 @@ use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
-use monotelemetry::Event;
-use monotelemetry::Sink;
 use monotelemetry_batch::Batch;
+use monotelemetry_core::Event;
+use monotelemetry_core::Sink;
 use pqb::query::Insert;
 pub use sqlx;
 use sqlx::AssertSqlSafe;

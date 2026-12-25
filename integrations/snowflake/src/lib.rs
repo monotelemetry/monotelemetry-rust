@@ -16,10 +16,10 @@
 
 use std::io;
 
-use monotelemetry::Context;
-use monotelemetry::Event;
-use monotelemetry::Sink;
 use monotelemetry_batch::Batch;
+use monotelemetry_core::Context;
+use monotelemetry_core::Event;
+use monotelemetry_core::Sink;
 use serde::Serialize;
 use serde_json::Map;
 use serde_json::Value;

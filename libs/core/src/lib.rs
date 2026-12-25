@@ -22,8 +22,6 @@ pub use scopes::ScopedExt;
 
 #[doc(hidden)]
 pub mod __private {
-    pub use monotelemetry_macros::__fields;
-
     pub use crate::emitter::emit_at;
     pub use crate::emitter::emit_record;
     pub use crate::emitter::emit_static;
@@ -51,13 +49,7 @@ mod scope;
 pub use self::scope::Scope;
 
 mod sink;
-pub use self::sink::FilterSink;
-pub use self::sink::JsonSink;
-pub use self::sink::MemorySink;
-pub use self::sink::MultiSink;
-pub use self::sink::NameFilterSink;
 pub use self::sink::Sink;
-pub use self::sink::TerminalSink;
 
 mod value;
 pub use self::value::Value;
@@ -68,12 +60,3 @@ mod visit;
 pub use self::visit::ValueVisitor;
 
 mod json;
-mod macros;
-
-pub fn init(service: &str) -> Result<(), SetGlobalEmitterError> {
-    Emitter::builder()
-        .source("service", service)
-        .sink(JsonSink::stdout())
-        .build()
-        .install()
-}

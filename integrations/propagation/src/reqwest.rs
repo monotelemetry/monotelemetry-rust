@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use http::Extensions;
-use monotelemetry::Scope;
+use monotelemetry_core::Scope;
 use reqwest_middleware::ClientWithMiddleware;
 use reqwest_middleware::Middleware;
 use reqwest_middleware::Next;

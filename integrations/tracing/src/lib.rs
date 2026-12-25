@@ -17,10 +17,10 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use monotelemetry::__private::Origin;
-use monotelemetry::Fields;
-use monotelemetry::Scope;
-use monotelemetry::Value;
+use monotelemetry_core::__private::Origin;
+use monotelemetry_core::Fields;
+use monotelemetry_core::Scope;
+use monotelemetry_core::Value;
 use serde_json::Value as JsonValue;
 use tracing_core::Dispatch;
 use tracing_core::Level;
@@ -160,7 +160,7 @@ impl ActiveSpan {
         if name == "span.ended" {
             body.push(("status", Value::Str("unset")));
         }
-        monotelemetry::__private::emit_record(
+        monotelemetry_core::__private::emit_record(
             pending,
             Origin::Event,
             meta.target(),
@@ -286,7 +286,7 @@ where
             Level::TRACE => "trace",
         };
         body.push(("level", Value::Str(level)));
-        monotelemetry::__private::emit_record(
+        monotelemetry_core::__private::emit_record(
             pending,
             Origin::Log {
                 level: meta.level().as_str(),

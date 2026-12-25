@@ -18,9 +18,9 @@ use std::collections::BTreeMap;
 
 use log::Level;
 use log::kv;
-use monotelemetry::Fields;
-use monotelemetry::Scope;
-use monotelemetry::Value;
+use monotelemetry_core::Fields;
+use monotelemetry_core::Scope;
+use monotelemetry_core::Value;
 use serde_json::Value as JsonValue;
 
 #[derive(Clone, Copy, Default)]
@@ -95,9 +95,9 @@ impl log::Log for Translator {
             }
         };
         body.push(("message", value));
-        monotelemetry::__private::emit_record(
+        monotelemetry_core::__private::emit_record(
             pending,
-            monotelemetry::__private::Origin::Log {
+            monotelemetry_core::__private::Origin::Log {
                 level: record.level().as_str(),
                 error_key,
             },

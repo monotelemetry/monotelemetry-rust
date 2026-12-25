@@ -34,7 +34,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
 actix = ["dep:actix-http", "dep:actix-web", "dep:awc", "dep:pin-project-lite"]
-otel = ["dep:opentelemetry"]
+opentelemetry = ["dep:opentelemetry"]
 poem = ["dep:http", "dep:http-body", "dep:pin-project-lite", "dep:poem"]
 reqwest = ["dep:async-trait", "dep:http", "dep:reqwest-middleware"]
 tower = [
@@ -53,7 +53,7 @@ awc = { workspace = true, optional = true }
 baggage = { workspace = true }
 http = { workspace = true, optional = true }
 http-body = { workspace = true, optional = true }
-monotelemetry = { workspace = true }
+monotelemetry-core = { workspace = true }
 opentelemetry = { workspace = true, optional = true, features = ["trace"] }
 pin-project-lite = { workspace = true, optional = true }
 poem = { workspace = true, optional = true }
@@ -62,6 +62,7 @@ tower-layer = { workspace = true, optional = true }
 tower-service = { workspace = true, optional = true }
 
 [dev-dependencies]
+monotelemetry = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]

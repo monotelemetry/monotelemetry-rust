@@ -19,10 +19,10 @@ use std::sync::Mutex;
 use std::time::Duration;
 use std::time::SystemTime;
 
-use monotelemetry::Fields;
-use monotelemetry::Scope;
-use monotelemetry::Timestamp;
-use monotelemetry::Value;
+use monotelemetry_core::Fields;
+use monotelemetry_core::Scope;
+use monotelemetry_core::Timestamp;
+use monotelemetry_core::Value;
 use opentelemetry::Array;
 use opentelemetry::Context;
 use opentelemetry::InstrumentationScope;
@@ -280,7 +280,7 @@ fn emit(
             flat,
         })
         .attach();
-    monotelemetry::__private::emit_at(
+    monotelemetry_core::__private::emit_at(
         pending,
         time,
         span.instrumentation_scope.name(),

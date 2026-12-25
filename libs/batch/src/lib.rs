@@ -25,10 +25,10 @@ use std::time::Instant;
 
 use flume::RecvTimeoutError;
 use flume::Sender;
-use monotelemetry::Event;
-use monotelemetry::OwnedEvent;
-use monotelemetry::Scope;
-use monotelemetry::Sink;
+use monotelemetry_core::Event;
+use monotelemetry_core::OwnedEvent;
+use monotelemetry_core::Scope;
+use monotelemetry_core::Sink;
 use tokio::sync::oneshot;
 use tokio::sync::watch;
 

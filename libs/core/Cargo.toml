@@ -13,11 +13,11 @@
 # limitations under the License.
 
 [package]
-name = "monotelemetry"
+name = "monotelemetry-core"
 version.workspace = true
 
-description = "Structured events with scoped context for Rust."
-documentation = "https://docs.rs/monotelemetry"
+description = "Shared event types, scopes and emitter state for MonoTelemetry."
+documentation = "https://docs.rs/monotelemetry-core"
 keywords = ["observability", "logging", "telemetry", "events"]
 
 categories.workspace = true
@@ -36,20 +36,10 @@ rustdoc-args = ["--cfg", "docsrs"]
 baggage = { workspace = true, features = ["serde"] }
 erased-serde = { workspace = true }
 jiff = { workspace = true }
-monotelemetry-macros = { workspace = true }
 scopes = { workspace = true, features = ["stream"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 smallvec = { workspace = true }
 
-[dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync"] }
-tokio-stream = { workspace = true }
-
 [lints]
 workspace = true
-
-[[bench]]
-harness = false
-name = "hot_path"
-test = false

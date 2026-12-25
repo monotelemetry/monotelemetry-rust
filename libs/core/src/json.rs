@@ -14,12 +14,10 @@
 
 use std::mem;
 
-use serde::Serialize;
 use serde_json::Error;
 use serde_json::Map;
 use serde_json::Value as Json;
 
-use crate::Event;
 use crate::Value;
 use crate::ValueVisitor;
 
@@ -112,115 +110,4 @@ impl ValueVisitor for Capture {
     fn visit_map_end(&mut self, parent: Self) -> Result<(), Error> {
         self.visit_seq_end(parent)
     }
-}
-
-struct Writer<'a> {
-    buf: &'a mut Vec<u8>,
-    comma: bool,
-}
-
-impl Writer<'_> {
-    fn separate(&mut self) {
-        if self.comma {
-            self.buf.push(b',');
-        }
-        self.comma = true;
-    }
-
-    fn scalar(&mut self, value: impl Serialize) -> Result<(), Error> {
-        self.separate();
-        serde_json::to_writer(&mut self.buf, &value)
-    }
-}
-
-impl ValueVisitor for Writer<'_> {
-    type Error = Error;
-    type State = ();
-
-    fn visit_null(&mut self) -> Result<(), Error> {
-        self.scalar(())
-    }
-
-    fn visit_bool(&mut self, value: bool) -> Result<(), Error> {
-        self.scalar(value)
-    }
-
-    fn visit_i64(&mut self, value: i64) -> Result<(), Error> {
-        self.scalar(value)
-    }
-
-    fn visit_u64(&mut self, value: u64) -> Result<(), Error> {
-        self.scalar(value)
-    }
-
-    fn visit_f64(&mut self, value: f64) -> Result<(), Error> {
-        self.scalar(value)
-    }
-
-    fn visit_str(&mut self, value: &str) -> Result<(), Error> {
-        self.scalar(value)
-    }
-
-    fn visit_seq_start(&mut self, _: Option<usize>) -> Result<(), Error> {
-        self.separate();
-        self.buf.push(b'[');
-        self.comma = false;
-        Ok(())
-    }
-
-    fn visit_seq_end(&mut self, (): ()) -> Result<(), Error> {
-        self.buf.push(b']');
-        self.comma = true;
-        Ok(())
-    }
-
-    fn visit_map_start(&mut self, _: Option<usize>) -> Result<(), Error> {
-        self.separate();
-        self.buf.push(b'{');
-        self.comma = false;
-        Ok(())
-    }
-
-    fn visit_map_key(&mut self, key: &str) -> Result<(), Error> {
-        self.scalar(key)?;
-        self.buf.push(b':');
-        self.comma = false;
-        Ok(())
-    }
-
-    fn visit_map_end(&mut self, (): ()) -> Result<(), Error> {
-        self.buf.push(b'}');
-        self.comma = true;
-        Ok(())
-    }
-}
-
-pub fn write_value(buf: &mut Vec<u8>, value: Value<'_>) {
-    let start = buf.len();
-    if value.visit(&mut Writer { buf, comma: false }).is_err() {
-        buf.truncate(start);
-        buf.extend_from_slice(b"null");
-    }
-}
-
-pub fn write_event(buf: &mut Vec<u8>, event: &Event<'_>) -> Result<(), Error> {
-    buf.extend_from_slice(br#"{"time":"#);
-    serde_json::to_writer(&mut *buf, &event.time)?;
-    buf.extend_from_slice(br#","name":"#);
-    serde_json::to_writer(&mut *buf, event.name)?;
-    buf.extend_from_slice(br#","body":{"#);
-    for (index, (key, value)) in event.body.unique().enumerate() {
-        if index > 0 {
-            buf.push(b',');
-        }
-        serde_json::to_writer(&mut *buf, key)?;
-        buf.push(b':');
-        write_value(buf, value);
-    }
-    buf.extend_from_slice(br#"},"source":"#);
-    serde_json::to_writer(&mut *buf, &event.source)?;
-    buf.extend_from_slice(br#","context":"#);
-    serde_json::to_writer(&mut *buf, event.context)?;
-    buf.extend_from_slice(b"}\n");
-    Ok(())
 }

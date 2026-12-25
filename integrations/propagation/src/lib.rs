@@ -16,11 +16,11 @@
 #![forbid(unsafe_code)]
 
 pub use baggage::Baggage;
-use monotelemetry::Event;
-use monotelemetry::Scope;
-use monotelemetry::Sink;
-use monotelemetry::scopes;
-use monotelemetry::scopes::Key;
+use monotelemetry_core::Event;
+use monotelemetry_core::Scope;
+use monotelemetry_core::Sink;
+use monotelemetry_core::scopes;
+use monotelemetry_core::scopes::Key;
 
 #[cfg(feature = "actix")]
 mod actix;
@@ -134,7 +134,7 @@ impl Propagator {
 }
 
 fn active_trace_id() -> Option<String> {
-    #[cfg(feature = "otel")]
+    #[cfg(feature = "opentelemetry")]
     {
         use opentelemetry::trace::TraceContextExt as _;
         opentelemetry::Context::map_current(|cx| {
@@ -143,7 +143,7 @@ fn active_trace_id() -> Option<String> {
             id.is_valid().then(|| id.trace_id().to_string())
         })
     }
-    #[cfg(not(feature = "otel"))]
+    #[cfg(not(feature = "opentelemetry"))]
     None
 }
 

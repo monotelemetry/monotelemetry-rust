@@ -29,8 +29,9 @@ version = "0.1.0"
 [workspace.dependencies]
 # Workspace dependencies
 baggage = { default-features = false, git = "https://github.com/monotelemetry/baggage.git", rev = "d505912d14aadde5767fad1e6cf63296aeeb29f3" }
-monotelemetry = { version = "0.1.0", path = "libs/core" }
+monotelemetry = { version = "0.1.0", path = "libs/monotelemetry" }
 monotelemetry-batch = { version = "0.1.0", path = "libs/batch" }
+monotelemetry-core = { version = "0.1.0", path = "libs/core" }
 monotelemetry-log = { version = "0.1.0", path = "integrations/log" }
 monotelemetry-macros = { version = "0.1.0", path = "libs/macros" }
 monotelemetry-opentelemetry = { version = "0.1.0", path = "integrations/opentelemetry" }

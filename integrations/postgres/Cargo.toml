@@ -33,13 +33,14 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
-monotelemetry = { workspace = true }
 monotelemetry-batch = { workspace = true }
+monotelemetry-core = { workspace = true }
 pqb = { workspace = true }
 sqlx = { workspace = true }
 tokio = { workspace = true, features = ["rt", "time"] }
 
 [dev-dependencies]
+monotelemetry = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt"] }
 
