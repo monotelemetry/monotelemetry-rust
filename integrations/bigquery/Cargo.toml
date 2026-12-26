@@ -34,8 +34,8 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
 gcp_auth = { workspace = true }
+monotelemetry = { workspace = true }
 monotelemetry-batch = { workspace = true }
-monotelemetry-core = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["rt", "time", "net"] }
@@ -43,7 +43,6 @@ ureq = { workspace = true }
 
 [dev-dependencies]
 axum = { workspace = true, features = ["http1", "tokio"] }
-monotelemetry = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]

@@ -16,7 +16,7 @@ use std::pin::Pin;
 use std::task::Context;
 use std::task::Poll;
 
-use monotelemetry_core::scopes::Scope;
+use monotelemetry::scopes::Scope;
 
 pin_project_lite::pin_project! {
     pub struct ScopedBody<B> {

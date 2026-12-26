@@ -19,12 +19,12 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use monotelemetry_core::__private::warn;
-use monotelemetry_core::Drain;
-use monotelemetry_core::Event;
-use monotelemetry_core::Scope;
-use monotelemetry_core::Sink;
-use monotelemetry_core::Value;
+use monotelemetry::__private::warn;
+use monotelemetry::Drain;
+use monotelemetry::Event;
+use monotelemetry::Scope;
+use monotelemetry::Sink;
+use monotelemetry::Value;
 pub use scopedb_client;
 use scopedb_client::AppendFailurePolicy;
 use scopedb_client::AppendOutcome;

@@ -18,10 +18,10 @@ use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
+use monotelemetry::Drain;
+use monotelemetry::Event;
+use monotelemetry::Sink;
 use monotelemetry_batch::Batch;
-use monotelemetry_core::Drain;
-use monotelemetry_core::Event;
-use monotelemetry_core::Sink;
 use pqb::query::Insert;
 use serde_json::Value;
 pub use sqlx;

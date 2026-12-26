@@ -18,9 +18,9 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use monotelemetry_core::__private::Origin;
-use monotelemetry_core::Event;
-use monotelemetry_core::Sink;
+use monotelemetry::__private::Origin;
+use monotelemetry::Event;
+use monotelemetry::Sink;
 pub use opentelemetry;
 use opentelemetry::InstrumentationScope;
 use opentelemetry::Key;
@@ -133,7 +133,7 @@ impl Sink for OpenTelemetrySink {
     fn emit(&self, event: &Event<'_>) {
         const MAX_DEPTH: u8 = 24;
 
-        let origin = monotelemetry_core::__private::origin();
+        let origin = monotelemetry::__private::origin();
         if matches!(origin, Origin::Log { .. })
             && std::thread::current().name() == Some("reqwest-internal-sync-runtime")
         {

@@ -34,11 +34,8 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
 log = { workspace = true, features = ["kv_serde"] }
-monotelemetry-core = { workspace = true }
-serde_json = { workspace = true }
-
-[dev-dependencies]
 monotelemetry = { workspace = true }
+serde_json = { workspace = true }
 
 [lints]
 workspace = true

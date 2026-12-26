@@ -30,7 +30,6 @@ version = "0.1.0"
 # Workspace dependencies
 monotelemetry = { version = "0.1.0", path = "libs/monotelemetry" }
 monotelemetry-batch = { version = "0.1.0", path = "libs/batch" }
-monotelemetry-core = { version = "0.1.0", path = "libs/core" }
 monotelemetry-log = { version = "0.1.0", path = "integrations/log" }
 monotelemetry-macros = { version = "0.1.0", path = "libs/macros" }
 monotelemetry-opentelemetry = { version = "0.1.0", path = "integrations/opentelemetry" }

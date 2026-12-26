@@ -17,9 +17,9 @@ use monotelemetry::Emitter;
 use monotelemetry::MemorySink;
 
 mod library {
-    use monotelemetry_core::Context;
-    use monotelemetry_core::Fields;
-    use monotelemetry_core::Scope;
+    use monotelemetry::Context;
+    use monotelemetry::Fields;
+    use monotelemetry::Scope;
 
     pub fn record() {
         Scope::current().emit("library.called", Fields(&[]));

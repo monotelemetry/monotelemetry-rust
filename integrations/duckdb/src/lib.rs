@@ -18,10 +18,10 @@ use std::io;
 
 pub use duckdb;
 use duckdb::Connection;
+use monotelemetry::Drain;
+use monotelemetry::Event;
+use monotelemetry::Sink;
 use monotelemetry_batch::Batch;
-use monotelemetry_core::Drain;
-use monotelemetry_core::Event;
-use monotelemetry_core::Sink;
 
 #[derive(Clone)]
 pub struct DuckDBSink {

@@ -135,7 +135,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 | Crate                         | Path                         | Purpose                                                                                 |
 | :---------------------------- | :--------------------------- | :-------------------------------------------------------------------------------------- |
-| `monotelemetry`               | `libs/core`                  | Core event model, `Emitter`, `Scope`, `Value`, `Sink`, built-in sinks, `event!`.        |
+| `monotelemetry`               | `libs/monotelemetry`         | Core event model, `Emitter`, `Scope`, `Value`, `Sink`, built-in sinks, `event!`.        |
 | `monotelemetry-opentelemetry` | `integrations/opentelemetry` | Log export (`OpenTelemetrySink`) and span capture (`SpanEvents`).                       |
 | `monotelemetry-bigquery`      | `integrations/bigquery`      | Batched BigQuery writes and table schema (`BigQuerySink`).                              |
 | `monotelemetry-clickhouse`    | `integrations/clickhouse`    | Batched event sink and table schema for ClickHouse (`ClickHouseSink`).                  |

@@ -14,40 +14,65 @@
 
 #![forbid(unsafe_code)]
 
-pub use monotelemetry_core::Context;
-pub use monotelemetry_core::Drain;
-pub use monotelemetry_core::Emitter;
-pub use monotelemetry_core::EmitterBuilder;
-pub use monotelemetry_core::Event;
-pub use monotelemetry_core::Fields;
-pub use monotelemetry_core::OwnedEvent;
-pub use monotelemetry_core::Scope;
-pub use monotelemetry_core::ScopeGuard;
-pub use monotelemetry_core::Scoped;
-pub use monotelemetry_core::ScopedExt;
-pub use monotelemetry_core::SetGlobalEmitterError;
-pub use monotelemetry_core::Sink;
-pub use monotelemetry_core::Timestamp;
-pub use monotelemetry_core::Value;
-pub use monotelemetry_core::ValueVisitor;
-pub use monotelemetry_core::debug;
-pub use monotelemetry_core::display;
-pub use monotelemetry_core::scopes;
+pub use jiff::Timestamp;
+pub use scopes;
+pub use scopes::ScopeGuard;
+pub use scopes::Scoped;
+pub use scopes::ScopedExt;
 
 #[doc(hidden)]
 pub mod __private {
-    pub use monotelemetry_core::__private::*;
     pub use monotelemetry_macros::__fields;
+
+    pub use crate::emitter::PendingEvent;
+    pub use crate::emitter::emit_at;
+    pub use crate::emitter::emit_record;
+    pub use crate::emitter::emit_static;
+    pub use crate::scope::Origin;
+    pub use crate::scope::current_or_parent;
+    pub use crate::scope::origin;
+    pub use crate::sink::Route;
+    pub use crate::sink::warn;
+    pub use crate::value::ToValue;
+    pub use crate::value::Wrap;
 }
 
+mod builtin;
+pub use self::builtin::FilterSink;
+pub use self::builtin::FnSink;
+pub use self::builtin::JsonSink;
+pub use self::builtin::MemorySink;
+pub use self::builtin::MultiSink;
+pub use self::builtin::NameFilterSink;
+pub use self::builtin::TerminalSink;
+
+mod context;
+pub use self::context::Context;
+
+mod emitter;
+pub use self::emitter::Emitter;
+pub use self::emitter::EmitterBuilder;
+pub use self::emitter::SetGlobalEmitterError;
+
+mod event;
+pub use self::event::Event;
+pub use self::event::Fields;
+pub use self::event::OwnedEvent;
+
+mod scope;
+pub use self::scope::Scope;
+
 mod sink;
-pub use self::sink::FilterSink;
-pub use self::sink::FnSink;
-pub use self::sink::JsonSink;
-pub use self::sink::MemorySink;
-pub use self::sink::MultiSink;
-pub use self::sink::NameFilterSink;
-pub use self::sink::TerminalSink;
+pub use self::sink::Drain;
+pub use self::sink::Sink;
+
+mod value;
+pub use self::value::Value;
+pub use self::value::debug;
+pub use self::value::display;
+
+mod visit;
+pub use self::visit::ValueVisitor;
 
 mod json;
 mod macros;

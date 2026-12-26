@@ -33,17 +33,20 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
-blocking = ["monotelemetry-core/blocking"]
+blocking = ["dep:futures-executor"]
 
 [dependencies]
-monotelemetry-core = { workspace = true }
+baggage = { workspace = true, features = ["serde"] }
+erased-serde = { workspace = true }
+futures-executor = { workspace = true, optional = true }
+jiff = { workspace = true }
 monotelemetry-macros = { workspace = true }
-serde = { workspace = true }
+scopes = { workspace = true, features = ["stream"] }
+serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
+smallvec = { workspace = true }
 
 [dev-dependencies]
-baggage = { workspace = true, features = ["serde"] }
-serde = { workspace = true, features = ["derive"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync"] }
 tokio-stream = { workspace = true }
 

@@ -16,13 +16,13 @@
 #![forbid(unsafe_code)]
 
 pub use baggage::Baggage;
-use monotelemetry_core::__private::Route;
-use monotelemetry_core::Drain;
-use monotelemetry_core::Event;
-use monotelemetry_core::Scope;
-use monotelemetry_core::Sink;
-use monotelemetry_core::scopes;
-use monotelemetry_core::scopes::Key;
+use monotelemetry::__private::Route;
+use monotelemetry::Drain;
+use monotelemetry::Event;
+use monotelemetry::Scope;
+use monotelemetry::Sink;
+use monotelemetry::scopes;
+use monotelemetry::scopes::Key;
 
 #[cfg(feature = "actix")]
 mod actix;

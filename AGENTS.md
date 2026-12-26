@@ -6,7 +6,7 @@ This document is the single source of truth for workspace structure, development
 
 | Directory              | Package(s)                      | Purpose                                                                                                                                                                    |
 | :--------------------- | :------------------------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `libs/core`            | `monotelemetry`                 | Core library: `Emitter`, `Scope`, `Event`, `Fields`, `Value`, `Sink`, built-in sinks, and `event!`.                                                                        |
+| `libs/monotelemetry`   | `monotelemetry`                 | Core library: `Emitter`, `Scope`, `Event`, `Fields`, `Value`, `Sink`, built-in sinks, and `event!`.                                                                        |
 | `libs/macros`          | `monotelemetry-macros`          | Zero-dependency procedural macro field parser backing `monotelemetry::event!`.                                                                                             |
 | `libs/batch`           | `monotelemetry-batch`           | Shared worker for batched database sinks.                                                                                                                                  |
 | `integrations/*`       | `monotelemetry-*`               | Ecosystem bridges (`log`, `tracing`), W3C propagation (`propagation`) and sinks (`bigquery`, `clickhouse`, `duckdb`, `opentelemetry`, `postgres`, `scopedb`, `snowflake`). |

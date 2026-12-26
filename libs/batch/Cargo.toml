@@ -34,11 +34,10 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
 flume = { workspace = true }
-monotelemetry-core = { workspace = true }
+monotelemetry = { workspace = true }
 tokio = { workspace = true, features = ["sync"] }
 
 [dev-dependencies]
-monotelemetry = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "time"] }
 
 [lints]

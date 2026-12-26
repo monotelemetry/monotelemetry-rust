@@ -24,12 +24,12 @@ use std::time::Instant;
 use flume::RecvTimeoutError;
 use flume::Sender;
 use flume::TrySendError;
-use monotelemetry_core::__private::warn;
-use monotelemetry_core::Drain;
-use monotelemetry_core::Event;
-use monotelemetry_core::OwnedEvent;
-use monotelemetry_core::Scope;
-use monotelemetry_core::Sink;
+use monotelemetry::__private::warn;
+use monotelemetry::Drain;
+use monotelemetry::Event;
+use monotelemetry::OwnedEvent;
+use monotelemetry::Scope;
+use monotelemetry::Sink;
 use tokio::sync::oneshot;
 use tokio::sync::watch;
 

@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use monotelemetry_core::Scope;
-use monotelemetry_core::ScopedExt;
+use monotelemetry::Scope;
+use monotelemetry::ScopedExt;
 use poem::Endpoint;
 use poem::IntoResponse;
 use poem::Middleware;

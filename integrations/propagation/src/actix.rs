@@ -30,9 +30,9 @@ use actix_web::dev::ServiceRequest;
 use actix_web::dev::ServiceResponse;
 use actix_web::dev::Transform;
 use awc::ConnectRequest;
-use monotelemetry_core::Scope;
-use monotelemetry_core::Scoped;
-use monotelemetry_core::ScopedExt;
+use monotelemetry::Scope;
+use monotelemetry::Scoped;
+use monotelemetry::ScopedExt;
 
 use crate::Propagator;
 use crate::ScopedBody;

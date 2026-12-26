@@ -21,9 +21,9 @@ use std::task::ready;
 use http::Request;
 use http::Response;
 use http_body::Body;
-use monotelemetry_core::Scope;
-use monotelemetry_core::Scoped;
-use monotelemetry_core::ScopedExt;
+use monotelemetry::Scope;
+use monotelemetry::Scoped;
+use monotelemetry::ScopedExt;
 use tower_layer::Layer;
 use tower_service::Service;
 
