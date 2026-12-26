@@ -155,9 +155,8 @@ async fn binds_the_table_and_typed_events_in_one_insert() {
         ])
     );
     assert!(requests.try_recv().is_err());
-    assert_eq!(sink.dropped(), 0);
     sink.emit(&event());
-    assert_eq!(sink.dropped(), 1);
+    assert!(sink.flush().await.is_err());
 }
 
 #[tokio::test]

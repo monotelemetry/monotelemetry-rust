@@ -42,6 +42,7 @@ pub mod __private {
 
 mod sink;
 pub use self::sink::FilterSink;
+pub use self::sink::FnSink;
 pub use self::sink::JsonSink;
 pub use self::sink::MemorySink;
 pub use self::sink::MultiSink;

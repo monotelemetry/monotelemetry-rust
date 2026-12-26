@@ -50,6 +50,5 @@ async fn writes_to_an_existing_table() -> Result<(), Box<dyn std::error::Error>>
         monotelemetry::event!("notification.sent", recipient_id = "U8");
     }
     sink.shutdown().await?;
-    assert_eq!(sink.dropped(), 0);
     Ok(())
 }

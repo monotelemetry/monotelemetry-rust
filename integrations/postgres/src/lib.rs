@@ -64,10 +64,6 @@ impl PostgresSink {
     pub async fn shutdown(&self) -> io::Result<()> {
         self.batch.shutdown().await
     }
-
-    pub fn dropped(&self) -> u64 {
-        self.batch.dropped()
-    }
 }
 
 impl Sink for PostgresSink {

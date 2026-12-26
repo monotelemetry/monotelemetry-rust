@@ -59,7 +59,6 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
         log::warn!(target: "comments", "moderation pending");
     }
     sink.flush().await?;
-    assert_eq!(sink.stats().committed_rows, 2);
     let propagator = Propagator::new();
     let headers = propagator.inject(&comments);
     let indexer = emitter("indexer").scope();
@@ -71,8 +70,6 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
         tracing::info!(name: "comment.indexed", tokens = 12);
     }
     sink.shutdown().await?;
-    assert_eq!(sink.stats().committed_rows, 5);
-    assert_eq!(sink.stats().committed_rows, 5);
     let rows = client
         .query(format!(
             "FROM {} WHERE context['run_id'] = '{run_id}' SELECT time, name, body, source, context",

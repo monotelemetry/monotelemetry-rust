@@ -24,7 +24,6 @@ use monotelemetry::Emitter;
 use monotelemetry::MemorySink;
 use monotelemetry_propagation::TraceIdSink;
 use monotelemetry_scopedb::ScopeDBSink;
-use monotelemetry_scopedb::scopedb_client::AppendDeliveryOutcome;
 use monotelemetry_scopedb::scopedb_client::CatalogTable;
 use monotelemetry_scopedb::scopedb_client::Client;
 use monotelemetry_scopedb::scopedb_client::Table;
@@ -114,8 +113,8 @@ async fn sends_active_trace_ids_without_overwriting_explicit_context() {
         monotelemetry::event!("comment.restored");
     }
     sink.shutdown().await.unwrap();
-    assert_eq!(sink.stats().committed_rows, 3);
     let rows = received.try_recv().unwrap();
+    assert_eq!(rows.len(), 3);
     assert_eq!(
         rows[0]["context"],
         json!({"trace_id": "0000000000000000000000000000002a"})
@@ -143,10 +142,8 @@ async fn writes_typed_events_and_isolates_oversized_integers() {
         monotelemetry::event!("comment.ranked", stats, id = u64::MAX, max = i64::MAX);
     }
     sink.flush().await.unwrap();
-    let report = sink.stats().last_report.unwrap();
-    assert_eq!(report.outcome, AppendDeliveryOutcome::Succeeded);
-    assert_eq!(report.committed_rows, 2);
     let rows = received.try_recv().unwrap();
+    assert_eq!(rows.len(), 2);
     let originals = memory.take();
     assert_eq!(rows[0], serde_json::to_value(&originals[0]).unwrap());
     assert_eq!(rows[0]["source"]["service"], "comments");
@@ -161,7 +158,7 @@ async fn writes_typed_events_and_isolates_oversized_integers() {
     );
     assert_eq!(originals[1].body["stats"]["ids"][1], u64::MAX);
     sink.shutdown().await.unwrap();
-    assert_eq!(sink.stats().last_report.unwrap().accepted_rows, 0);
+    assert!(received.try_recv().is_err());
 }
 
 #[tokio::test]
@@ -184,12 +181,9 @@ async fn reports_a_missing_table_without_creating_it() {
     let sink = ScopeDBSink::new(table).unwrap();
     let emitter = Emitter::builder().sink(sink.clone()).build();
     monotelemetry::event!(emitter, "comment.posted");
-    sink.shutdown().await.unwrap_err();
-    let report = sink.stats().last_report.unwrap();
-    assert_eq!(report.failed_rows, 1);
-    assert_eq!(report.committed_rows, 0);
-    let failure = sink.stats().last_failure.unwrap();
-    assert_eq!(failure.error.http_status(), Some(StatusCode::NOT_FOUND));
+    let error = sink.shutdown().await.unwrap_err().to_string();
+    assert!(error.contains("1 failed"));
+    assert!(error.contains("404"));
     let (method, uri) = requests.try_recv().unwrap();
     assert_eq!(method, Method::POST);
     assert!(uri.path().ends_with("/tables/missing/ingest"));
@@ -219,16 +213,12 @@ async fn reports_losses_without_replaying_ambiguous_batches_or_stopping() {
     let sink = ScopeDBSink::new(table).unwrap();
     let emitter = Emitter::builder().sink(sink.clone()).build();
     monotelemetry::event!(emitter, "refused");
-    sink.flush().await.unwrap_err();
-    let refused = sink.stats().last_report.unwrap();
-    assert_eq!(refused.failed_rows, 1);
-    assert_eq!(refused.ambiguous_rows, 0);
+    let refused = sink.flush().await.unwrap_err().to_string();
+    assert!(refused.contains("1 failed"));
     monotelemetry::event!(emitter, "unknown");
-    sink.flush().await.unwrap_err();
-    let unknown = sink.stats().last_report.unwrap();
-    assert_eq!(unknown.outcome, AppendDeliveryOutcome::Ambiguous);
-    assert_eq!(unknown.ambiguous_rows, 1);
-    assert_eq!(unknown.retries, 0);
+    let unknown = sink.flush().await.unwrap_err().to_string();
+    assert!(unknown.contains("1 unconfirmed"));
+    assert!(!unknown.contains("1 failed"));
     monotelemetry::event!(emitter, "ok");
     sink.shutdown().await.unwrap();
     sink.clone().shutdown().await.unwrap();
@@ -237,11 +227,7 @@ async fn reports_losses_without_replaying_ambiguous_batches_or_stopping() {
     }
     assert!(received.try_recv().is_err());
     monotelemetry::event!(emitter, "too.late");
-    let stats = sink.stats();
-    assert_eq!(stats.failed_rows, 1);
-    assert_eq!(stats.ambiguous_rows, 1);
-    assert_eq!(stats.committed_rows, 1);
-    assert_eq!(stats.dropped_by_reason.closed, 1);
+    assert!(received.try_recv().is_err());
 }
 
 #[tokio::test]
@@ -255,18 +241,13 @@ async fn bounds_pending_bytes_and_finishes_after_a_cancelled_shutdown() {
         monotelemetry::event!("overflow", data = "x".repeat(4 * 1024 * 1024));
         monotelemetry::event!("too.large", data = "x".repeat(8 * 1024 * 1024));
     }
-    let drops = sink.stats().dropped_by_reason;
-    assert_eq!(drops.buffer_full, 1);
-    assert_eq!(drops.record_too_large, 1);
     let wait = tokio::time::timeout(Duration::from_millis(10), sink.shutdown()).await;
     assert!(wait.is_err());
-    sink.shutdown().await.unwrap_err();
-    let report = sink.stats().last_report.unwrap();
-    assert_eq!(report.dropped_rows, 2);
-    assert_eq!(report.ambiguous_rows, 1);
-    assert_eq!(report.retries, 0);
+    let error = sink.shutdown().await.unwrap_err().to_string();
+    assert!(error.contains("2 dropped"));
+    assert!(error.contains("1 unconfirmed"));
     assert_eq!(received.try_recv().unwrap()[0]["name"], "timeout");
-    assert_eq!(sink.stats().pending_rows, 0);
+    assert!(received.try_recv().is_err());
 }
 
 #[tokio::test]
@@ -274,21 +255,13 @@ async fn a_full_stream_keeps_queued_events_and_drops_the_newest() {
     let (table, mut received) = receiver().await;
     let sink = ScopeDBSink::new(table).unwrap();
     let emitter = Emitter::builder().sink(sink.clone()).build();
-    let rejected = 'filled: {
+    {
         let _emitter = emitter.bind();
-        for index in 0_u64..8192 {
+        for index in 0_u64..4096 {
             monotelemetry::event!("queued", index);
-            if sink.stats().dropped_by_reason.buffer_full > 0 {
-                break 'filled index;
-            }
         }
-        panic!("stream did not fill");
-    };
-    assert!(rejected >= 2048);
-    sink.shutdown().await.unwrap_err();
-    let report = sink.stats().last_report.unwrap();
-    assert_eq!(report.dropped_rows, 1);
-    assert_eq!(report.committed_rows, rejected);
+    }
+    let error = sink.shutdown().await.unwrap_err().to_string();
     let mut indices = Vec::new();
     while let Ok(batch) = received.try_recv() {
         assert!(batch.len() <= 256);
@@ -297,5 +270,8 @@ async fn a_full_stream_keeps_queued_events_and_drops_the_newest() {
         }
     }
     indices.sort_unstable();
-    assert!(indices.into_iter().eq(0..rejected));
+    let committed = indices.len() as u64;
+    assert!((2048..4096).contains(&committed));
+    assert!(error.contains(&format!("{} dropped", 4096 - committed)));
+    assert!(indices.into_iter().eq(0..committed));
 }

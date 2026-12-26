@@ -167,10 +167,6 @@ impl BigQuerySink {
     pub async fn shutdown(&self) -> io::Result<()> {
         self.batch.shutdown().await
     }
-
-    pub fn dropped(&self) -> u64 {
-        self.batch.dropped()
-    }
 }
 
 fn send(agent: &Agent, url: &str, auth: &HeaderValue, payload: &mut Vec<u8>) -> io::Result<()> {

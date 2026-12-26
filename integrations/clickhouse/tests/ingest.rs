@@ -116,12 +116,11 @@ async fn writes_typed_rows_with_credentials_only_in_headers() {
     assert_eq!(query, "SELECT 1");
     sink.shutdown().await.unwrap();
     assert!(requests.try_recv().is_err());
-    assert_eq!(sink.dropped(), 0);
     {
         let _scope = scope.enter();
         monotelemetry::event!("too.late");
     }
-    assert_eq!(sink.dropped(), 1);
+    assert!(sink.flush().await.is_err());
 }
 
 #[tokio::test]

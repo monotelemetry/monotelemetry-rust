@@ -1244,3 +1244,65 @@ async fn emitter_flushes_buffered_json_writers() {
     let record: OwnedEvent = serde_json::from_slice(&output.0.lock().unwrap()).unwrap();
     assert_eq!(record.name, "file.saved");
 }
+
+#[tokio::test]
+async fn synchronous_writer_failures_surface_once_without_interrupting_other_sinks() {
+    let records = monotelemetry::MemorySink::new();
+    let callback = monotelemetry::FnSink::new(|event| {
+        if event.name == "file.rejected" {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(())
+    });
+    let app = Emitter::builder().sink((callback, records.clone())).build();
+    monotelemetry::event!(app, "file.rejected");
+    monotelemetry::event!(app, "file.saved");
+    assert_eq!(
+        app.flush().await.unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    app.flush().await.unwrap();
+    assert_eq!(records.take().len(), 2);
+    monotelemetry::event!(app, "file.rejected");
+    assert_eq!(
+        app.shutdown().await.unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+
+    let writer = io::Cursor::new(vec![0_u8; 1].into_boxed_slice());
+    let app = Emitter::builder().sink(JsonSink::new(writer)).build();
+    monotelemetry::event!(app, "file.saved");
+    assert_eq!(
+        app.shutdown().await.unwrap_err().kind(),
+        io::ErrorKind::WriteZero
+    );
+}
+
+#[tokio::test]
+async fn flushing_a_writer_is_suppressed_and_keeps_other_failures_visible() {
+    struct Writer;
+    impl io::Write for Writer {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            monotelemetry::event!("writer.flush");
+            Err(io::Error::other("flush failed"))
+        }
+    }
+    let memory = MemorySink::new();
+    let app = Emitter::builder()
+        .sink(memory.clone())
+        .sink(JsonSink::new(Writer))
+        .sink(monotelemetry::FnSink::new(|_| {
+            Err(io::Error::other("callback failed"))
+        }))
+        .build();
+    let _guard = app.bind();
+    monotelemetry::event!("original");
+    let message = app.flush().await.unwrap_err().to_string();
+    assert!(message.contains("flush failed"));
+    assert!(message.contains("callback failed"));
+    assert_eq!(memory.take().len(), 1);
+}

@@ -69,7 +69,14 @@ async fn reports_each_write_failure_and_keeps_accepting_events() {
     .unwrap();
     let emitter = Emitter::builder().sink(batch.clone()).build();
     monotelemetry::event!(emitter, "comment.posted");
-    assert_eq!(batch.flush().await.unwrap_err().to_string(), "rejected");
+    assert!(
+        batch
+            .flush()
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("rejected")
+    );
     monotelemetry::event!(emitter, "comment.indexed");
     batch.flush().await.unwrap();
     monotelemetry::event!(emitter, "comment.deleted");
@@ -81,8 +88,6 @@ async fn reports_each_write_failure_and_keeps_accepting_events() {
         batch.flush().await.unwrap_err().kind(),
         io::ErrorKind::BrokenPipe
     );
-    monotelemetry::event!(emitter, "too.late");
-    assert_eq!(batch.dropped(), 1);
 }
 
 #[tokio::test]
@@ -114,7 +119,6 @@ async fn slow_writer_bounds_the_queue_and_drains_after_cancelled_shutdown() {
             monotelemetry::event!("comment.indexed", i);
         }
     }
-    assert_eq!(batch.dropped(), 1);
     let limit = Duration::from_millis(20);
     assert!(timeout(limit, batch.flush()).await.is_err());
     assert!(timeout(limit, batch.shutdown()).await.is_err());
@@ -122,7 +126,13 @@ async fn slow_writer_bounds_the_queue_and_drains_after_cancelled_shutdown() {
     let result = timeout(Duration::from_secs(5), batch.shutdown())
         .await
         .unwrap();
-    assert_eq!(result.unwrap_err().to_string(), "dropped 1 events");
+    let error = result.unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    assert!(
+        error
+            .to_string()
+            .contains("1 dropped because the queue was full")
+    );
     assert_eq!(received.try_iter().sum::<usize>(), 2048);
 }
 
@@ -139,13 +149,45 @@ async fn emitter_drains_all_outputs_after_a_failure() {
         .sink((bad, NameFilterSink::new(good.clone(), |_| true)))
         .build();
     monotelemetry::event!(app, "comment.posted");
-    assert_eq!(app.flush().await.unwrap_err().to_string(), "rejected");
+    assert!(
+        app.flush()
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("rejected")
+    );
     assert_eq!(received.try_recv().unwrap(), "comment.posted");
     monotelemetry::event!(app, "comment.indexed");
-    assert_eq!(app.shutdown().await.unwrap_err().to_string(), "rejected");
+    assert!(
+        app.shutdown()
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("rejected")
+    );
     assert_eq!(received.try_recv().unwrap(), "comment.indexed");
     assert_eq!(
         good.flush().await.unwrap_err().kind(),
         io::ErrorKind::BrokenPipe
     );
+}
+
+#[tokio::test]
+async fn reports_rejections_and_write_errors_together_once() {
+    let batch = Batch::new("test-writer", |_| Err(io::ErrorKind::TimedOut.into())).unwrap();
+    let copy = batch.clone();
+    let app = Emitter::builder()
+        .sink(monotelemetry::FnSink::new(move |event| {
+            copy.emit_checked(event, |row| row.name != "invalid");
+            Ok(())
+        }))
+        .build();
+    monotelemetry::event!(app, "invalid");
+    monotelemetry::event!(app, "valid");
+    let error = batch.flush().await.unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    let message = error.to_string();
+    assert!(message.contains("1 invalid"));
+    assert!(message.contains("unconfirmed writes: 1"));
+    batch.shutdown().await.unwrap();
 }

@@ -103,7 +103,6 @@ async fn postgres_round_trip() {
         }
     }
     sink.shutdown().await.unwrap();
-    assert_eq!(sink.dropped(), 0);
     let count: i64 =
         sqlx::query_scalar("SELECT count(DISTINCT body->>'index') FROM pg_temp.events")
             .fetch_one(&pool)
@@ -116,9 +115,10 @@ async fn postgres_round_trip() {
     monotelemetry::event!(emitter, "index.started");
     monotelemetry::event!(emitter, "index.raw", files = ["a\0b"]);
     monotelemetry::event!(emitter, "index.finished", text = r"\u0000");
-    assert!(sink.flush().await.is_err());
-    assert_eq!(sink.dropped(), 1);
-    sink.shutdown().await.unwrap();
+    let err = sink.flush().await.unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    assert!(err.to_string().contains("1 invalid"));
+    emitter.shutdown().await.unwrap();
     let rows: Vec<(String, Option<String>)> = sqlx::query_as(
         "SELECT name, body->>'text' FROM pg_temp.events WHERE name LIKE 'index.%' ORDER BY name",
     )

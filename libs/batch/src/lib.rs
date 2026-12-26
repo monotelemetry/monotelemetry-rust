@@ -38,8 +38,14 @@ pub struct Batch(Arc<State>);
 
 struct State {
     queue: Mutex<Option<Sender<Message>>>,
-    dropped: Arc<AtomicU64>,
+    drops: Arc<Drops>,
     finished: watch::Receiver<Option<io::Result<()>>>,
+}
+
+#[derive(Default)]
+struct Drops {
+    rejected: AtomicU64,
+    overflow: AtomicU64,
 }
 
 enum Message {
@@ -54,25 +60,21 @@ impl Batch {
     ) -> io::Result<Self> {
         let (tx, rx) = flume::bounded(2048);
         let (done, finished) = watch::channel(None);
-        let dropped = Arc::new(AtomicU64::new(0));
+        let drops = Arc::new(Drops::default());
         let state = State {
             queue: Mutex::new(Some(tx)),
-            dropped: dropped.clone(),
+            drops: drops.clone(),
             finished,
         };
         thread::Builder::new()
             .name(thread_name.into())
             .spawn(move || {
                 Scope::suppress(|| {
-                    let result = run(rx, &dropped, write);
+                    let result = run(rx, thread_name, &drops, write);
                     let _ = done.send(Some(result));
                 });
             })?;
         Ok(Self(Arc::new(state)))
-    }
-
-    pub fn dropped(&self) -> u64 {
-        self.0.dropped.load(Ordering::Relaxed)
     }
 
     pub async fn flush(&self) -> io::Result<()> {
@@ -101,16 +103,15 @@ impl Batch {
     pub fn emit_checked(&self, event: &Event<'_>, accepts: impl FnOnce(&OwnedEvent) -> bool) {
         let row = event.to_owned();
         if !accepts(&row) {
-            self.0.dropped.fetch_add(1, Ordering::Relaxed);
+            self.0.drops.rejected.fetch_add(1, Ordering::Relaxed);
             return;
         }
         let queue = self.0.queue.lock().unwrap();
         if let Some(queue) = &*queue
-            && queue.try_send(Message::Row(row)).is_ok()
+            && queue.try_send(Message::Row(row)).is_err()
         {
-            return;
+            self.0.drops.overflow.fetch_add(1, Ordering::Relaxed);
         }
-        self.0.dropped.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -132,7 +133,8 @@ impl Sink for Batch {
 
 fn run(
     rx: flume::Receiver<Message>,
-    dropped: &AtomicU64,
+    name: &str,
+    drops: &Drops,
     mut write: impl FnMut(&[OwnedEvent]) -> io::Result<()>,
 ) -> io::Result<()> {
     const ROWS: usize = 256;
@@ -140,7 +142,7 @@ fn run(
     let mut rows = Vec::with_capacity(ROWS);
     let mut deadline = Instant::now();
     let mut failure = None;
-    let mut reported = 0;
+    let mut failed = 0;
     loop {
         let next = if rows.is_empty() {
             rx.recv().map_err(RecvTimeoutError::from)
@@ -165,31 +167,48 @@ fn run(
         if !rows.is_empty()
             && let Err(error) = write(&rows)
         {
+            failed += rows.len();
             failure.get_or_insert(error);
         }
         rows.clear();
-        let total = dropped.load(Ordering::Relaxed);
-        if closed {
-            return report(failure, total - reported);
+        if !closed && barrier.is_none() {
+            continue;
         }
-        if let Some(reply) = barrier {
-            let result = report(failure.take(), total - reported);
-            match reply.send(result) {
-                Ok(()) => reported = total,
-                Err(result) => failure = result.err(),
-            }
+        let rejected = drops.rejected.load(Ordering::Relaxed);
+        let overflow = drops.overflow.load(Ordering::Relaxed);
+        let mut reasons = Vec::new();
+        if rejected > 0 {
+            reasons.push(format!("{rejected} invalid or oversized"));
+        }
+        if overflow > 0 {
+            reasons.push(format!("{overflow} dropped because the queue was full"));
+        }
+        if let Some(error) = &failure {
+            reasons.push(format!("unconfirmed writes: {failed} ({error})"));
+        }
+        let result = if reasons.is_empty() {
+            Ok(())
+        } else {
+            let kind = match &failure {
+                Some(error) => error.kind(),
+                None if rejected > 0 => io::ErrorKind::InvalidData,
+                None => io::ErrorKind::WouldBlock,
+            };
+            Err(io::Error::new(
+                kind,
+                format!("{name}: {}", reasons.join(", ")),
+            ))
+        };
+        let Some(reply) = barrier else {
+            return result;
+        };
+        if reply.send(result).is_ok() {
+            failure = None;
+            failed = 0;
+            drops.rejected.fetch_sub(rejected, Ordering::Relaxed);
+            drops.overflow.fetch_sub(overflow, Ordering::Relaxed);
         }
     }
-}
-
-fn report(failure: Option<io::Error>, dropped: u64) -> io::Result<()> {
-    if let Some(error) = failure {
-        return Err(error);
-    }
-    if dropped > 0 {
-        return Err(io::Error::other(format!("dropped {dropped} events")));
-    }
-    Ok(())
 }
 
 fn closed() -> io::Error {

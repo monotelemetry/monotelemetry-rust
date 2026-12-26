@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::future::poll_fn;
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -19,6 +20,7 @@ use std::sync::Arc;
 use smallvec::SmallVec;
 
 use crate::Event;
+use crate::Scope;
 
 #[derive(Default)]
 pub struct Route(SmallVec<[usize; 4]>);
@@ -69,11 +71,23 @@ impl<'a> Drain<'a> {
     }
 
     pub(crate) async fn run(self) -> io::Result<()> {
-        let mut result = Ok(());
-        for (_, task) in self.pending {
-            result = result.and(task.await);
+        let mut errors = Vec::new();
+        for (_, mut task) in self.pending {
+            if let Err(error) = poll_fn(|cx| Scope::suppress(|| task.as_mut().poll(cx))).await {
+                errors.push(error);
+            }
         }
-        result
+        match errors.len() {
+            0 => Ok(()),
+            1 => Err(errors.pop().unwrap()),
+            _ => Err(io::Error::other(
+                errors
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            )),
+        }
     }
 }
 

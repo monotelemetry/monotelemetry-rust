@@ -46,9 +46,6 @@ async fn global_translators_do_not_recapture_the_transport() {
     })
     .await
     .unwrap();
-    report.unwrap_err();
-    assert_eq!(sink.stats().ambiguous_rows, 3);
-    assert_eq!(sink.stats().accepted_rows, 3);
+    assert!(report.unwrap_err().to_string().contains("3 unconfirmed"));
     sink.shutdown().await.unwrap();
-    assert_eq!(sink.stats().last_report.unwrap().accepted_rows, 0);
 }

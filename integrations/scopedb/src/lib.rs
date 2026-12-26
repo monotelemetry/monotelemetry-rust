@@ -29,7 +29,6 @@ use scopedb_client::AppendDeliveryOutcome;
 use scopedb_client::AppendDeliveryReport;
 use scopedb_client::AppendFailurePolicy;
 use scopedb_client::AppendStream;
-use scopedb_client::AppendStreamStats;
 use scopedb_client::Table;
 use serde_json::Value as Json;
 use tokio::runtime::Builder;
@@ -82,29 +81,40 @@ impl ScopeDBSink {
         Ok(Self { stream, stop })
     }
 
-    pub fn stats(&self) -> AppendStreamStats {
-        self.stream.stats()
-    }
-
     pub async fn flush(&self) -> io::Result<()> {
-        check_delivery(self.stream.flush().await.map_err(io::Error::other)?)
+        self.check_delivery(self.stream.flush().await.map_err(io::Error::other)?)
     }
 
     pub async fn shutdown(&self) -> io::Result<()> {
         let _ = self.stop.try_send(());
         self.stop.closed().await;
-        check_delivery(self.stream.shutdown().await.map_err(io::Error::other)?)
+        self.check_delivery(self.stream.shutdown().await.map_err(io::Error::other)?)
     }
-}
-
-fn check_delivery(report: AppendDeliveryReport) -> io::Result<()> {
-    if report.outcome == AppendDeliveryOutcome::Succeeded {
-        return Ok(());
+    fn check_delivery(&self, report: AppendDeliveryReport) -> io::Result<()> {
+        if report.outcome == AppendDeliveryOutcome::Succeeded {
+            return Ok(());
+        }
+        let mut reasons = Vec::new();
+        if report.failed_rows > 0 {
+            reasons.push(format!("{} failed", report.failed_rows));
+        }
+        if report.ambiguous_rows > 0 {
+            reasons.push(format!("{} unconfirmed", report.ambiguous_rows));
+        }
+        if report.dropped_rows > 0 {
+            reasons.push(format!("{} dropped", report.dropped_rows));
+        }
+        if (report.failed_rows > 0 || report.ambiguous_rows > 0)
+            && let Some(failure) = self.stream.stats().last_failure
+            && let Some(status) = failure.error.http_status()
+        {
+            reasons.push(format!("HTTP {status}"));
+        }
+        Err(io::Error::other(format!(
+            "ScopeDB write failed: {}",
+            reasons.join(", ")
+        )))
     }
-    Err(io::Error::other(format!(
-        "ScopeDB write failed ({} failed, {} ambiguous, {} dropped)",
-        report.failed_rows, report.ambiguous_rows, report.dropped_rows
-    )))
 }
 
 impl Sink for ScopeDBSink {

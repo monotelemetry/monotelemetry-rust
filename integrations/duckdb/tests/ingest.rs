@@ -82,9 +82,8 @@ async fn preserves_typed_events_and_supports_field_queries() {
         .unwrap();
     assert_eq!(mentions, 2);
     sink.shutdown().await.unwrap();
-    assert_eq!(sink.dropped(), 0);
     sink.emit(&event);
-    assert_eq!(sink.dropped(), 1);
+    assert!(sink.flush().await.is_err());
 }
 
 #[tokio::test]

@@ -162,13 +162,57 @@ impl<S: Sink, F: Fn(&Event<'_>) -> bool + Send + Sync + 'static> Sink for Filter
     }
 }
 
+#[derive(Debug, Default)]
+struct WriteFailure(Mutex<Option<io::Error>>);
+
+impl WriteFailure {
+    fn record(&self, result: io::Result<()>) {
+        if let Err(error) = result {
+            self.0.lock().unwrap().get_or_insert(error);
+        }
+    }
+
+    fn take(&self) -> io::Result<()> {
+        match self.0.lock().unwrap().take() {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+}
+
+pub struct FnSink<F> {
+    write: F,
+    failure: WriteFailure,
+}
+
+impl<F: Fn(&Event<'_>) -> io::Result<()> + Send + Sync + 'static> FnSink<F> {
+    pub fn new(write: F) -> Self {
+        Self {
+            write,
+            failure: WriteFailure::default(),
+        }
+    }
+}
+
+impl<F: Fn(&Event<'_>) -> io::Result<()> + Send + Sync + 'static> Sink for FnSink<F> {
+    fn emit(&self, event: &Event<'_>) {
+        self.failure.record((self.write)(event));
+    }
+
+    fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
+        drain.add(self, |_| Box::pin(async { self.failure.take() }));
+    }
+}
+
 pub struct JsonSink<W> {
+    failure: WriteFailure,
     writer: Mutex<W>,
 }
 
 impl<W: io::Write + Send + 'static> JsonSink<W> {
     pub const fn new(writer: W) -> Self {
         Self {
+            failure: WriteFailure(Mutex::new(None)),
             writer: Mutex::new(writer),
         }
     }
@@ -207,10 +251,11 @@ impl<W: io::Write + Send + 'static> Sink for JsonSink<W> {
         };
         with_buffer(|bytes| {
             if json::write_event(bytes, event).is_err() {
+                self.failure.record(Err(io::ErrorKind::InvalidData.into()));
                 return;
             }
             let mut writer = self.writer.lock().unwrap();
-            let _ = writer.write_all(bytes);
+            self.failure.record(writer.write_all(bytes));
         });
     }
 
@@ -220,7 +265,8 @@ impl<W: io::Write + Send + 'static> Sink for JsonSink<W> {
                 let Some(_guard) = self.enter() else {
                     return Err(io::ErrorKind::WouldBlock.into());
                 };
-                self.writer.lock().unwrap().flush()
+                let mut writer = self.writer.lock().unwrap();
+                self.failure.take().and(writer.flush())
             })
         });
     }
@@ -258,6 +304,7 @@ impl Sink for MemorySink {
 
 #[derive(Debug, Clone)]
 pub struct TerminalSink {
+    failure: Arc<WriteFailure>,
     color: bool,
     show_source: bool,
 }
@@ -271,6 +318,7 @@ impl Default for TerminalSink {
 impl TerminalSink {
     pub fn new() -> Self {
         Self {
+            failure: Arc::default(),
             color: io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none(),
             show_source: false,
         }
@@ -347,7 +395,13 @@ impl Sink for TerminalSink {
     fn emit(&self, event: &Event<'_>) {
         with_buffer(|line| {
             self.write_line(line, event);
-            let _ = io::stderr().write_all(line);
+            self.failure.record(io::stderr().write_all(line));
+        });
+    }
+
+    fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
+        drain.add(self.failure.as_ref(), |_| {
+            Box::pin(async { self.failure.take() })
         });
     }
 }
