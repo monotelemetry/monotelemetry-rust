@@ -20,7 +20,9 @@ use std::io::Write as _;
 use std::sync::Arc;
 use std::sync::Mutex;
 
+use crate::__private::Drain;
 use crate::__private::Origin;
+use crate::__private::Route;
 use crate::__private::origin;
 use crate::Event;
 use crate::OwnedEvent;
@@ -65,10 +67,23 @@ impl Sink for MultiSink {
     }
 
     fn emit(&self, event: &Event<'_>) {
+        let mut route = Route::default();
+        if self.select(event.name, &mut route) {
+            self.deliver(event, &mut route);
+        }
+    }
+
+    fn select(&self, name: &str, route: &mut Route) -> bool {
+        route.select(&self.sinks, name)
+    }
+
+    fn deliver(&self, event: &Event<'_>, route: &mut Route) {
+        route.deliver(&self.sinks, event);
+    }
+
+    fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
         for sink in &self.sinks {
-            if sink.enabled(event.name) {
-                sink.emit(event);
-            }
+            sink.drain(drain);
         }
     }
 }
@@ -95,6 +110,18 @@ impl<S: Sink, F: Fn(&str) -> bool + Send + Sync + 'static> Sink for NameFilterSi
             self.sink.emit(event);
         }
     }
+
+    fn select(&self, name: &str, route: &mut Route) -> bool {
+        (self.accepts)(name) && self.sink.select(name, route)
+    }
+
+    fn deliver(&self, event: &Event<'_>, route: &mut Route) {
+        self.sink.deliver(event, route);
+    }
+
+    fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
+        self.sink.drain(drain);
+    }
 }
 
 #[derive(Clone)]
@@ -119,6 +146,20 @@ impl<S: Sink, F: Fn(&Event<'_>) -> bool + Send + Sync + 'static> Sink for Filter
             self.sink.emit(event);
         }
     }
+
+    fn select(&self, name: &str, route: &mut Route) -> bool {
+        self.sink.select(name, route)
+    }
+
+    fn deliver(&self, event: &Event<'_>, route: &mut Route) {
+        if (self.accepts)(event) {
+            self.sink.deliver(event, route);
+        }
+    }
+
+    fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
+        self.sink.drain(drain);
+    }
 }
 
 pub struct JsonSink<W> {
@@ -130,6 +171,20 @@ impl<W: io::Write + Send + 'static> JsonSink<W> {
         Self {
             writer: Mutex::new(writer),
         }
+    }
+
+    fn enter(&self) -> Option<Writing> {
+        ACTIVE_WRITERS
+            .try_with(|writers| {
+                let id = std::ptr::from_ref(self).cast();
+                let mut writers = writers.borrow_mut();
+                if writers.contains(&id) {
+                    return None;
+                }
+                writers.push(id);
+                Some(Writing)
+            })
+            .ok()?
     }
 }
 
@@ -147,15 +202,7 @@ impl JsonSink<io::Stderr> {
 
 impl<W: io::Write + Send + 'static> Sink for JsonSink<W> {
     fn emit(&self, event: &Event<'_>) {
-        let Ok(Some(_guard)) = ACTIVE_WRITERS.try_with(|writers| {
-            let id = std::ptr::from_ref(self).cast();
-            let mut writers = writers.borrow_mut();
-            if writers.contains(&id) {
-                return None;
-            }
-            writers.push(id);
-            Some(Writing)
-        }) else {
+        let Some(_guard) = self.enter() else {
             return;
         };
         with_buffer(|bytes| {
@@ -164,6 +211,17 @@ impl<W: io::Write + Send + 'static> Sink for JsonSink<W> {
             }
             let mut writer = self.writer.lock().unwrap();
             let _ = writer.write_all(bytes);
+        });
+    }
+
+    fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
+        drain.add(self, |_| {
+            Box::pin(async {
+                let Some(_guard) = self.enter() else {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                };
+                self.writer.lock().unwrap().flush()
+            })
         });
     }
 }

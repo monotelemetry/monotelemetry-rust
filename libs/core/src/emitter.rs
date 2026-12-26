@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use std::fmt;
+use std::io;
 use std::sync::Arc;
 use std::sync::OnceLock;
 
@@ -31,6 +32,8 @@ use crate::Timestamp;
 use crate::Value;
 use crate::scope::Emitting;
 use crate::scope::Origin;
+use crate::sink::Drain;
+use crate::sink::Route;
 
 pub static EMITTER: Key<Emitter> = Key::new();
 pub(crate) static GLOBAL: OnceLock<Emitter> = OnceLock::new();
@@ -77,6 +80,32 @@ impl Emitter {
         GLOBAL.set(self.clone()).map_err(|_| SetGlobalEmitterError)
     }
 
+    pub async fn flush(&self) -> io::Result<()> {
+        self.finish(false).await
+    }
+
+    pub async fn shutdown(&self) -> io::Result<()> {
+        self.finish(true).await
+    }
+
+    #[cfg(feature = "blocking")]
+    pub fn blocking_flush(&self) -> io::Result<()> {
+        futures_executor::block_on(self.flush())
+    }
+
+    #[cfg(feature = "blocking")]
+    pub fn blocking_shutdown(&self) -> io::Result<()> {
+        futures_executor::block_on(self.shutdown())
+    }
+
+    async fn finish(&self, shutdown: bool) -> io::Result<()> {
+        let mut drain = Drain::new(shutdown);
+        for sink in &self.0.sinks {
+            sink.drain(&mut drain);
+        }
+        drain.run().await
+    }
+
     pub(crate) fn enabled(&self) -> bool {
         !self.0.sinks.is_empty()
     }
@@ -87,14 +116,16 @@ impl Emitter {
         name: &'static str,
     ) -> Option<PendingEvent<'a>> {
         let _guard = Emitting::enter(Origin::Event)?;
-        let mut sinks = self.0.sinks.iter();
-        let first = sinks.find(|sink| sink.enabled(name))?;
+        let mut route = Route::default();
+        if !route.select(&self.0.sinks, name) {
+            return None;
+        }
         Some(PendingEvent {
             name,
             source: &self.0.source,
             scope,
-            first: first.as_ref(),
-            rest: sinks.as_slice(),
+            route,
+            sinks: &self.0.sinks,
         })
     }
 }
@@ -103,8 +134,8 @@ pub struct PendingEvent<'a> {
     name: &'static str,
     source: &'a Map<String, Json>,
     scope: &'a Scope,
-    first: &'a dyn Sink,
-    rest: &'a [Box<dyn Sink>],
+    route: Route,
+    sinks: &'a [Box<dyn Sink>],
 }
 
 impl PendingEvent<'_> {
@@ -113,7 +144,7 @@ impl PendingEvent<'_> {
     }
 
     fn dispatch(
-        self,
+        mut self,
         component: Option<&str>,
         location: Option<&str>,
         body: Fields<'_>,
@@ -146,12 +177,7 @@ impl PendingEvent<'_> {
             body,
         };
         let _scope = self.scope.enter();
-        self.first.emit(&event);
-        for sink in self.rest {
-            if sink.enabled(self.name) {
-                sink.emit(&event);
-            }
-        }
+        self.route.deliver(self.sinks, &event);
     }
 }
 

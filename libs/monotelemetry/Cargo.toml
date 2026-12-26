@@ -32,6 +32,9 @@ rust-version.workspace = true
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
+[features]
+blocking = ["monotelemetry-core/blocking"]
+
 [dependencies]
 monotelemetry-core = { workspace = true }
 monotelemetry-macros = { workspace = true }

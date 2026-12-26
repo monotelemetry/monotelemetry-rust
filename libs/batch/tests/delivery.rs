@@ -17,6 +17,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use monotelemetry::Emitter;
+use monotelemetry::NameFilterSink;
 use monotelemetry::Scope;
 use monotelemetry_batch::Batch;
 use tokio::time::timeout;
@@ -123,4 +124,28 @@ async fn slow_writer_bounds_the_queue_and_drains_after_cancelled_shutdown() {
         .unwrap();
     assert_eq!(result.unwrap_err().to_string(), "dropped 1 events");
     assert_eq!(received.try_iter().sum::<usize>(), 2048);
+}
+
+#[tokio::test]
+async fn emitter_drains_all_outputs_after_a_failure() {
+    let (sent, received) = mpsc::channel();
+    let bad = Batch::new("bad", |_| Err(io::Error::other("rejected"))).unwrap();
+    let good = Batch::new("good", move |events| {
+        sent.send(events[0].name.clone()).unwrap();
+        Ok(())
+    })
+    .unwrap();
+    let app = Emitter::builder()
+        .sink((bad, NameFilterSink::new(good.clone(), |_| true)))
+        .build();
+    monotelemetry::event!(app, "comment.posted");
+    assert_eq!(app.flush().await.unwrap_err().to_string(), "rejected");
+    assert_eq!(received.try_recv().unwrap(), "comment.posted");
+    monotelemetry::event!(app, "comment.indexed");
+    assert_eq!(app.shutdown().await.unwrap_err().to_string(), "rejected");
+    assert_eq!(received.try_recv().unwrap(), "comment.indexed");
+    assert_eq!(
+        good.flush().await.unwrap_err().kind(),
+        io::ErrorKind::BrokenPipe
+    );
 }

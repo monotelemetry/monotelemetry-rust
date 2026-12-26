@@ -13,11 +13,14 @@
 // limitations under the License.
 
 use std::io;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 
 use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::Event;
 use monotelemetry::Fields;
+use monotelemetry::NameFilterSink;
 use monotelemetry::OwnedEvent;
 use monotelemetry::Sink;
 use monotelemetry::Value;
@@ -132,4 +135,33 @@ fn rejects_invalid_table_names() {
             Err(error) if error.kind() == io::ErrorKind::InvalidInput
         ));
     }
+}
+
+#[test]
+fn writes_from_a_synchronous_program() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    let sink = DuckDBSink::new(db.try_clone().unwrap(), "events").unwrap();
+    let calls = AtomicUsize::new(0);
+    let app = Emitter::builder()
+        .sink(NameFilterSink::new(sink, move |_| {
+            calls.fetch_add(1, Ordering::Relaxed).is_multiple_of(2)
+        }))
+        .build();
+    for n in 1..=3 {
+        monotelemetry::event!(app, "file.saved", n);
+    }
+    app.blocking_flush().unwrap();
+    for n in 4..=6 {
+        monotelemetry::event!(app, "file.saved", n);
+    }
+    app.blocking_shutdown().unwrap();
+    let values: String = db
+        .query_row(
+            "SELECT string_agg(body.n::VARCHAR, ',' ORDER BY body.n) FROM events",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(values, "1,3,5");
 }

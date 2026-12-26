@@ -19,6 +19,7 @@ use std::io;
 pub use duckdb;
 use duckdb::Connection;
 use monotelemetry_batch::Batch;
+use monotelemetry_core::__private::Drain;
 use monotelemetry_core::Event;
 use monotelemetry_core::Sink;
 
@@ -72,6 +73,10 @@ impl DuckDBSink {
 }
 
 impl Sink for DuckDBSink {
+    fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
+        self.batch.drain(drain);
+    }
+
     fn emit(&self, event: &Event<'_>) {
         self.batch.emit(event);
     }

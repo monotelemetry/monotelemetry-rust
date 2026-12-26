@@ -2454,6 +2454,7 @@ version = "0.1.0"
 dependencies = [
  "baggage",
  "erased-serde",
+ "futures-executor",
  "jiff",
  "scopes",
  "serde",

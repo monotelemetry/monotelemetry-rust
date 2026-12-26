@@ -17,6 +17,8 @@ use std::future::pending;
 use std::io;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 
 use monotelemetry::Context;
 use monotelemetry::Emitter;
@@ -1194,4 +1196,51 @@ fn json_envelope_uses_canonical_field_order() {
         .collect();
         assert!(positions.windows(2).all(|w| w[0] < w[1]), "{encoded}");
     }
+}
+
+#[test]
+fn filters_choose_each_destination_once_before_building_fields() {
+    let memory = MemorySink::new();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let alternating = NameFilterSink::new(memory.clone(), move |_| {
+        counter.fetch_add(1, Ordering::Relaxed).is_multiple_of(2)
+    });
+    let outputs = MultiSink::new(vec![Box::new((
+        NameFilterSink::new(memory.clone(), |_| false),
+        Arc::new(alternating),
+    ))]);
+    let app = Emitter::builder()
+        .sink(FilterSink::new(outputs, |_| true))
+        .build();
+    let evaluated = Cell::new(0);
+    for i in 0..6 {
+        monotelemetry::event!(
+            app,
+            "file.saved",
+            index = {
+                evaluated.set(evaluated.get() + 1);
+                i
+            }
+        );
+    }
+    assert_eq!(calls.load(Ordering::Relaxed), 6);
+    assert_eq!(evaluated.get(), 3);
+    let events = memory.take();
+    assert_eq!(
+        events.iter().map(|e| &e.body["index"]).collect::<Vec<_>>(),
+        [&0, &2, &4]
+    );
+}
+
+#[tokio::test]
+async fn emitter_flushes_buffered_json_writers() {
+    let output = Output::default();
+    let app = Emitter::builder()
+        .sink(JsonSink::new(io::BufWriter::new(output.clone())))
+        .build();
+    monotelemetry::event!(app, "file.saved");
+    app.flush().await.unwrap();
+    let record: OwnedEvent = serde_json::from_slice(&output.0.lock().unwrap()).unwrap();
+    assert_eq!(record.name, "file.saved");
 }

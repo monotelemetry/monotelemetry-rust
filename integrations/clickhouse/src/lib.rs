@@ -21,6 +21,7 @@ pub use clickhouse;
 use clickhouse::Client;
 use clickhouse::error::Error;
 use monotelemetry_batch::Batch;
+use monotelemetry_core::__private::Drain;
 use monotelemetry_core::Event;
 use monotelemetry_core::Sink;
 use tokio::runtime::Builder;
@@ -94,6 +95,10 @@ impl ClickHouseSink {
 }
 
 impl Sink for ClickHouseSink {
+    fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
+        self.batch.drain(drain);
+    }
+
     fn emit(&self, event: &Event<'_>) {
         self.batch.emit(event);
     }

@@ -16,6 +16,8 @@
 #![forbid(unsafe_code)]
 
 pub use baggage::Baggage;
+use monotelemetry_core::__private::Drain;
+use monotelemetry_core::__private::Route;
 use monotelemetry_core::Event;
 use monotelemetry_core::Scope;
 use monotelemetry_core::Sink;
@@ -162,8 +164,23 @@ impl<S: Sink> Sink for TraceIdSink<S> {
     }
 
     fn emit(&self, event: &Event<'_>) {
+        let mut route = Route::default();
+        if self.select(event.name, &mut route) {
+            self.deliver(event, &mut route);
+        }
+    }
+
+    fn select(&self, name: &str, route: &mut Route) -> bool {
+        self.0.select(name, route)
+    }
+
+    fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
+        self.0.drain(drain);
+    }
+
+    fn deliver(&self, event: &Event<'_>, route: &mut Route) {
         if event.context.get("trace_id").is_some() {
-            return self.0.emit(event);
+            return self.0.deliver(event, route);
         }
         let context = if let Some(id) = active_trace_id() {
             event.context.clone().with("trace_id", id)
@@ -173,12 +190,15 @@ impl<S: Sink> Sink for TraceIdSink<S> {
                 .clone()
                 .with("trace_id", remote.parent.trace_id())
         } else {
-            return self.0.emit(event);
+            return self.0.deliver(event, route);
         };
-        self.0.emit(&Event {
-            context: &context,
-            ..*event
-        });
+        self.0.deliver(
+            &Event {
+                context: &context,
+                ..*event
+            },
+            route,
+        );
     }
 }
 

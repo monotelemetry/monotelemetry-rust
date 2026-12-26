@@ -28,6 +28,8 @@ pub mod __private {
     pub use crate::scope::Origin;
     pub use crate::scope::current_or_parent;
     pub use crate::scope::origin;
+    pub use crate::sink::Drain;
+    pub use crate::sink::Route;
     pub use crate::value::ToValue;
     pub use crate::value::Wrap;
 }

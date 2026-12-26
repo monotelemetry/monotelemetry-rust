@@ -17,6 +17,7 @@
 use std::io;
 
 use monotelemetry_batch::Batch;
+use monotelemetry_core::__private::Drain;
 use monotelemetry_core::Context;
 use monotelemetry_core::Event;
 use monotelemetry_core::Sink;
@@ -110,6 +111,10 @@ impl SnowflakeSink {
 }
 
 impl Sink for SnowflakeSink {
+    fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
+        self.batch.drain(drain);
+    }
+
     fn emit(&self, event: &Event<'_>) {
         self.batch.emit(event);
     }

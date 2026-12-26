@@ -18,6 +18,7 @@ use std::io;
 use std::time::Duration;
 
 use monotelemetry_batch::Batch;
+use monotelemetry_core::__private::Drain;
 use monotelemetry_core::Event;
 use monotelemetry_core::Sink;
 use serde::Deserialize;
@@ -197,6 +198,10 @@ fn send(agent: &Agent, url: &str, auth: &HeaderValue, payload: &mut Vec<u8>) -> 
 }
 
 impl Sink for BigQuerySink {
+    fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
+        self.batch.drain(drain);
+    }
+
     fn emit(&self, event: &Event<'_>) {
         self.batch.emit(event);
     }

@@ -19,6 +19,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
+use monotelemetry_core::__private::Drain;
 use monotelemetry_core::Event;
 use monotelemetry_core::Scope;
 use monotelemetry_core::Sink;
@@ -107,6 +108,16 @@ fn check_delivery(report: AppendDeliveryReport) -> io::Result<()> {
 }
 
 impl Sink for ScopeDBSink {
+    fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
+        drain.add(self, |shutdown| {
+            if shutdown {
+                Box::pin(self.shutdown())
+            } else {
+                Box::pin(self.flush())
+            }
+        });
+    }
+
     fn emit(&self, event: &Event<'_>) {
         if event.body.iter().all(|(_, value)| match value {
             Value::Uint(n) => i64::try_from(n).is_ok(),

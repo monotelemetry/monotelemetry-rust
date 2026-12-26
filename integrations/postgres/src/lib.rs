@@ -19,6 +19,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use monotelemetry_batch::Batch;
+use monotelemetry_core::__private::Drain;
 use monotelemetry_core::Event;
 use monotelemetry_core::Sink;
 use pqb::query::Insert;
@@ -70,6 +71,10 @@ impl PostgresSink {
 }
 
 impl Sink for PostgresSink {
+    fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
+        self.batch.drain(drain);
+    }
+
     fn emit(&self, event: &Event<'_>) {
         self.batch.emit_checked(event, |row| {
             !row.name.contains('\0')

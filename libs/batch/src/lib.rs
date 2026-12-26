@@ -25,6 +25,7 @@ use std::time::Instant;
 
 use flume::RecvTimeoutError;
 use flume::Sender;
+use monotelemetry_core::__private::Drain;
 use monotelemetry_core::Event;
 use monotelemetry_core::OwnedEvent;
 use monotelemetry_core::Scope;
@@ -114,6 +115,16 @@ impl Batch {
 }
 
 impl Sink for Batch {
+    fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
+        drain.add(self.0.as_ref(), |shutdown| {
+            if shutdown {
+                Box::pin(self.shutdown())
+            } else {
+                Box::pin(self.flush())
+            }
+        });
+    }
+
     fn emit(&self, event: &Event<'_>) {
         self.emit_checked(event, |_| true);
     }
