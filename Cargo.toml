@@ -28,7 +28,6 @@ version = "0.1.0"
 
 [workspace.dependencies]
 # Workspace dependencies
-baggage = { default-features = false, git = "https://github.com/monotelemetry/baggage.git", rev = "d505912d14aadde5767fad1e6cf63296aeeb29f3" }
 monotelemetry = { version = "0.1.0", path = "libs/monotelemetry" }
 monotelemetry-batch = { version = "0.1.0", path = "libs/batch" }
 monotelemetry-core = { version = "0.1.0", path = "libs/core" }
@@ -37,7 +36,6 @@ monotelemetry-macros = { version = "0.1.0", path = "libs/macros" }
 monotelemetry-opentelemetry = { version = "0.1.0", path = "integrations/opentelemetry" }
 monotelemetry-propagation = { version = "0.1.0", path = "integrations/propagation" }
 monotelemetry-tracing = { version = "0.1.0", path = "integrations/tracing" }
-scopes = { git = "https://github.com/monotelemetry/scopes.git", rev = "49a592e5c1dd08ffb9a223771538e44305f3504d" }
 
 # Crates.io dependencies
 actix-http = { version = "3.22.0", default-features = false }
@@ -45,6 +43,7 @@ actix-web = { version = "4.23.0", default-features = false }
 async-trait = { version = "0.1.92" }
 awc = { version = "3.11.0", default-features = false }
 axum = { version = "0.8.9", default-features = false }
+baggage = { version = "0.0.2", default-features = false }
 cargo_metadata = { version = "0.23.1" }
 clap = { version = "4.6.0", features = ["derive"] }
 clickhouse = { version = "0.15.3", default-features = false, features = [
@@ -90,6 +89,7 @@ prost = { version = "0.14.1", default-features = false, features = ["std"] }
 reqwest = { version = "0.13.5", default-features = false }
 reqwest-middleware = { version = "0.5.2", default-features = false }
 scopedb-client = { version = "0.8.0" }
+scopes = { version = "0.0.1" }
 serde = { version = "1.0.229", default-features = false, features = ["std"] }
 serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 smallvec = { version = "1.16.0" }

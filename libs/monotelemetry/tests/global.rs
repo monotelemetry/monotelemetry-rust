@@ -50,8 +50,8 @@ async fn global_emitter_is_only_used_outside_explicit_scopes() {
             .unwrap();
         {
             let _scope = Scope::default().enter();
-            assert!(Scope::current_if_enabled().is_none());
-            monotelemetry::event!("suppressed");
+            monotelemetry::event!("unscoped");
+            Scope::suppress(|| monotelemetry::event!("suppressed"));
         }
         monotelemetry::event!("request");
     }
@@ -64,12 +64,15 @@ async fn global_emitter_is_only_used_outside_explicit_scopes() {
     assert_eq!(events[0].name, "setup");
     assert_eq!(events[0].context.get("request_id"), Some("setup"));
     let events = global.take();
-    assert_eq!(events.len(), 5);
-    for (event, name) in
-        events
-            .iter()
-            .zip(["startup", "background", "thread", "request", "shutdown"])
-    {
+    assert_eq!(events.len(), 6);
+    for (event, name) in events.iter().zip([
+        "startup",
+        "background",
+        "thread",
+        "unscoped",
+        "request",
+        "shutdown",
+    ]) {
         assert_eq!(event.name, name);
         assert_eq!(event.source["service"], "api");
         assert_eq!(

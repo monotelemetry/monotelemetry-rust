@@ -184,7 +184,7 @@ fn explicit_names_and_raw_targets_are_independent() {
     assert!(
         events[0]
             .source
-            .get("location")
+            .get("code_location")
             .and_then(|v| v.as_str())
             .unwrap()
             .starts_with(concat!(file!(), ":"))
@@ -278,7 +278,7 @@ fn instrumented_work_inherits_scope_when_no_local_scope_is_bound() {
         tracing::warn!("slow query");
         Scope::suppress(|| tracing::warn!("suppressed"));
         {
-            let _scope = Scope::default().enter();
+            let _scope = Scope::default().with_emitter(&Emitter::default()).enter();
             tracing::info!("disabled");
         }
         tracing::info!(parent: None, "detached");
@@ -355,7 +355,7 @@ fn suppressed_span_updates_clear_stale_values_without_formatting() {
         let span = tracing::info_span!("checkout", order = "A", keep = "yes");
         let _enter = span.enter();
         {
-            let _scope = Scope::default().enter();
+            let _scope = Scope::default().with_emitter(&Emitter::default()).enter();
             span.record("order", tracing::field::debug(Suppressed));
         }
         tracing::info!(target: "shop::orders", "finished");

@@ -19,16 +19,17 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
+use monotelemetry_core::__private::warn;
 use monotelemetry_core::Drain;
 use monotelemetry_core::Event;
 use monotelemetry_core::Scope;
 use monotelemetry_core::Sink;
 use monotelemetry_core::Value;
 pub use scopedb_client;
-use scopedb_client::AppendDeliveryOutcome;
-use scopedb_client::AppendDeliveryReport;
 use scopedb_client::AppendFailurePolicy;
+use scopedb_client::AppendOutcome;
 use scopedb_client::AppendStream;
+use scopedb_client::AppendTrySendError;
 use scopedb_client::Table;
 use serde_json::Value as Json;
 use tokio::runtime::Builder;
@@ -48,7 +49,18 @@ impl ScopeDBSink {
             .flush_interval(Duration::from_millis(200))
             .channel_capacity(2048)
             .max_buffered_bytes(8 * 1024 * 1024)
-            .attempt_timeout(Duration::from_secs(5));
+            .attempt_timeout(Duration::from_secs(5))
+            .on_batch_failure(|failure| {
+                let reason = match failure.outcome {
+                    AppendOutcome::Failed => "rejected the batch",
+                    _ => "could not confirm the batch write",
+                };
+                if let Some(status) = failure.error.http_status() {
+                    warn("ScopeDB", format_args!("{reason} (HTTP {status})"));
+                } else {
+                    warn("ScopeDB", reason);
+                }
+            });
         let (ready, started) = mpsc::sync_channel(1);
         let (stop, mut stopping) = tokio::sync::mpsc::channel(1);
         thread::Builder::new()
@@ -73,7 +85,9 @@ impl ScopeDBSink {
                         if ready.send(Ok(stream.clone())).is_ok() {
                             stopping.recv().await;
                         }
-                        let _ = stream.shutdown().await;
+                        if stream.shutdown().await.is_err() {
+                            warn("ScopeDB", "shutdown failed");
+                        }
                     });
                 })
             })?;
@@ -81,39 +95,15 @@ impl ScopeDBSink {
         Ok(Self { stream, stop })
     }
 
-    pub async fn flush(&self) -> io::Result<()> {
-        self.check_delivery(self.stream.flush().await.map_err(io::Error::other)?)
+    pub async fn flush(&self) {
+        if self.stream.flush().await.is_err() {
+            warn("ScopeDB", "flush failed");
+        }
     }
 
-    pub async fn shutdown(&self) -> io::Result<()> {
+    pub async fn shutdown(&self) {
         let _ = self.stop.try_send(());
         self.stop.closed().await;
-        self.check_delivery(self.stream.shutdown().await.map_err(io::Error::other)?)
-    }
-    fn check_delivery(&self, report: AppendDeliveryReport) -> io::Result<()> {
-        if report.outcome == AppendDeliveryOutcome::Succeeded {
-            return Ok(());
-        }
-        let mut reasons = Vec::new();
-        if report.failed_rows > 0 {
-            reasons.push(format!("{} failed", report.failed_rows));
-        }
-        if report.ambiguous_rows > 0 {
-            reasons.push(format!("{} unconfirmed", report.ambiguous_rows));
-        }
-        if report.dropped_rows > 0 {
-            reasons.push(format!("{} dropped", report.dropped_rows));
-        }
-        if (report.failed_rows > 0 || report.ambiguous_rows > 0)
-            && let Some(failure) = self.stream.stats().last_failure
-            && let Some(status) = failure.error.http_status()
-        {
-            reasons.push(format!("HTTP {status}"));
-        }
-        Err(io::Error::other(format!(
-            "ScopeDB write failed: {}",
-            reasons.join(", ")
-        )))
     }
 }
 
@@ -129,19 +119,27 @@ impl Sink for ScopeDBSink {
     }
 
     fn emit(&self, event: &Event<'_>) {
-        if event.body.iter().all(|(_, value)| match value {
+        let result = if event.body.iter().all(|(_, value)| match value {
             Value::Uint(n) => i64::try_from(n).is_ok(),
             Value::Object(_) | Value::Array(_) | Value::Serde(_) => false,
             _ => true,
         }) {
-            let _ = self.stream.try_send(event);
-            return;
+            self.stream.try_send(event)
+        } else {
+            let mut row = event.to_owned();
+            for value in row.body.values_mut() {
+                encode_integers(value);
+            }
+            self.stream.try_send(&row)
+        };
+        if let Err(error) = result {
+            let reason = match error {
+                AppendTrySendError::BufferFull => "dropped an event because the queue is full",
+                AppendTrySendError::Closed => "dropped an event because the stream is closed",
+                _ => "dropped an invalid or oversized event",
+            };
+            warn("ScopeDB", reason);
         }
-        let mut row = event.to_owned();
-        for value in row.body.values_mut() {
-            encode_integers(value);
-        }
-        let _ = self.stream.try_send(&row);
     }
 }
 

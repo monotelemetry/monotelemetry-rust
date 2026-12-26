@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use serde::Deserialize;
@@ -92,10 +93,10 @@ impl Serialize for Fields<'_> {
     }
 }
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Serialize)]
 pub struct Event<'a> {
     pub time: Timestamp,
-    pub name: &'static str,
+    pub name: Cow<'static, str>,
     pub body: Fields<'a>,
     pub source: Fields<'a>,
     pub context: &'a Context,
@@ -105,7 +106,7 @@ impl Event<'_> {
     pub fn to_owned(&self) -> OwnedEvent {
         OwnedEvent {
             time: self.time,
-            name: self.name.to_owned(),
+            name: self.name.to_string(),
             body: self.body.to_map(),
             source: self.source.to_map(),
             context: self.context.clone(),

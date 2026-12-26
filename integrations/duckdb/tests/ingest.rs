@@ -42,10 +42,10 @@ async fn preserves_typed_events_and_supports_field_queries() {
     });
     let event = Event {
         time: "2026-03-12T09:30:00.123456789Z".parse().unwrap(),
-        name: "comment.posted",
+        name: "comment.posted".into(),
         source: Fields(&[
             ("service", "comments".into()),
-            ("version", "1.0".into()),
+            ("service_version", "1.0".into()),
             ("node", Value::serde(&stats)),
         ]),
         context: &Context::default()
@@ -54,7 +54,7 @@ async fn preserves_typed_events_and_supports_field_queries() {
         body: Fields(&[("mentions", Value::Int(2)), ("stats", Value::serde(&stats))]),
     };
     sink.emit(&event);
-    sink.flush().await.unwrap();
+    sink.flush().await;
     let stored: String = db
         .query_row(
             "SELECT to_json(e) FROM (
@@ -73,7 +73,7 @@ async fn preserves_typed_events_and_supports_field_queries() {
     let mentions: i64 = db
         .query_row(
             "SELECT sum(body.mentions) FROM events
-             WHERE source.service = 'comments' AND source.version IN ('1.0', '1.1')
+             WHERE source.service = 'comments' AND source.service_version IN ('1.0', '1.1')
                AND context.post_id = 'P42' AND time >= TIMESTAMP '2026-03-12 09:30:00'
              GROUP BY date_trunc('minute', time)",
             [],
@@ -81,9 +81,9 @@ async fn preserves_typed_events_and_supports_field_queries() {
         )
         .unwrap();
     assert_eq!(mentions, 2);
-    sink.shutdown().await.unwrap();
+    sink.shutdown().await;
     sink.emit(&event);
-    assert!(sink.flush().await.is_err());
+    sink.flush().await;
 }
 
 #[tokio::test]
@@ -100,9 +100,9 @@ async fn rolls_back_the_whole_batch_and_accepts_later_events() {
         monotelemetry::event!("duplicate");
         monotelemetry::event!("duplicate");
     }
-    assert!(sink.flush().await.is_err());
+    sink.flush().await;
     monotelemetry::event!(emitter, "last");
-    sink.shutdown().await.unwrap();
+    sink.shutdown().await;
     let names: String = db
         .query_row("SELECT string_agg(name) FROM events", [], |row| row.get(0))
         .unwrap();
@@ -115,7 +115,7 @@ async fn reports_a_missing_table_without_creating_it() {
     let sink = DuckDBSink::new(db.try_clone().unwrap(), "events").unwrap();
     let emitter = Emitter::builder().sink(sink.clone()).build();
     monotelemetry::event!(emitter, "comment.posted");
-    assert!(sink.shutdown().await.is_err());
+    sink.shutdown().await;
     db.execute_batch(SCHEMA).unwrap();
 }
 
@@ -150,11 +150,11 @@ fn writes_from_a_synchronous_program() {
     for n in 1..=3 {
         monotelemetry::event!(app, "file.saved", n);
     }
-    app.blocking_flush().unwrap();
+    app.blocking_flush();
     for n in 4..=6 {
         monotelemetry::event!(app, "file.saved", n);
     }
-    app.blocking_shutdown().unwrap();
+    app.blocking_shutdown();
     let values: String = db
         .query_row(
             "SELECT string_agg(body.n::VARCHAR, ',' ORDER BY body.n) FROM events",

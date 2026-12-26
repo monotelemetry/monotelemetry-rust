@@ -69,7 +69,7 @@ impl SnowflakeSink {
                 "2": { "type": "TEXT" }
             }
         });
-        let batch = Batch::new("monotelemetry-snowflake", move |events| {
+        let batch = Batch::new("SnowflakeSink", move |events| {
             let mut rows = Vec::with_capacity(events.len());
             for event in events {
                 rows.push(Row {
@@ -97,11 +97,11 @@ impl SnowflakeSink {
         Ok(Self { batch })
     }
 
-    pub async fn flush(&self) -> io::Result<()> {
+    pub async fn flush(&self) {
         self.batch.flush().await
     }
 
-    pub async fn shutdown(&self) -> io::Result<()> {
+    pub async fn shutdown(&self) {
         self.batch.shutdown().await
     }
 }

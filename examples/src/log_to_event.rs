@@ -14,6 +14,7 @@
 
 use monotelemetry::Emitter;
 use monotelemetry::FilterSink;
+use monotelemetry::Scope;
 use monotelemetry::TerminalSink;
 use monotelemetry_log::Translator;
 
@@ -24,14 +25,15 @@ fn query() {
 }
 
 fn main() {
-    Translator::new().install().unwrap();
     let emitter = Emitter::builder()
         .source("service", "api")
         .sink(FilterSink::new(TerminalSink::new(), |event| {
             event.source.get("component").and_then(|v| v.as_str()) != Some("db::wire")
         }))
         .build();
-    let _scope = emitter.scope().with("request_id", "req-1").enter();
+    emitter.install().unwrap();
+    Translator::new().install().unwrap();
+    let _scope = Scope::current().with("request_id", "req-1").enter();
     query();
     monotelemetry::event!("order.loaded", order_id = 42);
 }

@@ -83,7 +83,7 @@ fn typed_records_respect_native_severity_name_and_context() {
     assert_eq!(event.body["message"], "structured");
     assert_eq!(event.body["ok"], false);
     assert_eq!(event.body["details"][1], 3);
-    assert_eq!(event.source["location"], "pool.rs:7");
+    assert_eq!(event.source["code_location"], "pool.rs:7");
     assert!(!event.body.contains_key("target"));
     assert_eq!(event.body["code.file.path"], "shadowed.rs");
     assert_eq!(event.body["code.line.number"], 90);
@@ -108,8 +108,8 @@ fn file_and_line_are_independent() {
         );
     }
     let events = memory.take();
-    assert_eq!(events[0].source["location"], "pool.rs");
-    assert_eq!(events[1].source["location"], ":7");
+    assert_eq!(events[0].source["code_location"], "pool.rs");
+    assert_eq!(events[1].source["code_location"], ":7");
     assert!(events[2].source.is_empty());
     assert_eq!(events[3].source["component"], "worker::pool");
     assert_eq!(events[2].body["code.file.path"], "driver.rs");

@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::borrow::Cow;
 use std::fmt;
-use std::io;
 use std::sync::Arc;
 use std::sync::OnceLock;
 
@@ -80,25 +80,25 @@ impl Emitter {
         GLOBAL.set(self.clone()).map_err(|_| SetGlobalEmitterError)
     }
 
-    pub async fn flush(&self) -> io::Result<()> {
+    pub async fn flush(&self) {
         self.finish(false).await
     }
 
-    pub async fn shutdown(&self) -> io::Result<()> {
+    pub async fn shutdown(&self) {
         self.finish(true).await
     }
 
     #[cfg(feature = "blocking")]
-    pub fn blocking_flush(&self) -> io::Result<()> {
+    pub fn blocking_flush(&self) {
         futures_executor::block_on(self.flush())
     }
 
     #[cfg(feature = "blocking")]
-    pub fn blocking_shutdown(&self) -> io::Result<()> {
+    pub fn blocking_shutdown(&self) {
         futures_executor::block_on(self.shutdown())
     }
 
-    async fn finish(&self, shutdown: bool) -> io::Result<()> {
+    async fn finish(&self, shutdown: bool) {
         let mut drain = Drain::new(shutdown);
         for sink in &self.0.sinks {
             sink.drain(&mut drain);
@@ -113,11 +113,11 @@ impl Emitter {
     pub(crate) fn prepare<'a>(
         &'a self,
         scope: &'a Scope,
-        name: &'static str,
+        name: Cow<'static, str>,
     ) -> Option<PendingEvent<'a>> {
         let _guard = Emitting::enter(Origin::Event)?;
         let mut route = Route::default();
-        if !route.select(&self.0.sinks, name) {
+        if !route.select(&self.0.sinks, &name) {
             return None;
         }
         Some(PendingEvent {
@@ -131,7 +131,7 @@ impl Emitter {
 }
 
 pub struct PendingEvent<'a> {
-    name: &'static str,
+    name: Cow<'static, str>,
     source: &'a Map<String, Json>,
     scope: &'a Scope,
     route: Route,
@@ -165,9 +165,9 @@ impl PendingEvent<'_> {
             source.push(("component", component.into()));
         }
         if let Some(location) = location
-            && !self.source.contains_key("location")
+            && !self.source.contains_key("code_location")
         {
-            source.push(("location", location.into()));
+            source.push(("code_location", location.into()));
         }
         let event = Event {
             time,

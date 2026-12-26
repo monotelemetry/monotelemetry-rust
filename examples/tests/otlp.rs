@@ -96,8 +96,8 @@ fn exporter_traffic_does_not_generate_more_events() {
     });
     let app = Emitter::builder()
         .source("service", "comments")
-        .source("region", "east")
-        .source("version", "1");
+        .source("cloud_region", "east")
+        .source("service_version", "1");
     let (sink, provider) = common::collector(&app, &endpoint);
     app.sink(sink).build().install().unwrap();
     monotelemetry_tracing::Translator::new().install().unwrap();

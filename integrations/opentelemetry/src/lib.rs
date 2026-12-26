@@ -15,6 +15,7 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![forbid(unsafe_code)]
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use monotelemetry_core::__private::Origin;
@@ -51,7 +52,14 @@ pub struct OpenTelemetrySink {
 }
 
 impl OpenTelemetrySink {
-    pub fn new(scope: InstrumentationScope, provider: SdkLoggerProvider) -> Self {
+    pub fn new(provider: SdkLoggerProvider) -> Self {
+        Self::with_scope(
+            InstrumentationScope::builder("monotelemetry").build(),
+            provider,
+        )
+    }
+
+    pub fn with_scope(scope: InstrumentationScope, provider: SdkLoggerProvider) -> Self {
         Self {
             logger: provider.logger_with_scope(scope),
             #[cfg(feature = "trace")]
@@ -68,17 +76,17 @@ impl OpenTelemetrySink {
 
 const RESOURCE_KEYS: &[(&str, &str)] = &[
     ("service", "service.name"),
-    ("version", "service.version"),
-    ("instance_id", "service.instance.id"),
-    ("env", "deployment.environment.name"),
-    ("region", "cloud.region"),
-    ("zone", "cloud.availability_zone"),
+    ("service_version", "service.version"),
+    ("service_instance_id", "service.instance.id"),
+    ("environment", "deployment.environment.name"),
+    ("cloud_region", "cloud.region"),
+    ("cloud_availability_zone", "cloud.availability_zone"),
     ("host", "host.name"),
     ("process_id", "process.pid"),
-    ("cluster", "k8s.cluster.name"),
-    ("namespace", "k8s.namespace.name"),
-    ("pod", "k8s.pod.name"),
-    ("container", "k8s.container.name"),
+    ("k8s_cluster", "k8s.cluster.name"),
+    ("k8s_namespace", "k8s.namespace.name"),
+    ("k8s_pod", "k8s.pod.name"),
+    ("k8s_container", "k8s.container.name"),
 ];
 
 fn resource_value(key: &str, value: &Value) -> Option<opentelemetry::Value> {
@@ -133,8 +141,16 @@ impl Sink for OpenTelemetrySink {
         }
         let mut record = self.logger.create_log_record();
         record.set_timestamp(event.time.into());
-        record.set_event_name(event.name);
-        record.set_body(event.name.into());
+        match &event.name {
+            Cow::Borrowed(name) => {
+                record.set_event_name(name);
+                record.set_body((*name).into());
+            }
+            Cow::Owned(name) => {
+                record.set_event_name("span.event");
+                record.set_body(name.clone().into());
+            }
+        }
 
         let mut body = HashMap::with_capacity(event.body.len());
         for (key, field) in event.body.unique() {
@@ -238,7 +254,7 @@ impl Sink for OpenTelemetrySink {
                 }
             }
         }
-        if let Some(AnyValue::String(location)) = source.get("location")
+        if let Some(AnyValue::String(location)) = source.get("code_location")
             && let Some((file, suffix)) = location.as_str().rsplit_once(':')
             && !file.trim().is_empty()
             && !file
@@ -260,7 +276,7 @@ impl Sink for OpenTelemetrySink {
                 }
             }
             if mapped {
-                source.remove("location");
+                source.remove("code_location");
             }
         }
         for (key, value) in body {

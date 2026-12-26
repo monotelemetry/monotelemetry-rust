@@ -639,8 +639,9 @@ dependencies = [
 
 [[package]]
 name = "baggage"
-version = "0.0.1"
-source = "git+https://github.com/monotelemetry/baggage.git?rev=d505912d14aadde5767fad1e6cf63296aeeb29f3#d505912d14aadde5767fad1e6cf63296aeeb29f3"
+version = "0.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ed346827102364096dd025d719100bc02211bac89525f770f35a2832b876d90d"
 dependencies = [
  "serde",
 ]
@@ -3369,8 +3370,9 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "scopes"
-version = "0.1.0"
-source = "git+https://github.com/monotelemetry/scopes.git?rev=49a592e5c1dd08ffb9a223771538e44305f3504d#49a592e5c1dd08ffb9a223771538e44305f3504d"
+version = "0.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b1823a499909bfcc290136aca7bdc77d887e76346298904571512eb94f8e1153"
 dependencies = [
  "futures-core",
 ]

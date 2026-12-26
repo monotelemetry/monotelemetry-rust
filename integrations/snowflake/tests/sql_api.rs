@@ -81,7 +81,7 @@ fn event() -> Event<'static> {
     static EMPTY: Context = Context::new();
     Event {
         time: Timestamp::from_nanosecond(-1).unwrap(),
-        name: "comment.posted",
+        name: "comment.posted".into(),
         source: Fields::default(),
         context: &EMPTY,
         body: Fields::default(),
@@ -102,18 +102,18 @@ async fn binds_the_table_and_typed_events_in_one_insert() {
     let time: Timestamp = "2026-01-02T03:04:05.123456789+08:00".parse().unwrap();
     sink.emit(&Event {
         time,
-        name: "comment.'posted?",
+        name: "comment.'posted?".into(),
         source: Fields(&[
             ("service", "comments".into()),
-            ("version", "v2".into()),
+            ("service_version", "v2".into()),
             ("node", Value::serde(&nested)),
         ]),
         context: &Context::new().with("user_id", "U7").with("post_id", "P42"),
         body: Fields(&[("mentions", 3.into()), ("nested", Value::serde(&nested))]),
     });
     sink.clone().emit(&event());
-    sink.flush().await.unwrap();
-    sink.shutdown().await.unwrap();
+    sink.flush().await;
+    sink.shutdown().await;
     let (method, uri, headers, body) = requests.try_recv().unwrap();
     assert_eq!(method, Method::POST);
     assert_eq!(uri, "/api/v2/statements");
@@ -148,7 +148,7 @@ async fn binds_the_table_and_typed_events_in_one_insert() {
                 "time": time.as_nanosecond(),
                 "name": "comment.'posted?",
                 "body": {"mentions": 3, "nested": nested},
-                "source": {"service": "comments", "version": "v2", "node": nested},
+                "source": {"service": "comments", "service_version": "v2", "node": nested},
                 "context": {"user_id": "U7", "post_id": "P42"}
             },
             {"time": -1, "name": "comment.posted", "body": {}, "source": {}, "context": {}}
@@ -156,7 +156,7 @@ async fn binds_the_table_and_typed_events_in_one_insert() {
     );
     assert!(requests.try_recv().is_err());
     sink.emit(&event());
-    assert!(sink.flush().await.is_err());
+    sink.flush().await;
 }
 
 #[tokio::test]
@@ -174,7 +174,7 @@ async fn polls_only_the_original_host_and_statement() {
     .await;
     let sink = SnowflakeSink::new(config(&format!("{endpoint}/"))).unwrap();
     sink.emit(&event());
-    sink.shutdown().await.unwrap();
+    sink.shutdown().await;
     assert_eq!(requests.try_recv().unwrap().0, Method::POST);
     for _ in 0..3 {
         let (method, uri, headers, body) = requests.try_recv().unwrap();
@@ -208,7 +208,7 @@ async fn rejects_redirects_and_mismatched_handles_while_polling() {
             server([(StatusCode::ACCEPTED, pending).into_response(), reply]).await;
         let sink = SnowflakeSink::new(config(&endpoint)).unwrap();
         sink.emit(&event());
-        sink.shutdown().await.unwrap_err();
+        sink.shutdown().await;
         assert_eq!(requests.try_recv().unwrap().0, Method::POST);
         assert_eq!(requests.try_recv().unwrap().0, Method::GET);
         assert!(requests.try_recv().is_err());
@@ -218,6 +218,22 @@ async fn rejects_redirects_and_mismatched_handles_while_polling() {
 
 #[tokio::test]
 async fn reports_sql_errors_without_replaying_or_exposing_the_response() {
+    if std::env::var_os("MTEL_DIAGNOSTIC_CHILD").is_none() {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "reports_sql_errors_without_replaying_or_exposing_the_response",
+            ])
+            .env("MTEL_DIAGNOSTIC_CHILD", "1")
+            .output()
+            .unwrap();
+        assert!(child.status.success());
+        let text = String::from_utf8(child.stderr).unwrap();
+        assert!(text.contains("422"));
+        assert!(text.contains("002003"));
+        assert!(!text.contains(TOKEN));
+        return;
+    }
     let pending = json!({"code":"333334", "statementHandle":HANDLE}).to_string();
     let failed =
         json!({"code":"002003","sqlState":"42S02","message":format!("table missing {TOKEN}")})
@@ -230,12 +246,9 @@ async fn reports_sql_errors_without_replaying_or_exposing_the_response() {
     .await;
     let sink = SnowflakeSink::new(config(&endpoint)).unwrap();
     sink.emit(&event());
-    let error = sink.flush().await.unwrap_err();
-    assert!(error.to_string().contains("422"));
-    assert!(error.to_string().contains("002003"));
-    assert!(!format!("{error:?}").contains(TOKEN));
+    sink.flush().await;
     sink.emit(&event());
-    sink.shutdown().await.unwrap();
+    sink.shutdown().await;
     for method in [Method::POST, Method::GET, Method::POST] {
         assert_eq!(requests.try_recv().unwrap().0, method);
     }
@@ -266,8 +279,7 @@ async fn rejects_redirects_and_unconfirmed_writes() {
         let (endpoint, mut requests) = server([reply]).await;
         let sink = SnowflakeSink::new(config(&endpoint)).unwrap();
         sink.emit(&event());
-        let error = sink.shutdown().await.unwrap_err();
-        assert!(!format!("{error:?}").contains(TOKEN));
+        sink.shutdown().await;
         assert_eq!(requests.try_recv().unwrap().0, Method::POST);
         assert!(requests.try_recv().is_err());
     }

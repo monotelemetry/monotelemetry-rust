@@ -40,7 +40,7 @@ impl PostgresSink {
     pub fn new(pool: PgPool, table: &str) -> io::Result<Self> {
         let sql = insert_sql(table)?;
         let runtime = Handle::try_current().map_err(io::Error::other)?;
-        let batch = Batch::new("monotelemetry-postgres", move |events| {
+        let batch = Batch::new("PostgresSink", move |events| {
             const TIMEOUT: Duration = Duration::from_secs(10);
             let result = runtime
                 .block_on(async {
@@ -48,7 +48,20 @@ impl PostgresSink {
                     timeout(TIMEOUT, insert.execute(&pool)).await
                 })
                 .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "PostgreSQL write timed out"))?
-                .map_err(io::Error::other)?;
+                .map_err(|error| {
+                    let reason = match &error {
+                        sqlx::Error::PoolClosed => "connection pool is closed",
+                        sqlx::Error::PoolTimedOut => "connection pool timed out",
+                        sqlx::Error::Database(db) => match db.code().as_deref() {
+                            Some("42P01") => "table does not exist",
+                            Some("42703") => "column does not exist",
+                            Some("42501") => "permission denied",
+                            _ => "database rejected the insert",
+                        },
+                        _ => "PostgreSQL connection or query failed",
+                    };
+                    io::Error::other(reason)
+                })?;
             if result.rows_affected() != events.len() as u64 {
                 return Err(io::Error::other("PostgreSQL did not insert the full batch"));
             }
@@ -57,11 +70,11 @@ impl PostgresSink {
         Ok(Self { batch })
     }
 
-    pub async fn flush(&self) -> io::Result<()> {
+    pub async fn flush(&self) {
         self.batch.flush().await
     }
 
-    pub async fn shutdown(&self) -> io::Result<()> {
+    pub async fn shutdown(&self) {
         self.batch.shutdown().await
     }
 }

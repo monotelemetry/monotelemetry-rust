@@ -30,30 +30,31 @@ Add `monotelemetry` to `Cargo.toml`:
 cargo add monotelemetry
 ```
 
-Bind an `Emitter` and a request `Context` for the duration of a synchronous call.
+Install the default emitter at startup and bind the request IDs for the duration of a synchronous call.
 
 ```rust
-use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::JsonSink;
+use monotelemetry::Scope;
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app = Emitter::builder()
         .source("service", "uploads")
         .sink(JsonSink::stdout())
         .build();
 
-    let _emitter = app.bind();
-    let _request = Context::current()
+    app.install()?;
+    let _request = Scope::current()
         .with("workspace_id", "W7")
         .with("file_id", "F42")
-        .bind();
+        .enter();
 
     monotelemetry::event!(
         "file.uploaded",
         size_bytes = 4096,
         content_type = "application/pdf",
     );
+    Ok(())
 }
 ```
 
@@ -61,18 +62,32 @@ Use `TerminalSink::new()` for human-readable terminal output and `MemorySink::ne
 
 ### Export to OpenTelemetry
 
-Pass an OpenTelemetry logger provider to `OpenTelemetrySink`. The provider owns batching, delivery and shutdown. This example uses the official OTLP exporter with HTTP Protobuf.
-
-```shell
-cargo add monotelemetry monotelemetry-opentelemetry
-cargo add opentelemetry-otlp@0.33 --no-default-features --features logs,http-proto,reqwest-blocking-client
-```
+If your application already has an OpenTelemetry logger provider, use it at startup. The application owns the provider and shuts it down after the last event.
 
 ```rust
 use monotelemetry::Emitter;
+use monotelemetry_opentelemetry::OpenTelemetrySink;
+
+let app = Emitter::builder()
+    .source("service", "uploads")
+    .sink(OpenTelemetrySink::new(provider.clone()))
+    .build();
+app.install()?;
+```
+
+### Set up an OTLP exporter
+
+For a standalone application, create a provider with the official HTTP exporter. Passing the same resource to the sink keeps matching source fields off individual log records.
+
+```shell
+cargo add monotelemetry monotelemetry-opentelemetry
+cargo add opentelemetry-otlp@0.33 --no-default-features --features logs,http-proto,reqwest-blocking-client,reqwest-rustls
+```
+
+```rust
+use monotelemetry::{Emitter, Scope};
 use monotelemetry_opentelemetry::{
     OpenTelemetrySink,
-    opentelemetry::InstrumentationScope,
     opentelemetry_sdk::logs::SdkLoggerProvider,
     resource,
 };
@@ -81,19 +96,18 @@ use opentelemetry_otlp::LogExporter;
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let builder = Emitter::builder()
         .source("service", "checkout")
-        .source("version", "2.4.1");
+        .source("service_version", "2.4.1");
     let resource = resource(builder.source_fields());
     let exporter = LogExporter::builder().with_http().build()?;
     let provider = SdkLoggerProvider::builder()
         .with_resource(resource.clone())
         .with_batch_exporter(exporter)
         .build();
-    let scope = InstrumentationScope::builder("monotelemetry").build();
-    let sink = OpenTelemetrySink::new(scope, provider.clone()).with_resource(resource);
+    let sink = OpenTelemetrySink::new(provider.clone()).with_resource(resource);
     let app = builder.sink(sink).build();
 
-    let scope = app
-        .scope()
+    app.install()?;
+    let scope = Scope::current()
         .with("tenant_id", "acme")
         .with("order_id", "ord_42");
     {

@@ -29,7 +29,7 @@ struct Stats {
 fn main() {
     Emitter::builder()
         .source("service", "query")
-        .source("instance_id", "api-0")
+        .source("service_instance_id", "api-0")
         .sink(NameFilterSink::new(
             TerminalSink::new().show_source(true),
             |name| name != "query.plan",

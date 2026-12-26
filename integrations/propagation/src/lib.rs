@@ -165,7 +165,7 @@ impl<S: Sink> Sink for TraceIdSink<S> {
 
     fn emit(&self, event: &Event<'_>) {
         let mut route = Route::default();
-        if self.select(event.name, &mut route) {
+        if self.select(&event.name, &mut route) {
             self.deliver(event, &mut route);
         }
     }
@@ -195,7 +195,7 @@ impl<S: Sink> Sink for TraceIdSink<S> {
         self.0.deliver(
             &Event {
                 context: &context,
-                ..*event
+                ..event.clone()
             },
             route,
         );

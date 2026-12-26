@@ -88,7 +88,7 @@ async fn writes_typed_rows_with_credentials_only_in_headers() {
             text = "第一行\n\"quoted\""
         );
     }
-    sink.flush().await.unwrap();
+    sink.flush().await;
     let (uri, headers, params, body) = requests.try_recv().unwrap();
     assert_eq!(headers["x-clickhouse-user"], "writer");
     assert_eq!(headers["x-clickhouse-key"], "test-key");
@@ -114,17 +114,32 @@ async fn writes_typed_rows_with_credentials_only_in_headers() {
         .unwrap();
     let (_, _, _, query) = requests.try_recv().unwrap();
     assert_eq!(query, "SELECT 1");
-    sink.shutdown().await.unwrap();
+    sink.shutdown().await;
     assert!(requests.try_recv().is_err());
     {
         let _scope = scope.enter();
         monotelemetry::event!("too.late");
     }
-    assert!(sink.flush().await.is_err());
+    sink.flush().await;
 }
 
 #[tokio::test]
 async fn reports_redacted_failures_without_ddl_or_retries() {
+    if std::env::var_os("MTEL_DIAGNOSTIC_CHILD").is_none() {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "reports_redacted_failures_without_ddl_or_retries",
+            ])
+            .env("MTEL_DIAGNOSTIC_CHILD", "1")
+            .output()
+            .unwrap();
+        assert!(child.status.success());
+        let text = String::from_utf8(child.stderr).unwrap();
+        assert!(text.contains("code 60"));
+        assert!(!text.contains("test-key"));
+        return;
+    }
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (tx, mut requests) = mpsc::unbounded_channel();
@@ -147,14 +162,11 @@ async fn reports_redacted_failures_without_ddl_or_retries() {
     let sink = ClickHouseSink::new(client, "events").unwrap();
     let emitter = Emitter::builder().sink(sink.clone()).build();
     monotelemetry::event!(emitter, "missing");
-    let error = sink.flush().await.unwrap_err();
-    assert!(error.to_string().contains("60"));
-    assert!(!format!("{error:?}").contains("test-key"));
+    sink.flush().await;
     monotelemetry::event!(emitter, "unknown");
-    let error = sink.flush().await.unwrap_err();
-    assert!(!format!("{error:?}").contains("test-key"));
+    sink.flush().await;
     monotelemetry::event!(emitter, "ok");
-    sink.shutdown().await.unwrap();
+    sink.shutdown().await;
     for _ in 0..3 {
         assert!(requests.try_recv().unwrap().starts_with("INSERT INTO "));
     }

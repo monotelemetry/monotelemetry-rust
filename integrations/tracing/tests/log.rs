@@ -62,7 +62,7 @@ fn log_records_have_the_same_name_and_fields_through_either_route() {
     assert_eq!(events[1].body, events[0].body);
     assert_eq!(events[1].body["message"], "connection lost");
     assert_eq!(events[1].source, events[0].source);
-    assert_eq!(events[1].source["location"], "pool.rs:27");
+    assert_eq!(events[1].source["code_location"], "pool.rs:27");
 }
 
 #[test]
@@ -77,7 +77,7 @@ fn source_and_body_fields_are_independent_across_translators() {
             target = "orders",
             source = "customer",
             component = "cart",
-            location = "east",
+            code_location = "east",
             level = 42,
             message = "shadowed",
             "code.file.path" = "shadowed.rs",
@@ -91,7 +91,7 @@ fn source_and_body_fields_are_independent_across_translators() {
             ("target", log::kv::Value::from("orders")),
             ("source", log::kv::Value::from("customer")),
             ("component", log::kv::Value::from("cart")),
-            ("location", log::kv::Value::from("east")),
+            ("code_location", log::kv::Value::from("east")),
             ("level", log::kv::Value::from(42)),
             ("message", log::kv::Value::from("shadowed")),
             ("fields", log::kv::Value::from(7)),
@@ -114,7 +114,7 @@ fn source_and_body_fields_are_independent_across_translators() {
     assert!(
         events[0]
             .source
-            .get("location")
+            .get("code_location")
             .and_then(|v| v.as_str())
             .unwrap()
             .starts_with(concat!(file!(), ":"))
@@ -125,7 +125,7 @@ fn source_and_body_fields_are_independent_across_translators() {
         assert_eq!(event.body["target"], "orders");
         assert_eq!(event.body["source"], "customer");
         assert_eq!(event.body["component"], "cart");
-        assert_eq!(event.body["location"], "east");
+        assert_eq!(event.body["code_location"], "east");
         assert_eq!(event.body["level"], 42);
         assert_eq!(event.body["message"], "shadowed");
         assert!(event.body.get("extra").is_none());

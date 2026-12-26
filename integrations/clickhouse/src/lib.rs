@@ -57,7 +57,7 @@ impl ClickHouseSink {
             .with_setting("input_format_json_try_infer_numbers_from_strings", "0")
             .with_setting("input_format_json_read_bools_as_numbers", "0");
         let mut runtime = None;
-        let batch = Batch::new("monotelemetry-clickhouse", move |events| {
+        let batch = Batch::new("ClickHouseSink", move |events| {
             const TIMEOUT: Duration = Duration::from_secs(5);
             const INSERT: &str = "INSERT INTO {table:Identifier} (time, name, body, source, context) \
                                   FORMAT JSONEachRow";
@@ -81,11 +81,11 @@ impl ClickHouseSink {
         Ok(Self { batch })
     }
 
-    pub async fn flush(&self) -> io::Result<()> {
+    pub async fn flush(&self) {
         self.batch.flush().await
     }
 
-    pub async fn shutdown(&self) -> io::Result<()> {
+    pub async fn shutdown(&self) {
         self.batch.shutdown().await
     }
 }

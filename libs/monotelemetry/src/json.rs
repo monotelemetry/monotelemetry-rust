@@ -112,7 +112,7 @@ pub fn write_event(buf: &mut Vec<u8>, event: &Event<'_>) -> Result<(), Error> {
     buf.extend_from_slice(br#"{"time":"#);
     serde_json::to_writer(&mut *buf, &event.time)?;
     buf.extend_from_slice(br#","name":"#);
-    serde_json::to_writer(&mut *buf, event.name)?;
+    serde_json::to_writer(&mut *buf, &event.name)?;
     buf.extend_from_slice(br#","body":{"#);
     for (index, (key, value)) in event.body.unique().enumerate() {
         if index > 0 {

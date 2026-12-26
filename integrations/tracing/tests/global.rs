@@ -66,7 +66,7 @@ fn only_name_filters_skip_evaluation_and_forwarded_logs_arrive_once() {
         assert_eq!(event.body["phase"], "commit");
         let line = event
             .source
-            .get("location")
+            .get("code_location")
             .and_then(|v| v.as_str())
             .unwrap()
             .strip_prefix(concat!(file!(), ":"))

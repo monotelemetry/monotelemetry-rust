@@ -47,7 +47,7 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
     let app = Emitter::builder()
         .source("service", "comments")
         .sink(memory.clone())
-        .sink(OpenTelemetrySink::new(
+        .sink(OpenTelemetrySink::with_scope(
             InstrumentationScope::builder("mtel").build(),
             logs.clone(),
         ))
@@ -175,7 +175,7 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
     assert!(!attrs(4).keys().any(|key| key.starts_with("body.")));
     assert_eq!(attrs(4)["source.service"], &AnyValue::from("comments"));
     assert_eq!(events[2].body["attributes"]["body"], "reserved");
-    assert_eq!(events[4].source["location"], "src/lib.rs:44");
+    assert_eq!(events[4].source["code_location"], "src/lib.rs:44");
     assert_eq!(attrs(4)["level"], &AnyValue::from("error"));
     assert_eq!(attrs(4)["message"], &AnyValue::from("queued"));
     assert_eq!(attrs(4)["exception.type"], &AnyValue::from("QueueFull"));
@@ -234,7 +234,7 @@ fn dynamic_span_event_names_keep_colliding_attributes_separate() {
     let memory = MemorySink::new();
     let app = Emitter::builder()
         .sink(memory.clone())
-        .sink(OpenTelemetrySink::new(
+        .sink(OpenTelemetrySink::with_scope(
             InstrumentationScope::builder("app").build(),
             logs.clone(),
         ))
@@ -257,7 +257,9 @@ fn dynamic_span_event_names_keep_colliding_attributes_separate() {
     }
     let events = memory.take();
     assert_eq!(events[1].body["event_name"], "from-user");
-    assert_eq!(events[2].body["event_name"], "job.queued");
+    assert_eq!(events[1].name, "job.sent");
+    assert_eq!(events[2].name, "job.queued");
+    assert!(!events[2].body.contains_key("event_name"));
     assert_eq!(events[2].body["count"], 1);
     let rows = exporter.get_emitted_logs().unwrap();
     assert_eq!(rows.len(), 4);
@@ -268,7 +270,8 @@ fn dynamic_span_event_names_keep_colliding_attributes_separate() {
         .map(|(k, v)| (k.as_str(), v))
         .collect();
     assert_eq!(attrs["event_name"], &AnyValue::from("from-user"));
-    assert_eq!(attrs["body.event_name"], &AnyValue::from("job.sent"));
+    assert_eq!(sent.body(), Some(&AnyValue::from("job.sent")));
+    assert!(!attrs.contains_key("body.event_name"));
     assert!(!attrs.contains_key("body.attributes"));
     assert!(
         !rows[2]

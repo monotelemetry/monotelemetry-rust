@@ -248,7 +248,7 @@ fn both_filters_apply_to_direct_emissions() {
     ] {
         let event = Event {
             time: monotelemetry::Timestamp::now(),
-            name,
+            name: name.into(),
             source: Default::default(),
             context,
             body: monotelemetry::Fields::default(),
@@ -386,7 +386,7 @@ fn name_filters_suppress_recursive_events() {
 #[test]
 fn source_json_and_context_are_independent() {
     let memory = MemorySink::new();
-    let key = String::from("region");
+    let key = String::from("cloud_region");
     let emitter = Emitter::builder()
         .source("service", "api")
         .source(key.as_str(), "us")
@@ -404,21 +404,21 @@ fn source_json_and_context_are_independent() {
     monotelemetry::event!("query.started");
     let event = memory.take().pop().unwrap();
     let source = serde_json::json!({
-        "region":"us",
+        "cloud_region":"us",
         "service":"api",
         "component":module_path!(),
-        "location":format!("{}:{line}", file!()),
+        "code_location":format!("{}:{line}", file!()),
         "runtime":{"pid":42, "options":[true,null,"v1"]}
     });
     let context = Context::new()
         .with("request_id", "abc")
-        .with("region", "eu");
+        .with("cloud_region", "eu");
     assert_eq!(Value::Object(event.source), source);
     assert_eq!(event.context, context);
-    assert_eq!(request.get("region"), None);
+    assert_eq!(request.get("cloud_region"), None);
     assert_eq!(
         event.context.iter().collect::<Vec<_>>(),
-        [("request_id", "abc"), ("region", "eu")]
+        [("request_id", "abc"), ("cloud_region", "eu")]
     );
 }
 
@@ -427,8 +427,8 @@ fn configured_source_fields_take_precedence_over_the_callsite() {
     let memory = MemorySink::new();
     let scope = Emitter::builder()
         .source("service", "api")
-        .source("location", "fallback.rs:1")
-        .source("region", "us")
+        .source("code_location", "fallback.rs:1")
+        .source("cloud_region", "us")
         .source("component", "fallback")
         .sink(memory.clone())
         .build()
@@ -439,7 +439,7 @@ fn configured_source_fields_take_precedence_over_the_callsite() {
             "query",
             source = "user",
             component = "cart",
-            location = "east"
+            code_location = "east"
         );
         monotelemetry::event!("query");
         scope.emit("query", monotelemetry::Fields::default());
@@ -449,20 +449,20 @@ fn configured_source_fields_take_precedence_over_the_callsite() {
     assert_eq!(first["component"], "fallback");
     assert_eq!(events[0].body["source"], "user");
     assert_eq!(events[0].body["component"], "cart");
-    assert_eq!(events[0].body["location"], "east");
+    assert_eq!(events[0].body["code_location"], "east");
     assert_eq!(first, &events[1].source);
     assert_eq!(first, &events[2].source);
-    assert_eq!(events[2].source["location"], "fallback.rs:1");
+    assert_eq!(events[2].source["code_location"], "fallback.rs:1");
     assert_eq!(events[2].source["component"], "fallback");
     assert_eq!(first.len(), 4);
-    assert_eq!(first["region"], "us");
+    assert_eq!(first["cloud_region"], "us");
     assert_eq!(first["service"], "api");
 }
 
 #[test]
 fn source_fields_are_independent_of_baggage_limits() {
     let memory = MemorySink::new();
-    let mut builder = Emitter::builder().source("location", "fallback");
+    let mut builder = Emitter::builder().source("code_location", "fallback");
     for i in 0..baggage::MAX_MEMBERS {
         builder = builder.source(format!("k{i}"), i);
     }
@@ -477,7 +477,7 @@ fn source_fields_are_independent_of_baggage_limits() {
     assert_eq!(source.len(), baggage::MAX_MEMBERS + 2);
     assert_eq!(source["component"], module_path!());
     assert_eq!(source["k1"], 1);
-    assert_eq!(source["location"], "fallback");
+    assert_eq!(source["code_location"], "fallback");
 }
 
 #[tokio::test]
@@ -562,7 +562,10 @@ fn explicit_emitter_routes_one_event_and_preserves_the_current_context() {
     assert_eq!(&upload.context, request.context());
     assert_eq!(upload.source["service"], "audit");
     assert_eq!(upload.source["component"], module_path!());
-    assert_eq!(upload.source["location"], format!("{}:{line}", file!()));
+    assert_eq!(
+        upload.source["code_location"],
+        format!("{}:{line}", file!())
+    );
     assert_eq!(upload.body["size_bytes"], 4096);
     assert_eq!(upload.body["emitter"], "client");
     let events = local.take();
@@ -612,7 +615,7 @@ fn replacing_context_keeps_the_emitter_and_restores_request_fields() {
 async fn bound_tasks_share_request_fields_and_keep_local_fields_separate() {
     let sink = Arc::new(Capture::default());
     let emitter = Emitter::builder()
-        .source("instance_id", "worker-3")
+        .source("service_instance_id", "worker-3")
         .sink(sink.clone())
         .build();
     let query = emitter.scope().with("query_id", "q42");
@@ -651,7 +654,7 @@ async fn bound_tasks_share_request_fields_and_keep_local_fields_separate() {
     let events = sink.0.lock().unwrap();
     assert_eq!(events.len(), 17);
     for event in &events[..16] {
-        assert_eq!(event["source"]["instance_id"], "worker-3");
+        assert_eq!(event["source"]["service_instance_id"], "worker-3");
         assert_eq!(event["context"]["query_id"], "q42");
         assert_eq!(event["context"].as_object().unwrap().len(), 2);
         assert_eq!(
@@ -1000,7 +1003,7 @@ fn nested_and_duplicate_fields_have_one_json_representation() {
     ];
     let event = Event {
         time: monotelemetry::Timestamp::UNIX_EPOCH,
-        name: "test\n\"event",
+        name: "test\n\"event".into(),
         source: Default::default(),
         context: &attrs,
         body: Fields(&fields),
@@ -1115,7 +1118,7 @@ fn json_writer_can_reenter_without_relocking_or_mixing_buffers() {
     let attrs = Context::new();
     sink.emit(&Event {
         time: monotelemetry::Timestamp::UNIX_EPOCH,
-        name: "outside",
+        name: "outside".into(),
         source: Default::default(),
         context: &attrs,
         body: Default::default(),
@@ -1248,7 +1251,7 @@ async fn emitter_flushes_buffered_json_writers() {
         .sink(JsonSink::new(io::BufWriter::new(output.clone())))
         .build();
     monotelemetry::event!(app, "file.saved");
-    app.flush().await.unwrap();
+    app.flush().await;
     let record: OwnedEvent = serde_json::from_slice(&output.0.lock().unwrap()).unwrap();
     assert_eq!(record.name, "file.saved");
 }
@@ -1287,15 +1290,15 @@ async fn custom_wrappers_drain_a_shared_writer_once_per_operation() {
         .sink(Wrapped(output))
         .build();
     monotelemetry::event!(app, "file.saved");
-    app.flush().await.unwrap();
+    app.flush().await;
     assert_eq!(calls.load(Ordering::Relaxed), 1);
     monotelemetry::event!(app, "file.indexed");
-    app.shutdown().await.unwrap();
+    app.shutdown().await;
     assert_eq!(calls.load(Ordering::Relaxed), 2);
 }
 
 #[tokio::test]
-async fn synchronous_writer_failures_surface_once_without_interrupting_other_sinks() {
+async fn synchronous_writer_failures_do_not_interrupt_other_sinks() {
     let records = monotelemetry::MemorySink::new();
     let callback = monotelemetry::FnSink::new(|event| {
         if event.name == "file.rejected" {
@@ -1309,25 +1312,16 @@ async fn synchronous_writer_failures_surface_once_without_interrupting_other_sin
         .build();
     monotelemetry::event!(app, "file.rejected");
     monotelemetry::event!(app, "file.saved");
-    assert_eq!(
-        app.flush().await.unwrap_err().kind(),
-        io::ErrorKind::PermissionDenied
-    );
-    app.flush().await.unwrap();
+    app.flush().await;
+    app.flush().await;
     assert_eq!(records.take().len(), 2);
     monotelemetry::event!(app, "file.rejected");
-    assert_eq!(
-        app.shutdown().await.unwrap_err().kind(),
-        io::ErrorKind::PermissionDenied
-    );
+    app.shutdown().await;
 
     let writer = io::Cursor::new(vec![0_u8; 1].into_boxed_slice());
     let app = Emitter::builder().sink(JsonSink::new(writer)).build();
     monotelemetry::event!(app, "file.saved");
-    assert_eq!(
-        app.shutdown().await.unwrap_err().kind(),
-        io::ErrorKind::WriteZero
-    );
+    app.shutdown().await;
 }
 
 #[tokio::test]
@@ -1353,8 +1347,6 @@ async fn flushing_a_writer_is_suppressed_and_keeps_other_failures_visible() {
         .build();
     let _guard = app.bind();
     monotelemetry::event!("original");
-    let message = app.flush().await.unwrap_err().to_string();
-    assert!(message.contains("flush failed"));
-    assert!(message.contains("callback failed"));
+    app.flush().await;
     assert_eq!(memory.take().len(), 1);
 }

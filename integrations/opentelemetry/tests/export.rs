@@ -44,7 +44,7 @@ fn capture(emit: impl FnOnce(&Scope)) -> Vec<SdkLogRecord> {
         .build();
     let scope = InstrumentationScope::builder("shop").build();
     let emitter = Emitter::builder()
-        .sink(OpenTelemetrySink::new(scope, provider))
+        .sink(OpenTelemetrySink::with_scope(scope, provider))
         .build();
     emit(&emitter.scope());
     exporter
@@ -102,7 +102,8 @@ fn opentelemetry_suppression_skips_field_evaluation_without_silencing_other_sink
     let provider = SdkLoggerProvider::builder()
         .with_simple_exporter(exporter.clone())
         .build();
-    let sink = OpenTelemetrySink::new(InstrumentationScope::builder("app").build(), provider);
+    let sink =
+        OpenTelemetrySink::with_scope(InstrumentationScope::builder("app").build(), provider);
     let only_opentelemetry = Emitter::builder().sink(sink.clone()).build();
     let memory = MemorySink::new();
     let both = Emitter::builder().sink(sink).sink(memory.clone()).build();
@@ -135,16 +136,31 @@ fn opentelemetry_suppression_skips_field_evaluation_without_silencing_other_sink
 fn application_controls_a_shared_provider_across_scopes() {
     let exporter = InMemoryLogExporter::default();
     let shop = Emitter::builder()
-        .source("service", "checkout")
         .source("env", "prod")
+        .source("deployment_environment", "development")
+        .source("location", "rack:12")
+        .source("version", "protocol-v1")
+        .source("instance_id", "i1")
+        .source("region", "north")
+        .source("zone", "private")
+        .source("cluster", "orders")
+        .source("namespace", "billing")
+        .source("pod", "group-a")
+        .source("container", "invoices");
+    assert!(monotelemetry_opentelemetry::resource(shop.source_fields()).is_empty());
+    let shop = shop
+        .source("service", "checkout")
+        .source("service_version", "2.4.1")
+        .source("service_instance_id", "worker-1")
+        .source("environment", "prod")
         .source("host", "node-a")
         .source("host.name", "node-b")
-        .source("region", "west")
-        .source("zone", "west-1")
-        .source("cluster", "c")
-        .source("namespace", "payments")
-        .source("pod", "pod-a")
-        .source("container", "app")
+        .source("cloud_region", "west")
+        .source("cloud_availability_zone", "west-1")
+        .source("k8s_cluster", "c")
+        .source("k8s_namespace", "payments")
+        .source("k8s_pod", "pod-a")
+        .source("k8s_container", "app")
         .source("process_id", "0017")
         .source("error.type", "business")
         .source(
@@ -161,16 +177,21 @@ fn application_controls_a_shared_provider_across_scopes() {
         .build();
     let audit = InstrumentationScope::builder("audit").build();
     let shop = shop
-        .sink(OpenTelemetrySink::new(app.clone(), provider.clone()).with_resource(resource.clone()))
+        .sink(
+            OpenTelemetrySink::with_scope(app.clone(), provider.clone())
+                .with_resource(resource.clone()),
+        )
         .build();
     monotelemetry::event!(shop, "checkout.finished");
     drop(shop);
     let emitter = Emitter::builder()
-        .source("env", "prod")
+        .source("environment", "prod")
         .source("process_id", 17)
         .source("service", "audit")
-        .source("version", false)
-        .sink(OpenTelemetrySink::new(audit.clone(), provider.clone()).with_resource(resource))
+        .source("service_version", false)
+        .sink(
+            OpenTelemetrySink::with_scope(audit.clone(), provider.clone()).with_resource(resource),
+        )
         .build();
     monotelemetry::event!(emitter, "audit.append");
 
@@ -191,13 +212,32 @@ fn application_controls_a_shared_provider_across_scopes() {
             Some("prod".into())
         );
         let source = group(&log.record, "source");
-        assert!(!source.contains_key("env"));
+        assert!(!source.contains_key("environment"));
         assert!(!source.contains_key("process_id"));
-        assert!(!source.contains_key("location"));
+        assert!(!source.contains_key("code_location"));
         if log.record.event_name() == Some("checkout.finished") {
             assert!(!source.contains_key("service"));
             assert!(!source.contains_key("host.name"));
             assert_eq!(source["host"], AnyValue::from("node-a"));
+            assert_eq!(source["env"], AnyValue::from("prod"));
+            assert_eq!(
+                source["deployment_environment"],
+                AnyValue::from("development")
+            );
+            assert_eq!(source["location"], AnyValue::from("rack:12"));
+            assert_eq!(source["version"], AnyValue::from("protocol-v1"));
+            assert_eq!(source["instance_id"], AnyValue::from("i1"));
+            assert_eq!(source["region"], AnyValue::from("north"));
+            assert_eq!(source["zone"], AnyValue::from("private"));
+            for (key, expected) in [
+                ("cluster", "orders"),
+                ("namespace", "billing"),
+                ("pod", "group-a"),
+                ("container", "invoices"),
+            ] {
+                assert_eq!(source[key], AnyValue::from(expected));
+                assert!(!source.contains_key(format!("k8s_{key}").as_str()));
+            }
             let AnyValue::Map(node) = &source["node"] else {
                 panic!()
             };
@@ -206,7 +246,7 @@ fn application_controls_a_shared_provider_across_scopes() {
             assert!(matches!(node["roles"], AnyValue::ListAny(_)));
         } else {
             assert_eq!(source["service"], AnyValue::from("audit"));
-            assert_eq!(source["version"], AnyValue::Boolean(false));
+            assert_eq!(source["service_version"], AnyValue::Boolean(false));
         }
         assert_eq!(
             log.resource.get(&Key::new("process.pid")),
@@ -214,6 +254,8 @@ fn application_controls_a_shared_provider_across_scopes() {
         );
         assert_eq!(log.resource.get(&Key::new("error.type")), None);
         for (key, expected) in [
+            ("service.version", "2.4.1"),
+            ("service.instance.id", "worker-1"),
             ("host.name", "node-b"),
             ("cloud.region", "west"),
             ("cloud.availability_zone", "west-1"),
@@ -287,7 +329,7 @@ fn locations_preserve_drive_letters_and_skip_incomplete_coordinates() {
     let provider = SdkLoggerProvider::builder()
         .with_simple_exporter(exporter.clone())
         .build();
-    let sink = OpenTelemetrySink::new(InstrumentationScope::builder("db").build(), provider);
+    let sink = OpenTelemetrySink::with_scope(InstrumentationScope::builder("db").build(), provider);
     let locations = [
         r"C:\src\db.rs:42",
         "pool.rs",
@@ -301,10 +343,10 @@ fn locations_preserve_drive_letters_and_skip_incomplete_coordinates() {
     for location in locations {
         let emitter = Emitter::builder()
             .source("component", "driver")
-            .source("location", location);
+            .source("code_location", location);
         let resource = monotelemetry_opentelemetry::resource(emitter.source_fields());
         assert_eq!(resource.get(&Key::new("component")), None);
-        assert_eq!(resource.get(&Key::new("location")), None);
+        assert_eq!(resource.get(&Key::new("code_location")), None);
         emitter
             .sink(sink.clone())
             .build()
@@ -319,13 +361,13 @@ fn locations_preserve_drive_letters_and_skip_incomplete_coordinates() {
     );
     assert_eq!(attrs["code.file.path"], &AnyValue::from(r"C:\src\db.rs"));
     assert_eq!(attrs["code.line.number"], &AnyValue::Int(42));
-    assert!(!group(&logs[0].record, "source").contains_key("location"));
+    assert!(!group(&logs[0].record, "source").contains_key("code_location"));
     for (log, location) in logs.iter().zip(locations).skip(1) {
         let attrs = attributes(&log.record);
         assert!(!attrs.contains_key("code.file.path"));
         assert!(!attrs.contains_key("code.line.number"));
         assert_eq!(
-            group(&log.record, "source")["location"],
+            group(&log.record, "source")["code_location"],
             AnyValue::from(location)
         );
     }
@@ -599,7 +641,7 @@ fn rewritten_logs_only_export_the_remaining_error_field() {
             for body in [&fields[..], &fields[..1]] {
                 self.0.emit(&Event {
                     body: Fields(body),
-                    ..*event
+                    ..event.clone()
                 });
             }
         }
@@ -609,7 +651,7 @@ fn rewritten_logs_only_export_the_remaining_error_field() {
     let provider = SdkLoggerProvider::builder()
         .with_simple_exporter(exporter.clone())
         .build();
-    let sink = OpenTelemetrySink::new(
+    let sink = OpenTelemetrySink::with_scope(
         InstrumentationScope::builder("app").build(),
         provider.clone(),
     );

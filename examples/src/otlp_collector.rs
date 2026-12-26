@@ -21,7 +21,6 @@ use monotelemetry::MemorySink;
 use monotelemetry::ScopedExt;
 use monotelemetry_opentelemetry::OpenTelemetrySink;
 use monotelemetry_opentelemetry::opentelemetry::Context;
-use monotelemetry_opentelemetry::opentelemetry::InstrumentationScope;
 use monotelemetry_opentelemetry::opentelemetry_sdk::logs::SdkLoggerProvider;
 use monotelemetry_propagation::Propagator;
 use monotelemetry_propagation::TraceIdSink;
@@ -123,8 +122,6 @@ async fn receive(stream: TcpStream, records: &mut Vec<LogRecord>) {
 
 #[tokio::main]
 async fn main() {
-    monotelemetry_log::Translator::new().install().unwrap();
-    monotelemetry_tracing::Translator::new().install().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (stop, mut stopped) = oneshot::channel();
@@ -154,15 +151,16 @@ async fn main() {
         .with_resource(resource.clone())
         .with_batch_exporter(exporter)
         .build();
-    let scope = InstrumentationScope::builder("monotelemetry").build();
     let memory = MemorySink::new();
     let request = emitter
         .sink(TraceIdSink::new(
-            OpenTelemetrySink::new(scope, provider.clone()).with_resource(resource),
+            OpenTelemetrySink::new(provider.clone()).with_resource(resource),
         ))
         .sink(TraceIdSink::new(memory.clone()))
         .build()
         .scope();
+    monotelemetry_log::Translator::new().install().unwrap();
+    monotelemetry_tracing::Translator::new().install().unwrap();
 
     async {
         http_client()
@@ -205,7 +203,6 @@ async fn main() {
     let mut events = memory.take();
     tokio::task::spawn_blocking(move || {
         let _guard = Context::enter_telemetry_suppressed_scope();
-        provider.force_flush().unwrap();
         provider.shutdown().unwrap();
     })
     .await
@@ -312,7 +309,7 @@ async fn main() {
         assert_eq!(events[i].source["component"], component);
         let line = events[i]
             .source
-            .get("location")
+            .get("code_location")
             .and_then(|v| v.as_str())
             .unwrap()
             .strip_prefix(concat!(file!(), ":"))

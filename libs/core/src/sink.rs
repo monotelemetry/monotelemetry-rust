@@ -12,15 +12,37 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::fmt::Display;
 use std::future::poll_fn;
 use std::io;
+use std::io::Write as _;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::time::Instant;
 
 use smallvec::SmallVec;
 
 use crate::Event;
 use crate::Scope;
+
+pub fn warn(sink: &str, message: impl Display) {
+    static RECENT: Mutex<Vec<(String, Instant)>> = Mutex::new(Vec::new());
+    let line = format!("MonoTelemetry: {sink} {message}");
+    let Ok(mut recent) = RECENT.lock() else {
+        return;
+    };
+    recent.retain(|(_, at)| at.elapsed().as_secs() < 60);
+    if recent.iter().any(|(text, _)| *text == line) {
+        return;
+    }
+    if recent.len() >= 64 {
+        recent.remove(0);
+    }
+    recent.push((line.clone(), Instant::now()));
+    drop(recent);
+    let _ = writeln!(io::stderr().lock(), "{line}");
+}
 
 #[derive(Default)]
 pub struct Route(SmallVec<[usize; 4]>);
@@ -40,7 +62,7 @@ impl Route {
         if let Some(index) = self.0.pop() {
             sinks[index].deliver(event, self);
             for sink in &sinks[index + 1..] {
-                if sink.select(event.name, self) {
+                if sink.select(&event.name, self) {
                     sink.deliver(event, self);
                 }
             }
@@ -48,7 +70,7 @@ impl Route {
     }
 }
 
-type Delivery<'a> = Pin<Box<dyn Future<Output = io::Result<()>> + Send + 'a>>;
+type Delivery<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
 
 pub struct Drain<'a> {
     shutdown: bool,
@@ -71,23 +93,9 @@ impl<'a> Drain<'a> {
         }
     }
 
-    pub(crate) async fn run(self) -> io::Result<()> {
-        let mut errors = Vec::new();
+    pub(crate) async fn run(self) {
         for (_, mut task) in self.pending {
-            if let Err(error) = poll_fn(|cx| Scope::suppress(|| task.as_mut().poll(cx))).await {
-                errors.push(error);
-            }
-        }
-        match errors.len() {
-            0 => Ok(()),
-            1 => Err(errors.pop().unwrap()),
-            _ => Err(io::Error::other(
-                errors
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-            )),
+            poll_fn(|cx| Scope::suppress(|| task.as_mut().poll(cx))).await;
         }
     }
 }

@@ -14,6 +14,7 @@
 
 use monotelemetry::Emitter;
 use monotelemetry::FilterSink;
+use monotelemetry::Scope;
 use monotelemetry::TerminalSink;
 use monotelemetry::Value;
 use monotelemetry_tracing::Translator;
@@ -25,14 +26,15 @@ fn acquire() {
 }
 
 fn main() {
-    Translator::new().install().unwrap();
     let emitter = Emitter::builder()
         .source("service", "gateway")
         .sink(FilterSink::new(TerminalSink::new(), |event| {
             !matches!(event.body.get("level"), Some(Value::Str("debug" | "trace")))
         }))
         .build();
-    let _scope = emitter.scope().with("request_id", "req-1").enter();
+    emitter.install().unwrap();
+    Translator::new().install().unwrap();
+    let _scope = Scope::current().with("request_id", "req-1").enter();
     acquire();
     monotelemetry::event!("order.started", order_id = 42);
 }

@@ -18,6 +18,7 @@ use monotelemetry::Event;
 use monotelemetry::Fields;
 use monotelemetry::MemorySink;
 use monotelemetry::NameFilterSink;
+use monotelemetry::Scope;
 use monotelemetry::Sink;
 
 struct Redact<S>(S);
@@ -40,7 +41,7 @@ impl<S: Sink> Sink for Redact<S> {
         }
         self.0.emit(&Event {
             body: Fields(&fields),
-            ..*event
+            ..event.clone()
         });
     }
 
@@ -59,8 +60,9 @@ fn main() {
             name == "payment.finished"
         })))
         .build();
+    emitter.install().unwrap();
     {
-        let _scope = emitter.scope().with("order_id", "ord-42").enter();
+        let _scope = Scope::current().with("order_id", "ord-42").enter();
         monotelemetry::event!("payment.retry", attempt = 2);
         monotelemetry::event!(
             "payment.finished",

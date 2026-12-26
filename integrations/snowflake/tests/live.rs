@@ -32,7 +32,7 @@ async fn writes_to_an_existing_table() -> Result<(), Box<dyn std::error::Error>>
     })?;
     let scope = Emitter::builder()
         .source("service", "comments")
-        .source("version", "1.2.3")
+        .source("service_version", "1.2.3")
         .sink(sink.clone())
         .build()
         .scope()
@@ -49,6 +49,6 @@ async fn writes_to_an_existing_table() -> Result<(), Box<dyn std::error::Error>>
         );
         monotelemetry::event!("notification.sent", recipient_id = "U8");
     }
-    sink.shutdown().await?;
+    sink.shutdown().await;
     Ok(())
 }

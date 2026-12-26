@@ -50,20 +50,32 @@ impl DuckDBSink {
                     value -> 'body', value -> 'source', value -> 'context'
              FROM json_each(?)"
         );
-        let batch = Batch::new("monotelemetry-duckdb", move |events| {
+        let batch = Batch::new("DuckDBSink", move |events| {
             let rows = serde_json::to_string(events)?;
-            let tx = connection.transaction().map_err(io::Error::other)?;
-            tx.execute(&insert, [rows]).map_err(io::Error::other)?;
-            tx.commit().map_err(io::Error::other)
+            let tx = connection
+                .transaction()
+                .map_err(|_| io::Error::other("could not begin the transaction"))?;
+            tx.execute(&insert, [rows]).map_err(|error| {
+                let message = error.to_string();
+                let reason =
+                    if message.contains("Table with name") && message.contains("does not exist") {
+                        "table does not exist"
+                    } else {
+                        "DuckDB rejected the insert"
+                    };
+                io::Error::other(reason)
+            })?;
+            tx.commit()
+                .map_err(|_| io::Error::other("could not commit the transaction"))
         })?;
         Ok(Self { batch })
     }
 
-    pub async fn flush(&self) -> io::Result<()> {
+    pub async fn flush(&self) {
         self.batch.flush().await
     }
 
-    pub async fn shutdown(&self) -> io::Result<()> {
+    pub async fn shutdown(&self) {
         self.batch.shutdown().await
     }
 }

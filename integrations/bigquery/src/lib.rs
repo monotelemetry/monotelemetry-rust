@@ -120,7 +120,7 @@ impl BigQuerySink {
             .timeout_global(Some(Duration::from_secs(15)))
             .build()
             .new_agent();
-        let batch = Batch::new("monotelemetry-bigquery", move |events| {
+        let batch = Batch::new("BigQuerySink", move |events| {
             let mut auth =
                 HeaderValue::from_str(&format!("Bearer {}", token()?)).map_err(|_| {
                     io::Error::new(io::ErrorKind::InvalidInput, "invalid BigQuery token")
@@ -160,11 +160,11 @@ impl BigQuerySink {
         Ok(Self { batch })
     }
 
-    pub async fn flush(&self) -> io::Result<()> {
+    pub async fn flush(&self) {
         self.batch.flush().await
     }
 
-    pub async fn shutdown(&self) -> io::Result<()> {
+    pub async fn shutdown(&self) {
         self.batch.shutdown().await
     }
 }
@@ -176,14 +176,18 @@ fn send(agent: &Agent, url: &str, auth: &HeaderValue, payload: &mut Vec<u8>) -> 
         .header("authorization", auth)
         .content_type("application/json")
         .send(payload.as_slice())
-        .map_err(io::Error::other)?;
+        .map_err(|error| match error {
+            ureq::Error::Timeout(_) => io::Error::other("BigQuery request timed out"),
+            _ => io::Error::other("BigQuery request failed"),
+        })?;
     if !response.status().is_success() {
         return Err(io::Error::other(format!(
             "BigQuery HTTP status {}",
             response.status()
         )));
     }
-    let result: Response = serde_json::from_reader(response.body_mut().as_reader())?;
+    let result: Response = serde_json::from_reader(response.body_mut().as_reader())
+        .map_err(|_| io::Error::other("invalid BigQuery response"))?;
     if !result.errors.is_empty() {
         return Err(io::Error::other(format!(
             "BigQuery rejected {} rows",
@@ -252,7 +256,7 @@ mod tests {
             let _scope = scope.enter();
             monotelemetry::event!("comment.posted", data = ["中文", true, 42]);
         }
-        sink.flush().await.unwrap();
+        sink.flush().await;
         let row = rx.recv().await.unwrap();
         assert_eq!(
             serde_json::from_str::<Value>(row["context"].as_str().unwrap()).unwrap(),
@@ -267,7 +271,7 @@ mod tests {
             let _scope = scope.enter();
             monotelemetry::event!("rejected");
         }
-        assert!(sink.shutdown().await.is_err());
+        sink.shutdown().await;
     }
 
     #[tokio::test]
@@ -290,7 +294,7 @@ mod tests {
             let _scope = app.scope().with("request_id", key).enter();
             monotelemetry::event!("comment.posted", data = ["中文", true, 42]);
         }
-        sink.shutdown().await.unwrap();
+        sink.shutdown().await;
         let query = format!(
             "SELECT COUNT(*) FROM telemetry.events
             WHERE time IS NOT NULL AND name = 'comment.posted'

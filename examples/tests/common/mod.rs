@@ -14,7 +14,6 @@
 
 use monotelemetry::EmitterBuilder;
 use monotelemetry_opentelemetry::OpenTelemetrySink;
-use monotelemetry_opentelemetry::opentelemetry::InstrumentationScope;
 use monotelemetry_opentelemetry::opentelemetry_sdk::logs::SdkLoggerProvider;
 use opentelemetry_otlp::LogExporter;
 use opentelemetry_otlp::WithExportConfig as _;
@@ -30,10 +29,6 @@ pub fn collector(app: &EmitterBuilder, endpoint: &str) -> (OpenTelemetrySink, Sd
         .with_resource(resource.clone())
         .with_batch_exporter(exporter)
         .build();
-    let sink = OpenTelemetrySink::new(
-        InstrumentationScope::builder("monotelemetry").build(),
-        provider.clone(),
-    )
-    .with_resource(resource);
+    let sink = OpenTelemetrySink::new(provider.clone()).with_resource(resource);
     (sink, provider)
 }

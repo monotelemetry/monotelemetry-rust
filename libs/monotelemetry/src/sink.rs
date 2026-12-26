@@ -23,6 +23,7 @@ use std::sync::Mutex;
 use crate::__private::Origin;
 use crate::__private::Route;
 use crate::__private::origin;
+use crate::__private::warn;
 use crate::Drain;
 use crate::Event;
 use crate::OwnedEvent;
@@ -68,7 +69,7 @@ impl Sink for MultiSink {
 
     fn emit(&self, event: &Event<'_>) {
         let mut route = Route::default();
-        if self.select(event.name, &mut route) {
+        if self.select(&event.name, &mut route) {
             self.deliver(event, &mut route);
         }
     }
@@ -106,7 +107,7 @@ impl<S: Sink, F: Fn(&str) -> bool + Send + Sync + 'static> Sink for NameFilterSi
     }
 
     fn emit(&self, event: &Event<'_>) {
-        if (self.accepts)(event.name) {
+        if (self.accepts)(&event.name) {
             self.sink.emit(event);
         }
     }
@@ -162,57 +163,34 @@ impl<S: Sink, F: Fn(&Event<'_>) -> bool + Send + Sync + 'static> Sink for Filter
     }
 }
 
-#[derive(Debug, Default)]
-struct WriteFailure(Mutex<Option<io::Error>>);
-
-impl WriteFailure {
-    fn record(&self, result: io::Result<()>) {
-        if let Err(error) = result {
-            self.0.lock().unwrap().get_or_insert(error);
-        }
-    }
-
-    fn take(&self) -> io::Result<()> {
-        match self.0.lock().unwrap().take() {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
-    }
-}
-
 pub struct FnSink<F> {
     write: F,
-    failure: WriteFailure,
 }
 
 impl<F: Fn(&Event<'_>) -> io::Result<()> + Send + Sync + 'static> FnSink<F> {
     pub fn new(write: F) -> Self {
-        Self {
-            write,
-            failure: WriteFailure::default(),
-        }
+        Self { write }
     }
 }
 
 impl<F: Fn(&Event<'_>) -> io::Result<()> + Send + Sync + 'static> Sink for FnSink<F> {
     fn emit(&self, event: &Event<'_>) {
-        self.failure.record((self.write)(event));
-    }
-
-    fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
-        drain.add(self, |_| Box::pin(async { self.failure.take() }));
+        if let Err(error) = (self.write)(event) {
+            warn(
+                "FnSink",
+                format_args!("could not write an event ({})", error.kind()),
+            );
+        }
     }
 }
 
 pub struct JsonSink<W> {
-    failure: WriteFailure,
     writer: Mutex<W>,
 }
 
 impl<W: io::Write + Send + 'static> JsonSink<W> {
     pub const fn new(writer: W) -> Self {
         Self {
-            failure: WriteFailure(Mutex::new(None)),
             writer: Mutex::new(writer),
         }
     }
@@ -251,11 +229,16 @@ impl<W: io::Write + Send + 'static> Sink for JsonSink<W> {
         };
         with_buffer(|bytes| {
             if json::write_event(bytes, event).is_err() {
-                self.failure.record(Err(io::ErrorKind::InvalidData.into()));
+                warn("JsonSink", "could not serialize an event");
                 return;
             }
             let mut writer = self.writer.lock().unwrap();
-            self.failure.record(writer.write_all(bytes));
+            if let Err(error) = writer.write_all(bytes) {
+                warn(
+                    "JsonSink",
+                    format_args!("could not write an event ({})", error.kind()),
+                );
+            }
         });
     }
 
@@ -263,10 +246,12 @@ impl<W: io::Write + Send + 'static> Sink for JsonSink<W> {
         drain.add(self, |_| {
             Box::pin(async {
                 let Some(_guard) = self.enter() else {
-                    return Err(io::ErrorKind::WouldBlock.into());
+                    return;
                 };
                 let mut writer = self.writer.lock().unwrap();
-                self.failure.take().and(writer.flush())
+                if let Err(error) = writer.flush() {
+                    warn("JsonSink", format_args!("flush failed ({})", error.kind()));
+                }
             })
         });
     }
@@ -304,7 +289,6 @@ impl Sink for MemorySink {
 
 #[derive(Debug, Clone)]
 pub struct TerminalSink {
-    failure: Arc<WriteFailure>,
     color: bool,
     show_source: bool,
 }
@@ -318,7 +302,6 @@ impl Default for TerminalSink {
 impl TerminalSink {
     pub fn new() -> Self {
         Self {
-            failure: Arc::default(),
             color: io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none(),
             show_source: false,
         }
@@ -354,7 +337,7 @@ impl TerminalSink {
         } else {
             let _ = write!(line, "{label:5}");
         }
-        write_label(line, event.name);
+        write_label(line, &event.name);
         for (key, value) in event.body.unique() {
             if key == "level" && level.is_some() {
                 continue;
@@ -364,7 +347,7 @@ impl TerminalSink {
             json::write_value(line, value);
         }
         for (key, value) in event.source.unique() {
-            if self.show_source || matches!(key, "component" | "location") {
+            if self.show_source || matches!(key, "component" | "code_location") {
                 write_label(line, key);
                 line.push(b'=');
                 json::write_value(line, value);
@@ -395,13 +378,7 @@ impl Sink for TerminalSink {
     fn emit(&self, event: &Event<'_>) {
         with_buffer(|line| {
             self.write_line(line, event);
-            self.failure.record(io::stderr().write_all(line));
-        });
-    }
-
-    fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
-        drain.add(self.failure.as_ref(), |_| {
-            Box::pin(async { self.failure.take() })
+            let _ = io::stderr().write_all(line);
         });
     }
 }

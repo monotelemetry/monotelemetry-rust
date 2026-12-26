@@ -69,25 +69,13 @@ async fn reports_each_write_failure_and_keeps_accepting_events() {
     .unwrap();
     let emitter = Emitter::builder().sink(batch.clone()).build();
     monotelemetry::event!(emitter, "comment.posted");
-    assert!(
-        batch
-            .flush()
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("rejected")
-    );
+    batch.flush().await;
     monotelemetry::event!(emitter, "comment.indexed");
-    batch.flush().await.unwrap();
+    batch.flush().await;
     monotelemetry::event!(emitter, "comment.deleted");
     let other = batch.clone();
-    let (a, b) = tokio::join!(batch.shutdown(), other.shutdown());
-    assert_eq!(a.unwrap_err().kind(), io::ErrorKind::TimedOut);
-    assert_eq!(b.unwrap_err().kind(), io::ErrorKind::TimedOut);
-    assert_eq!(
-        batch.flush().await.unwrap_err().kind(),
-        io::ErrorKind::BrokenPipe
-    );
+    tokio::join!(batch.shutdown(), other.shutdown());
+    batch.flush().await;
 }
 
 #[tokio::test]
@@ -123,16 +111,9 @@ async fn slow_writer_bounds_the_queue_and_drains_after_cancelled_shutdown() {
     assert!(timeout(limit, batch.flush()).await.is_err());
     assert!(timeout(limit, batch.shutdown()).await.is_err());
     resume.send(()).unwrap();
-    let result = timeout(Duration::from_secs(5), batch.shutdown())
+    timeout(Duration::from_secs(5), batch.shutdown())
         .await
         .unwrap();
-    let error = result.unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
-    assert!(
-        error
-            .to_string()
-            .contains("1 dropped because the queue was full")
-    );
     assert_eq!(received.try_iter().sum::<usize>(), 2048);
 }
 
@@ -150,31 +131,31 @@ async fn emitter_drains_all_outputs_after_a_failure() {
         .sink(NameFilterSink::new(good.clone(), |_| true))
         .build();
     monotelemetry::event!(app, "comment.posted");
-    assert!(
-        app.flush()
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("rejected")
-    );
+    app.flush().await;
     assert_eq!(received.try_recv().unwrap(), "comment.posted");
     monotelemetry::event!(app, "comment.indexed");
-    assert!(
-        app.shutdown()
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("rejected")
-    );
+    app.shutdown().await;
     assert_eq!(received.try_recv().unwrap(), "comment.indexed");
-    assert_eq!(
-        good.flush().await.unwrap_err().kind(),
-        io::ErrorKind::BrokenPipe
-    );
 }
 
 #[tokio::test]
-async fn reports_rejections_and_write_errors_together_once() {
+async fn reports_rejections_and_write_errors_once_on_stderr() {
+    if std::env::var_os("MTEL_DIAGNOSTIC_CHILD").is_none() {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "reports_rejections_and_write_errors_once_on_stderr",
+            ])
+            .env("MTEL_DIAGNOSTIC_CHILD", "1")
+            .output()
+            .unwrap();
+        assert!(child.status.success());
+        let text = String::from_utf8(child.stderr).unwrap();
+        assert_eq!(text.matches("test-writer dropped an invalid").count(), 1);
+        assert_eq!(text.matches("test-writer batch write failed").count(), 1);
+        assert!(text.contains("timed out"));
+        return;
+    }
     let batch = Batch::new("test-writer", |_| Err(io::ErrorKind::TimedOut.into())).unwrap();
     let copy = batch.clone();
     let app = Emitter::builder()
@@ -185,10 +166,7 @@ async fn reports_rejections_and_write_errors_together_once() {
         .build();
     monotelemetry::event!(app, "invalid");
     monotelemetry::event!(app, "valid");
-    let error = batch.flush().await.unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-    let message = error.to_string();
-    assert!(message.contains("1 invalid"));
-    assert!(message.contains("unconfirmed writes: 1"));
-    batch.shutdown().await.unwrap();
+    batch.flush().await;
+    monotelemetry::event!(app, "valid");
+    batch.shutdown().await;
 }

@@ -115,20 +115,20 @@ impl SpanProcessor for SpanEvents {
                     metadata.generated.push(key);
                 }
             };
-            let name = match &event.name {
-                Cow::Borrowed(name) => *name,
-                Cow::Owned(name) => {
-                    fill("event_name", name.as_str().into());
-                    "span.event"
-                }
-            };
             if event.dropped_attributes_count > 0 {
                 fill(
                     "dropped_attributes_count",
                     event.dropped_attributes_count.into(),
                 );
             }
-            emit(&scope, &span, name, event.timestamp, body, Some(metadata));
+            emit(
+                &scope,
+                &span,
+                event.name.clone(),
+                event.timestamp,
+                body,
+                Some(metadata),
+            );
         }
         let mut body = details(&span);
         let status = match &span.status {
@@ -251,7 +251,7 @@ fn attributes(fields: &[KeyValue]) -> Map<String, Json> {
 fn emit(
     scope: &Scope,
     span: &SpanData,
-    name: &'static str,
+    name: impl Into<Cow<'static, str>>,
     time: SystemTime,
     body: Map<String, Json>,
     event: Option<EventMetadata>,

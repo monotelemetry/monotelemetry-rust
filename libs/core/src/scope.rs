@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::fmt;
 use std::sync::Arc;
@@ -76,7 +77,7 @@ pub struct Scope(scopes::Scope);
 
 impl Default for Scope {
     fn default() -> Self {
-        Self(scopes::Scope::new().with(&EMITTER, Emitter::default()))
+        Self(scopes::Scope::new())
     }
 }
 
@@ -162,8 +163,8 @@ impl Scope {
     }
 
     #[doc(hidden)]
-    pub fn prepare(&self, name: &'static str) -> Option<PendingEvent<'_>> {
-        self.emitter()?.prepare(self, name)
+    pub fn prepare(&self, name: impl Into<Cow<'static, str>>) -> Option<PendingEvent<'_>> {
+        self.emitter()?.prepare(self, name.into())
     }
 
     pub fn emit(&self, name: &'static str, body: Fields<'_>) {

@@ -17,14 +17,14 @@
 use std::io;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::AtomicU64;
-use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::Duration;
 use std::time::Instant;
 
 use flume::RecvTimeoutError;
 use flume::Sender;
+use flume::TrySendError;
+use monotelemetry_core::__private::warn;
 use monotelemetry_core::Drain;
 use monotelemetry_core::Event;
 use monotelemetry_core::OwnedEvent;
@@ -38,80 +38,70 @@ pub struct Batch(Arc<State>);
 
 struct State {
     queue: Mutex<Option<Sender<Message>>>,
-    drops: Arc<Drops>,
-    finished: watch::Receiver<Option<io::Result<()>>>,
-}
-
-#[derive(Default)]
-struct Drops {
-    rejected: AtomicU64,
-    overflow: AtomicU64,
+    name: &'static str,
+    finished: watch::Receiver<()>,
 }
 
 enum Message {
     Row(OwnedEvent),
-    Flush(oneshot::Sender<io::Result<()>>),
+    Flush(oneshot::Sender<()>),
 }
 
 impl Batch {
     pub fn new(
-        thread_name: &'static str,
+        name: &'static str,
         write: impl FnMut(&[OwnedEvent]) -> io::Result<()> + Send + 'static,
     ) -> io::Result<Self> {
         let (tx, rx) = flume::bounded(2048);
-        let (done, finished) = watch::channel(None);
-        let drops = Arc::new(Drops::default());
+        let (done, finished) = watch::channel(());
         let state = State {
             queue: Mutex::new(Some(tx)),
-            drops: drops.clone(),
+            name,
             finished,
         };
-        thread::Builder::new()
-            .name(thread_name.into())
-            .spawn(move || {
-                Scope::suppress(|| {
-                    let result = run(rx, thread_name, &drops, write);
-                    let _ = done.send(Some(result));
-                });
-            })?;
+        thread::Builder::new().name(name.into()).spawn(move || {
+            Scope::suppress(|| {
+                run(rx, name, write);
+                drop(done);
+            });
+        })?;
         Ok(Self(Arc::new(state)))
     }
 
-    pub async fn flush(&self) -> io::Result<()> {
-        let queue = self.0.queue.lock().unwrap().clone().ok_or_else(closed)?;
+    pub async fn flush(&self) {
+        let queue = self.0.queue.lock().unwrap().clone();
+        let Some(queue) = queue else { return };
         let (reply, result) = oneshot::channel();
-        queue
-            .into_send_async(Message::Flush(reply))
-            .await
-            .map_err(|_| closed())?;
-        result.await.map_err(|_| closed())?
+        if queue.into_send_async(Message::Flush(reply)).await.is_err() || result.await.is_err() {
+            warn(
+                self.0.name,
+                "writer stopped before finishing pending writes",
+            );
+        }
     }
 
-    pub async fn shutdown(&self) -> io::Result<()> {
+    pub async fn shutdown(&self) {
         self.0.queue.lock().unwrap().take();
-        let mut finished = self.0.finished.clone();
-        let result = finished
-            .wait_for(Option::is_some)
-            .await
-            .map_err(|_| closed())?;
-        match result.as_ref().unwrap() {
-            Ok(()) => Ok(()),
-            Err(error) => Err(io::Error::new(error.kind(), error.to_string())),
-        }
+        let _ = self.0.finished.clone().changed().await;
     }
 
     pub fn emit_checked(&self, event: &Event<'_>, accepts: impl FnOnce(&OwnedEvent) -> bool) {
         let row = event.to_owned();
         if !accepts(&row) {
-            self.0.drops.rejected.fetch_add(1, Ordering::Relaxed);
+            warn(self.0.name, "dropped an invalid or oversized event");
             return;
         }
         let queue = self.0.queue.lock().unwrap();
-        if let Some(queue) = &*queue
-            && queue.try_send(Message::Row(row)).is_err()
-        {
-            self.0.drops.overflow.fetch_add(1, Ordering::Relaxed);
-        }
+        let message = match queue.as_ref() {
+            Some(sender) => match sender.try_send(Message::Row(row)) {
+                Ok(()) => return,
+                Err(TrySendError::Full(_)) => "dropped an event because the queue is full",
+                Err(TrySendError::Disconnected(_)) => "dropped an event because the writer stopped",
+            },
+            None => "dropped an event because the sink is closed",
+        };
+        drop(queue);
+        warn(self.0.name, message);
     }
 }
 
@@ -134,15 +124,12 @@ impl Sink for Batch {
 fn run(
     rx: flume::Receiver<Message>,
     name: &str,
-    drops: &Drops,
     mut write: impl FnMut(&[OwnedEvent]) -> io::Result<()>,
-) -> io::Result<()> {
+) {
     const ROWS: usize = 256;
     const INTERVAL: Duration = Duration::from_millis(200);
     let mut rows = Vec::with_capacity(ROWS);
     let mut deadline = Instant::now();
-    let mut failure = None;
-    let mut failed = 0;
     loop {
         let next = if rows.is_empty() {
             rx.recv().map_err(RecvTimeoutError::from)
@@ -167,50 +154,14 @@ fn run(
         if !rows.is_empty()
             && let Err(error) = write(&rows)
         {
-            failed += rows.len();
-            failure.get_or_insert(error);
+            warn(name, format_args!("batch write failed ({error})"));
         }
         rows.clear();
-        if !closed && barrier.is_none() {
-            continue;
+        if closed {
+            return;
         }
-        let rejected = drops.rejected.load(Ordering::Relaxed);
-        let overflow = drops.overflow.load(Ordering::Relaxed);
-        let mut reasons = Vec::new();
-        if rejected > 0 {
-            reasons.push(format!("{rejected} invalid or oversized"));
-        }
-        if overflow > 0 {
-            reasons.push(format!("{overflow} dropped because the queue was full"));
-        }
-        if let Some(error) = &failure {
-            reasons.push(format!("unconfirmed writes: {failed} ({error})"));
-        }
-        let result = if reasons.is_empty() {
-            Ok(())
-        } else {
-            let kind = match &failure {
-                Some(error) => error.kind(),
-                None if rejected > 0 => io::ErrorKind::InvalidData,
-                None => io::ErrorKind::WouldBlock,
-            };
-            Err(io::Error::new(
-                kind,
-                format!("{name}: {}", reasons.join(", ")),
-            ))
-        };
-        let Some(reply) = barrier else {
-            return result;
-        };
-        if reply.send(result).is_ok() {
-            failure = None;
-            failed = 0;
-            drops.rejected.fetch_sub(rejected, Ordering::Relaxed);
-            drops.overflow.fetch_sub(overflow, Ordering::Relaxed);
+        if let Some(reply) = barrier {
+            let _ = reply.send(());
         }
     }
-}
-
-fn closed() -> io::Error {
-    io::Error::new(io::ErrorKind::BrokenPipe, "batch writer closed")
 }
