@@ -1280,6 +1280,7 @@ dependencies = [
  "monotelemetry-log",
  "monotelemetry-opentelemetry",
  "monotelemetry-propagation",
+ "monotelemetry-test",
  "monotelemetry-tracing",
  "opentelemetry-otlp",
  "opentelemetry-proto",
@@ -2407,6 +2408,7 @@ dependencies = [
  "futures-executor",
  "jiff",
  "monotelemetry-macros",
+ "monotelemetry-test",
  "scopes",
  "serde",
  "serde_json",
@@ -2446,6 +2448,7 @@ dependencies = [
  "clickhouse",
  "monotelemetry",
  "monotelemetry-batch",
+ "monotelemetry-test",
  "serde_json",
  "tokio",
 ]
@@ -2467,6 +2470,7 @@ version = "0.1.0"
 dependencies = [
  "log",
  "monotelemetry",
+ "monotelemetry-test",
  "serde_json",
 ]
 
@@ -2481,6 +2485,7 @@ dependencies = [
  "log",
  "monotelemetry",
  "monotelemetry-log",
+ "monotelemetry-test",
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry-proto",
@@ -2514,6 +2519,7 @@ dependencies = [
  "http 1.6.0",
  "http-body",
  "monotelemetry",
+ "monotelemetry-test",
  "opentelemetry",
  "pin-project-lite",
  "poem",
@@ -2532,6 +2538,7 @@ dependencies = [
  "monotelemetry",
  "monotelemetry-log",
  "monotelemetry-propagation",
+ "monotelemetry-test",
  "monotelemetry-tracing",
  "opentelemetry",
  "scopedb-client",
@@ -2555,12 +2562,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "monotelemetry-test"
+version = "0.1.0"
+dependencies = [
+ "monotelemetry",
+]
+
+[[package]]
 name = "monotelemetry-tracing"
 version = "0.1.0"
 dependencies = [
  "log",
  "monotelemetry",
  "monotelemetry-log",
+ "monotelemetry-test",
  "serde_json",
  "tracing",
  "tracing-core",

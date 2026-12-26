@@ -20,7 +20,7 @@ use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::Event;
 use monotelemetry::Fields;
-use monotelemetry::NameFilterSink;
+use monotelemetry::FilterSink;
 use monotelemetry::OwnedEvent;
 use monotelemetry::Sink;
 use monotelemetry::Value;
@@ -143,7 +143,7 @@ fn writes_from_a_synchronous_program() {
     let sink = DuckDBSink::new(db.try_clone().unwrap(), "events").unwrap();
     let calls = AtomicUsize::new(0);
     let app = Emitter::builder()
-        .sink(NameFilterSink::new(sink, move |_| {
+        .sink(FilterSink::by_name(sink, move |_| {
             calls.fetch_add(1, Ordering::Relaxed).is_multiple_of(2)
         }))
         .build();

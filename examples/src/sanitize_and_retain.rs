@@ -16,10 +16,10 @@ use monotelemetry::Drain;
 use monotelemetry::Emitter;
 use monotelemetry::Event;
 use monotelemetry::Fields;
-use monotelemetry::MemorySink;
-use monotelemetry::NameFilterSink;
+use monotelemetry::FilterSink;
 use monotelemetry::Scope;
 use monotelemetry::Sink;
+use monotelemetry_test::Recorder;
 
 struct Redact<S>(S);
 
@@ -51,12 +51,12 @@ impl<S: Sink> Sink for Redact<S> {
 }
 
 fn main() {
-    let all = MemorySink::new();
-    let audit = MemorySink::new();
+    let all = Recorder::default();
+    let audit = Recorder::default();
     let emitter = Emitter::builder()
         .source("service", "billing")
         .sink(Redact(all.clone()))
-        .sink(Redact(NameFilterSink::new(audit.clone(), |name| {
+        .sink(Redact(FilterSink::by_name(audit.clone(), |name| {
             name == "payment.finished"
         })))
         .build();

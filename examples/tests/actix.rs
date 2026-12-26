@@ -177,8 +177,8 @@ async fn concurrent_actix_requests_reach_the_otlp_receiver() {
 #[actix_web::test]
 async fn streaming_and_cancelled_responses_keep_the_request_scope() {
     use actix_web::test;
-    use monotelemetry::MemorySink;
     use monotelemetry_propagation::TraceIdSink;
+    use monotelemetry_test::Recorder;
     use tokio_stream::StreamExt;
 
     struct Guard;
@@ -188,7 +188,7 @@ async fn streaming_and_cancelled_responses_keep_the_request_scope() {
         }
     }
 
-    let memory = MemorySink::new();
+    let memory = Recorder::default();
     let emitter = Emitter::builder()
         .sink(TraceIdSink::new(memory.clone()))
         .build();

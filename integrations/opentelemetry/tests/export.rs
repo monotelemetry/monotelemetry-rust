@@ -18,11 +18,11 @@ use log::Log as _;
 use monotelemetry::Emitter;
 use monotelemetry::Event;
 use monotelemetry::Fields;
-use monotelemetry::MemorySink;
 use monotelemetry::Scope;
 use monotelemetry::Sink;
 use monotelemetry::Value;
 use monotelemetry_opentelemetry::OpenTelemetrySink;
+use monotelemetry_test::Recorder;
 use opentelemetry::InstrumentationScope;
 use opentelemetry::Key;
 use opentelemetry::logs::AnyValue;
@@ -105,7 +105,7 @@ fn opentelemetry_suppression_skips_field_evaluation_without_silencing_other_sink
     let sink =
         OpenTelemetrySink::with_scope(InstrumentationScope::builder("app").build(), provider);
     let only_opentelemetry = Emitter::builder().sink(sink.clone()).build();
-    let memory = MemorySink::new();
+    let memory = Recorder::default();
     let both = Emitter::builder().sink(sink).sink(memory.clone()).build();
 
     {

@@ -14,25 +14,24 @@
 
 use std::time::Instant;
 
-use monotelemetry::Context;
 use monotelemetry::Emitter;
-use monotelemetry::JsonSink;
-use monotelemetry::MemorySink;
 use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
+use monotelemetry::TerminalSink;
 use monotelemetry_propagation::Propagator;
+use monotelemetry_test::Recorder;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
-    let output = MemorySink::new();
+    let output = Recorder::default();
     let gateway = Emitter::builder()
         .source("service", "gateway")
-        .sink(JsonSink::stdout())
+        .sink(TerminalSink::new())
         .sink(output.clone())
         .build();
     let worker = Emitter::builder()
         .source("service", "worker")
-        .sink(JsonSink::stdout())
+        .sink(TerminalSink::new())
         .sink(output.clone())
         .build();
 
@@ -75,7 +74,7 @@ async fn execute(worker: Scope) {
 
 async fn read_partition() {
     tokio::task::yield_now().await;
-    let _partition = Context::current().with("partition_id", "scan-7").bind();
+    let _partition = Scope::current().with("partition_id", "scan-7").enter();
     let rows = 1024;
     let read_bytes = 8192;
     monotelemetry::event!("partition.read", rows, read_bytes);

@@ -21,12 +21,12 @@ use axum::http::StatusCode;
 use axum::http::Uri;
 use axum::routing::post;
 use monotelemetry::Emitter;
-use monotelemetry::MemorySink;
 use monotelemetry_propagation::TraceIdSink;
 use monotelemetry_scopedb::ScopeDBSink;
 use monotelemetry_scopedb::scopedb_client::CatalogTable;
 use monotelemetry_scopedb::scopedb_client::Client;
 use monotelemetry_scopedb::scopedb_client::Table;
+use monotelemetry_test::Recorder;
 use opentelemetry::Context;
 use opentelemetry::trace::SpanContext;
 use opentelemetry::trace::SpanId;
@@ -127,7 +127,7 @@ async fn sends_active_trace_ids_without_overwriting_explicit_context() {
 async fn writes_typed_events_and_isolates_oversized_integers() {
     let (table, mut received) = receiver().await;
     let sink = ScopeDBSink::new(table).unwrap();
-    let memory = MemorySink::new();
+    let memory = Recorder::default();
     let scope = Emitter::builder()
         .source("service", "comments")
         .sink(sink.clone())

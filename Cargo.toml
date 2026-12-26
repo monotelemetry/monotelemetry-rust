@@ -13,7 +13,7 @@
 # limitations under the License.
 
 [workspace]
-members = ["examples", "integrations/*", "libs/*", "xtask"]
+members = ["examples", "integrations/*", "libs/*", "test-support", "xtask"]
 resolver = "3"
 
 [workspace.package]
@@ -34,6 +34,7 @@ monotelemetry-log = { version = "0.1.0", path = "integrations/log" }
 monotelemetry-macros = { version = "0.1.0", path = "libs/macros" }
 monotelemetry-opentelemetry = { version = "0.1.0", path = "integrations/opentelemetry" }
 monotelemetry-propagation = { version = "0.1.0", path = "integrations/propagation" }
+monotelemetry-test = { path = "test-support" }
 monotelemetry-tracing = { version = "0.1.0", path = "integrations/tracing" }
 
 # Crates.io dependencies

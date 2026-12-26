@@ -25,14 +25,12 @@ use monotelemetry::Drain;
 use monotelemetry::Emitter;
 use monotelemetry::Event;
 use monotelemetry::FilterSink;
-use monotelemetry::JsonSink;
-use monotelemetry::MemorySink;
 use monotelemetry::MultiSink;
-use monotelemetry::NameFilterSink;
 use monotelemetry::OwnedEvent;
 use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
 use monotelemetry::Sink;
+use monotelemetry_test::Recorder;
 use serde::Serialize;
 use serde::ser::SerializeSeq as _;
 use serde_json::Value;
@@ -50,11 +48,11 @@ impl Sink for Capture {
 
 #[test]
 fn typed_domain_fields_round_trip_without_a_severity() {
-    let memory = MemorySink::new();
+    let memory = Recorder::default();
     let output = Output::default();
     let emitter = Emitter::builder()
         .sink(memory.clone())
-        .sink(JsonSink::new(output.clone()))
+        .sink(output.clone())
         .build();
     let stage = 42;
     {
@@ -92,7 +90,7 @@ fn typed_domain_fields_round_trip_without_a_severity() {
 
 #[test]
 fn emitter_binding_tracks_live_context_while_a_snapshot_keeps_its_own() {
-    let events = MemorySink::new();
+    let events = Recorder::default();
     let app = Emitter::builder()
         .source("service", "app")
         .sink(events.clone())
@@ -138,13 +136,13 @@ fn filtering_and_fanout() {
     let storage = Arc::new(Capture::default());
     let all = Arc::new(Capture::default());
     let emitter = Emitter::builder()
-        .sink(NameFilterSink::new(finished.clone(), |name| {
+        .sink(FilterSink::by_name(finished.clone(), |name| {
             name == "query.finished"
         }))
-        .sink(NameFilterSink::new(storage.clone(), |name| {
+        .sink(FilterSink::by_name(storage.clone(), |name| {
             name.starts_with("storage.")
         }))
-        .sink(NameFilterSink::new(all.clone(), |name| {
+        .sink(FilterSink::by_name(all.clone(), |name| {
             name != "query.plan"
         }))
         .build();
@@ -188,13 +186,13 @@ fn filtering_and_fanout() {
 
 #[test]
 fn event_filters_run_once_after_name_selection() {
-    let inspected = MemorySink::new();
-    let kept = MemorySink::new();
+    let inspected = Recorder::default();
+    let kept = Recorder::default();
     let seen = inspected.clone();
     let scope = Emitter::builder()
         .source("service", "db")
-        .sink(FilterSink::new(
-            NameFilterSink::new(kept.clone(), |name| name == "query"),
+        .sink(FilterSink::by_event(
+            FilterSink::by_name(kept.clone(), |name| name == "query"),
             move |event| {
                 seen.emit(event);
                 event.source.get("service").and_then(|v| v.as_str()) == Some("db")
@@ -233,12 +231,12 @@ fn event_filters_run_once_after_name_selection() {
 
 #[test]
 fn both_filters_apply_to_direct_emissions() {
-    let left = MemorySink::new();
-    let right = MemorySink::new();
+    let left = Recorder::default();
+    let right = Recorder::default();
     let included = |name: &str| name == "included";
     let acme_request = |event: &Event<'_>| event.context.get("tenant") == Some("acme");
-    let a = NameFilterSink::new(FilterSink::new(left.clone(), acme_request), included);
-    let b = FilterSink::new(NameFilterSink::new(right.clone(), included), acme_request);
+    let a = FilterSink::by_name(FilterSink::by_event(left.clone(), acme_request), included);
+    let b = FilterSink::by_event(FilterSink::by_name(right.clone(), included), acme_request);
     let baggage = Context::new();
     let acme = baggage.clone().with("tenant", "acme");
     for (name, context) in [
@@ -265,17 +263,17 @@ fn both_filters_apply_to_direct_emissions() {
 
 #[test]
 fn sink_combinators_preserve_early_filtering_and_independent_routes() {
-    let left = MemorySink::new();
-    let right = MemorySink::new();
-    let never = MemorySink::new();
+    let left = Recorder::default();
+    let right = Recorder::default();
+    let never = Recorder::default();
     let left_route: Arc<dyn Sink> =
-        Arc::new(NameFilterSink::new(left.clone(), |name| name == "left"));
+        Arc::new(FilterSink::by_name(left.clone(), |name| name == "left"));
     let right_route: Box<dyn Sink> =
-        Box::new(NameFilterSink::new(right.clone(), |name| name == "right"));
+        Box::new(FilterSink::by_name(right.clone(), |name| name == "right"));
     let ctx = Emitter::builder()
         .sink(MultiSink::new(vec![Box::new(left_route), right_route]))
-        .sink(FilterSink::new(
-            NameFilterSink::new(never.clone(), |_| false),
+        .sink(FilterSink::by_event(
+            FilterSink::by_name(never.clone(), |_| false),
             |_| panic!("disabled sink was called"),
         ))
         .build()
@@ -304,11 +302,11 @@ fn sink_combinators_preserve_early_filtering_and_independent_routes() {
 
 #[test]
 fn grouped_sinks_receive_all_matching_events() {
-    let left = MemorySink::new();
-    let right = MemorySink::new();
+    let left = Recorder::default();
+    let right = Recorder::default();
     let ctx = Emitter::builder()
-        .sink(FilterSink::new(
-            NameFilterSink::new(
+        .sink(FilterSink::by_event(
+            FilterSink::by_name(
                 MultiSink::new(vec![Box::new(left.clone()), Box::new(right.clone())]),
                 |name| name == "read",
             ),
@@ -332,7 +330,7 @@ fn grouped_sinks_receive_all_matching_events() {
 
 #[test]
 fn suppression_keeps_context_and_restores_emission_after_nested_calls() {
-    let memory = MemorySink::new();
+    let memory = Recorder::default();
     let emitter = Emitter::builder().sink(memory.clone()).build();
     let request = emitter.scope().with("tenant", "acme");
     {
@@ -362,9 +360,9 @@ fn suppression_keeps_context_and_restores_emission_after_nested_calls() {
 
 #[test]
 fn name_filters_suppress_recursive_events() {
-    let memory = MemorySink::new();
+    let memory = Recorder::default();
     let emitter = Emitter::builder()
-        .sink(NameFilterSink::new(memory.clone(), |name| {
+        .sink(FilterSink::by_name(memory.clone(), |name| {
             {
                 let _scope = Scope::current().enter();
                 monotelemetry::event!("recursive");
@@ -385,7 +383,7 @@ fn name_filters_suppress_recursive_events() {
 
 #[test]
 fn source_json_and_context_are_independent() {
-    let memory = MemorySink::new();
+    let memory = Recorder::default();
     let key = String::from("cloud_region");
     let emitter = Emitter::builder()
         .source("service", "api")
@@ -424,7 +422,7 @@ fn source_json_and_context_are_independent() {
 
 #[test]
 fn configured_source_fields_take_precedence_over_the_callsite() {
-    let memory = MemorySink::new();
+    let memory = Recorder::default();
     let scope = Emitter::builder()
         .source("service", "api")
         .source("code_location", "fallback.rs:1")
@@ -461,7 +459,7 @@ fn configured_source_fields_take_precedence_over_the_callsite() {
 
 #[test]
 fn source_fields_are_independent_of_baggage_limits() {
-    let memory = MemorySink::new();
+    let memory = Recorder::default();
     let mut builder = Emitter::builder().source("code_location", "fallback");
     for i in 0..baggage::MAX_MEMBERS {
         builder = builder.source(format!("k{i}"), i);
@@ -482,8 +480,8 @@ fn source_fields_are_independent_of_baggage_limits() {
 
 #[tokio::test]
 async fn changing_the_emitter_preserves_the_current_request_and_restores_the_route() {
-    let api = MemorySink::new();
-    let db = MemorySink::new();
+    let api = Recorder::default();
+    let db = Recorder::default();
     let request = Emitter::builder()
         .source("service", "api")
         .sink(api.clone())
@@ -519,16 +517,16 @@ async fn changing_the_emitter_preserves_the_current_request_and_restores_the_rou
 
 #[test]
 fn explicit_emitter_routes_one_event_and_preserves_the_current_context() {
-    let audit_log = MemorySink::new();
+    let audit_log = Recorder::default();
     let audit = Emitter::builder()
         .source("service", "audit")
-        .sink(NameFilterSink::new(audit_log.clone(), |name| {
+        .sink(FilterSink::by_name(audit_log.clone(), |name| {
             name != "ignored"
         }))
         .build();
     monotelemetry::event!(audit, "startup");
 
-    let local = MemorySink::new();
+    let local = Recorder::default();
     let request = Emitter::builder()
         .sink(local.clone())
         .build()
@@ -575,7 +573,7 @@ fn explicit_emitter_routes_one_event_and_preserves_the_current_context() {
 
 #[test]
 fn emitter_scope_captures_context_even_without_a_parent_sink() {
-    let events = MemorySink::new();
+    let events = Recorder::default();
     let worker = Emitter::builder().sink(events.clone()).build();
     let parent = Scope::default().with("user_id", "U7").with("task_id", "T1");
     let child = {
@@ -594,8 +592,39 @@ fn emitter_scope_captures_context_even_without_a_parent_sink() {
 }
 
 #[test]
+fn switching_emitters_on_a_saved_scope_keeps_the_saved_ids() {
+    let primary = Recorder::default();
+    let local = Recorder::default();
+    let app = Emitter::builder().sink(primary.clone()).build();
+    let indexer = Emitter::builder().sink(local.clone()).build();
+    let saved = {
+        let _file = app.scope().with("file_id", "F42").enter();
+        Scope::current()
+    };
+    let _next = app.scope().with("file_id", "F43").enter();
+    {
+        let _file = saved.with_emitter(&indexer).enter();
+        monotelemetry::event!("file.indexed");
+    }
+    {
+        let _file = saved.enter();
+        monotelemetry::event!("file.saved");
+    }
+    monotelemetry::event!("file.uploaded");
+
+    let indexed = local.take();
+    let files = primary.take();
+    assert_eq!(indexed.len(), 1);
+    assert_eq!(files.len(), 2);
+    assert_eq!(indexed[0].name, "file.indexed");
+    assert_eq!(indexed[0].context.get("file_id"), Some("F42"));
+    assert_eq!(files[0].context, indexed[0].context);
+    assert_eq!(files[1].context.get("file_id"), Some("F43"));
+}
+
+#[test]
 fn replacing_context_keeps_the_emitter_and_restores_request_fields() {
-    let events = MemorySink::new();
+    let events = Recorder::default();
     let worker = Emitter::builder().sink(events.clone()).build();
     {
         let _scope = worker.scope().with("request_id", "R1").enter();
@@ -721,7 +750,7 @@ fn nested_scopes_restore_context_and_suppress_sink_reentry() {
         panic!("recursive argument was evaluated");
     }
 
-    let memory = MemorySink::new();
+    let memory = Recorder::default();
     let outer = Emitter::builder()
         .sink(Recursive)
         .sink(memory.clone())
@@ -747,19 +776,16 @@ fn nested_scopes_restore_context_and_suppress_sink_reentry() {
 #[derive(Default, Clone)]
 struct Output(Arc<Mutex<Vec<u8>>>);
 
-impl io::Write for Output {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
+impl Sink for Output {
+    fn emit(&self, event: &Event<'_>) {
+        let mut bytes = self.0.lock().unwrap();
+        serde_json::to_writer(&mut *bytes, event).unwrap();
+        bytes.push(b'\n');
     }
 }
 
 #[test]
-fn json_and_memory_share_one_typed_record() {
+fn serialized_and_owned_events_preserve_the_same_types() {
     #[derive(Serialize)]
     struct Stats {
         rows: u64,
@@ -776,11 +802,11 @@ fn json_and_memory_share_one_typed_record() {
         }
     }
 
-    let memory = MemorySink::new();
+    let memory = Recorder::default();
     let output = Output::default();
     let emitter = Emitter::builder()
         .source("service", "local")
-        .sink(JsonSink::new(output.clone()))
+        .sink(output.clone())
         .sink(memory.clone())
         .build();
     {
@@ -864,9 +890,9 @@ fn borrowed_fields_preserve_types_and_source_order() {
         counter.set(counter.get() + 1);
         counter.get()
     };
-    let mem = MemorySink::new();
+    let mem = Recorder::default();
     let ctx = Emitter::builder()
-        .sink(NameFilterSink::new(
+        .sink(FilterSink::by_name(
             MultiSink::new(vec![Box::new(Inspect), Box::new(mem.clone())]),
             |name| name != "disabled",
         ))
@@ -906,7 +932,7 @@ fn borrowed_fields_preserve_types_and_source_order() {
 
 #[tokio::test]
 async fn nested_fields_keep_rust_expressions_and_send_futures() {
-    let mem = MemorySink::new();
+    let mem = Recorder::default();
     let ctx = Emitter::builder().sink(mem.clone()).build().scope();
     tokio::spawn(
         async {
@@ -967,10 +993,7 @@ fn bad_fields_do_not_restart_the_record_or_damage_adjacent_values() {
     let output = Output::default();
     let n = Cell::new(0);
     {
-        let _emitter = Emitter::builder()
-            .sink(JsonSink::new(output.clone()))
-            .build()
-            .bind();
+        let _emitter = Emitter::builder().sink(output.clone()).build().bind();
         monotelemetry::event!("bad.field", before = Count(&n), bad = monotelemetry::display(&Broken),
             complex = { empty: {}, array: [1, [], { quote: "\"\\\n" }] },
             too_wide = vec![false; 5000], after = u128::MAX);
@@ -993,7 +1016,7 @@ fn nested_and_duplicate_fields_have_one_json_representation() {
     use monotelemetry::Value as Field;
 
     let output = Output::default();
-    let memory = MemorySink::new();
+    let memory = Recorder::default();
     let attrs = Context::new();
     let entries = [("x", 1.into()), ("x", Field::Null), ("y", "last".into())];
     let fields = [
@@ -1008,11 +1031,7 @@ fn nested_and_duplicate_fields_have_one_json_representation() {
         context: &attrs,
         body: Fields(&fields),
     };
-    MultiSink::new(vec![
-        Box::new(JsonSink::new(output.clone())),
-        Box::new(memory.clone()),
-    ])
-    .emit(&event);
+    MultiSink::new(vec![Box::new(output.clone()), Box::new(memory.clone())]).emit(&event);
     let bytes = output.0.lock().unwrap();
     let record: OwnedEvent = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(record, memory.take()[0]);
@@ -1024,7 +1043,6 @@ fn nested_and_duplicate_fields_have_one_json_representation() {
     let line = std::str::from_utf8(&bytes).unwrap();
     assert_eq!(line.matches("\"a\":").count(), 1);
     assert_eq!(line.matches("\"x\":").count(), 1);
-    assert_eq!(line.trim_end(), serde_json::to_string(&event).unwrap());
 }
 
 #[test]
@@ -1060,10 +1078,10 @@ fn bounded_traversal_preserves_the_rest_of_the_event() {
             seq.end()
         }
     }
-    let mem = MemorySink::new();
+    let mem = Recorder::default();
     let out = Output::default();
     let ctx = Emitter::builder()
-        .sink(JsonSink::new(out.clone()))
+        .sink(out.clone())
         .sink(mem.clone())
         .build()
         .scope();
@@ -1082,55 +1100,6 @@ fn bounded_traversal_preserves_the_rest_of_the_event() {
     }
     assert!(count > 0 && count < 1000);
     assert!(value.is_null());
-}
-
-#[test]
-fn json_writer_can_reenter_without_relocking_or_mixing_buffers() {
-    struct Reentrant {
-        nested: std::sync::Weak<JsonSink<Reentrant>>,
-        output: Output,
-    }
-    impl io::Write for Reentrant {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            let sink = self.nested.upgrade().unwrap();
-            let ctx = Emitter::builder()
-                .sink(sink)
-                .sink(JsonSink::new(self.output.clone()))
-                .build()
-                .scope();
-            {
-                let _scope = ctx.enter();
-                monotelemetry::event!("inside", ok = true);
-            }
-            self.output.write(bytes)
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-    let output = Output::default();
-    let sink = Arc::new_cyclic(|nested| {
-        JsonSink::new(Reentrant {
-            nested: nested.clone(),
-            output: output.clone(),
-        })
-    });
-    let attrs = Context::new();
-    sink.emit(&Event {
-        time: monotelemetry::Timestamp::UNIX_EPOCH,
-        name: "outside".into(),
-        source: Default::default(),
-        context: &attrs,
-        body: Default::default(),
-    });
-    let bytes = output.0.lock().unwrap();
-    let records: Vec<_> = serde_json::Deserializer::from_slice(&bytes)
-        .into_iter::<OwnedEvent>()
-        .map(Result::unwrap)
-        .collect();
-    assert_eq!(records.len(), 2);
-    assert_eq!(records[0].name, "inside");
-    assert_eq!(records[1].name, "outside");
 }
 
 #[test]
@@ -1168,23 +1137,11 @@ fn serde_and_native_values_share_depth_limits() {
 
 #[test]
 fn json_envelope_uses_canonical_field_order() {
-    #[derive(Clone, Default)]
-    struct Buffer(Arc<Mutex<Vec<u8>>>);
-    impl std::io::Write for Buffer {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(buf);
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    let raw = Buffer::default();
-    let memory = MemorySink::new();
+    let raw = Output::default();
+    let memory = Recorder::default();
     let app = Emitter::builder()
         .source("service", "checkout")
-        .sink(JsonSink::new(raw.clone()))
+        .sink(raw.clone())
         .sink(memory.clone())
         .build();
     {
@@ -1211,18 +1168,18 @@ fn json_envelope_uses_canonical_field_order() {
 
 #[test]
 fn filters_choose_each_destination_once_before_building_fields() {
-    let memory = MemorySink::new();
+    let memory = Recorder::default();
     let calls = Arc::new(AtomicUsize::new(0));
     let counter = calls.clone();
-    let alternating = NameFilterSink::new(memory.clone(), move |_| {
+    let alternating = FilterSink::by_name(memory.clone(), move |_| {
         counter.fetch_add(1, Ordering::Relaxed).is_multiple_of(2)
     });
     let outputs = MultiSink::new(vec![
-        Box::new(NameFilterSink::new(memory.clone(), |_| false)),
+        Box::new(FilterSink::by_name(memory.clone(), |_| false)),
         Box::new(Arc::new(alternating)),
     ]);
     let app = Emitter::builder()
-        .sink(FilterSink::new(outputs, |_| true))
+        .sink(FilterSink::by_event(outputs, |_| true))
         .build();
     let evaluated = Cell::new(0);
     for i in 0..6 {
@@ -1245,18 +1202,6 @@ fn filters_choose_each_destination_once_before_building_fields() {
 }
 
 #[tokio::test]
-async fn emitter_flushes_buffered_json_writers() {
-    let output = Output::default();
-    let app = Emitter::builder()
-        .sink(JsonSink::new(io::BufWriter::new(output.clone())))
-        .build();
-    monotelemetry::event!(app, "file.saved");
-    app.flush().await;
-    let record: OwnedEvent = serde_json::from_slice(&output.0.lock().unwrap()).unwrap();
-    assert_eq!(record.name, "file.saved");
-}
-
-#[tokio::test]
 async fn custom_wrappers_drain_a_shared_writer_once_per_operation() {
     struct Wrapped<S>(S);
 
@@ -1272,19 +1217,20 @@ async fn custom_wrappers_drain_a_shared_writer_once_per_operation() {
 
     struct Writer(Arc<AtomicUsize>);
 
-    impl io::Write for Writer {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            Ok(bytes.len())
-        }
+    impl Sink for Writer {
+        fn emit(&self, _: &Event<'_>) {}
 
-        fn flush(&mut self) -> io::Result<()> {
-            self.0.fetch_add(1, Ordering::Relaxed);
-            Ok(())
+        fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
+            drain.add(self, |_| {
+                Box::pin(async {
+                    self.0.fetch_add(1, Ordering::Relaxed);
+                })
+            });
         }
     }
 
     let calls = Arc::new(AtomicUsize::new(0));
-    let output = Arc::new(JsonSink::new(Writer(calls.clone())));
+    let output = Arc::new(Writer(calls.clone()));
     let app = Emitter::builder()
         .sink(Wrapped(output.clone()))
         .sink(Wrapped(output))
@@ -1299,7 +1245,7 @@ async fn custom_wrappers_drain_a_shared_writer_once_per_operation() {
 
 #[tokio::test]
 async fn synchronous_writer_failures_do_not_interrupt_other_sinks() {
-    let records = monotelemetry::MemorySink::new();
+    let records = Recorder::default();
     let callback = monotelemetry::FnSink::new(|event| {
         if event.name == "file.rejected" {
             return Err(io::ErrorKind::PermissionDenied.into());
@@ -1317,34 +1263,24 @@ async fn synchronous_writer_failures_do_not_interrupt_other_sinks() {
     assert_eq!(records.take().len(), 2);
     monotelemetry::event!(app, "file.rejected");
     app.shutdown().await;
-
-    let writer = io::Cursor::new(vec![0_u8; 1].into_boxed_slice());
-    let app = Emitter::builder().sink(JsonSink::new(writer)).build();
-    monotelemetry::event!(app, "file.saved");
-    app.shutdown().await;
 }
 
 #[tokio::test]
-async fn flushing_a_writer_is_suppressed_and_keeps_other_failures_visible() {
+async fn flushing_a_sink_suppresses_recursive_events() {
     struct Writer;
-    impl io::Write for Writer {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            Ok(buf.len())
-        }
+    impl Sink for Writer {
+        fn emit(&self, _: &Event<'_>) {}
 
-        fn flush(&mut self) -> io::Result<()> {
-            monotelemetry::event!("writer.flush");
-            Err(io::Error::other("flush failed"))
+        fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
+            drain.add(self, |_| {
+                Box::pin(async {
+                    monotelemetry::event!("writer.flush");
+                })
+            });
         }
     }
-    let memory = MemorySink::new();
-    let app = Emitter::builder()
-        .sink(memory.clone())
-        .sink(JsonSink::new(Writer))
-        .sink(monotelemetry::FnSink::new(|_| {
-            Err(io::Error::other("callback failed"))
-        }))
-        .build();
+    let memory = Recorder::default();
+    let app = Emitter::builder().sink(memory.clone()).sink(Writer).build();
     let _guard = app.bind();
     monotelemetry::event!("original");
     app.flush().await;

@@ -30,22 +30,16 @@ Add `monotelemetry` to `Cargo.toml`:
 cargo add monotelemetry
 ```
 
-Install the default emitter at startup and bind the request IDs for the duration of a synchronous call.
+Install the default emitter at startup. Run the example and look for `EVENT file.uploaded` and `size_bytes=4096` in the terminal.
 
 ```rust
-use monotelemetry::Emitter;
-use monotelemetry::JsonSink;
 use monotelemetry::Scope;
+use monotelemetry::TerminalSink;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let app = Emitter::builder()
-        .source("service", "uploads")
-        .sink(JsonSink::stdout())
-        .build();
-
-    app.install()?;
+    monotelemetry::init("uploads", TerminalSink::new())?;
     let _request = Scope::current()
-        .with("workspace_id", "W7")
+        .with("project_id", "P7")
         .with("file_id", "F42")
         .enter();
 
@@ -58,21 +52,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Use `TerminalSink::new()` for human-readable terminal output and `MemorySink::new()` for tests. Wrap a sink in `NameFilterSink` to check the event name before evaluating the body, or in `FilterSink` to inspect the complete event. `MultiSink` sends an event to each matching output.
+### Carry IDs through a task
+
+`Scope::current()` saves the active IDs and any local emitter. Use `.with(key, value)` to add or override an ID. For synchronous work, `.enter()` keeps the scope active until the guard drops. Drop the guard before `.await`.
+
+Import `monotelemetry::ScopedExt` for async work. A direct `.await` keeps the current scope. Use `work().in_scope(file).await` to run with a saved scope. For a [new Tokio task](examples/src/comment_notifications.rs), capture the scope at the spawn site with `tokio::spawn(work().in_current_scope())`.
+
+### Select an output
+
+Use `indexer.scope()` to keep the current IDs and select a local emitter for a block or task. To send just one event through it, call `monotelemetry::event!(indexer, "file.indexed")`. Both leave the process default in place.
+
+Use `MultiSink` to send events to several destinations. If the name alone determines where an event goes, use `FilterSink::by_name`. When every destination rejects the name, `event!` skips the body expressions. Use `FilterSink::by_event` when a decision depends on the complete event.
+
+For buffered database sinks, keep the emitter returned by `let app = monotelemetry::init("uploads", sink)?;`. Finish active tasks and call `app.shutdown().await` before closing the database connection. Shutdown waits for pending writes. Use `app.flush().await` only when you need to wait for writes and keep recording events.
 
 ### Export to OpenTelemetry
 
 If your application already has an OpenTelemetry logger provider, use it at startup. The application owns the provider and shuts it down after the last event.
 
 ```rust
-use monotelemetry::Emitter;
 use monotelemetry_opentelemetry::OpenTelemetrySink;
 
-let app = Emitter::builder()
-    .source("service", "uploads")
-    .sink(OpenTelemetrySink::new(provider.clone()))
-    .build();
-app.install()?;
+let sink = OpenTelemetrySink::new(provider.clone());
+monotelemetry::init("uploads", sink)?;
 ```
 
 ### Set up an OTLP exporter
@@ -125,10 +127,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ### Bridge logs and propagate context
 
-- Install `monotelemetry_log::Translator::new().install()?` after `app.install()?` to capture `log` records.
+- Install `monotelemetry_log::Translator::new().install()?` after initializing the emitter to capture `log` records.
 - Attach `monotelemetry_tracing::Translator::new().layer()` to a `tracing_subscriber` registry or call `Translator::new().install()?` to capture `tracing` spans and events.
-- Use `emitter.bind()` or `context.bind()` to replace just that value. Use `scope.enter()` to restore a complete snapshot. Keep the guard alive for the synchronous work and drop it before `.await`.
-- Import `monotelemetry::ScopedExt` for futures, streams and thread closures. Call `task.in_current_scope()` to capture the current scope immediately or `task.in_scope(scope)` to use a saved snapshot.
 - Use `monotelemetry_propagation::Propagator` on internal routes and clients that can share all eligible context fields. Its middleware forwards W3C Baggage and Trace Context separately. Use `.trace_context(false)` when OpenTelemetry handles tracing. Wrap an output in `TraceIdSink` to include `trace_id` in that output.
 
 ## Workspace crates

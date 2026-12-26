@@ -13,31 +13,28 @@
 // limitations under the License.
 
 use monotelemetry::Emitter;
-use monotelemetry::MemorySink;
-use monotelemetry::NameFilterSink;
+use monotelemetry::FilterSink;
 use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
 use monotelemetry::SetGlobalEmitterError;
+use monotelemetry_test::Recorder;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn global_emitter_is_only_used_outside_explicit_scopes() {
     assert!(Scope::current_if_enabled().is_none());
-    let global = MemorySink::new();
-    let app = Emitter::builder()
-        .source("service", "api")
-        .sink(global.clone())
-        .build();
-    let local = MemorySink::new();
+    let global = Recorder::default();
+    let local = Recorder::default();
     let scoped = Emitter::builder()
-        .sink(NameFilterSink::new(local.clone(), |name| name == "setup"))
+        .sink(FilterSink::by_name(local.clone(), |name| name == "setup"))
         .build();
-    {
+    let app = {
         let _scope = scoped.scope().with("request_id", "setup").enter();
-        app.install().unwrap();
+        let app = monotelemetry::init("api", global.clone()).unwrap();
         assert_eq!(scoped.install(), Err(SetGlobalEmitterError));
         monotelemetry::event!("excluded.by.local");
         monotelemetry::event!("setup");
-    }
+        app
+    };
 
     monotelemetry::event!("startup");
     let request = Scope::current().with("request_id", "q42");
@@ -58,10 +55,12 @@ async fn global_emitter_is_only_used_outside_explicit_scopes() {
     .in_scope(request)
     .await;
     monotelemetry::event!("shutdown");
+    app.shutdown().await;
 
     let events = local.take();
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].name, "setup");
+    assert!(!events[0].source.contains_key("service"));
     assert_eq!(events[0].context.get("request_id"), Some("setup"));
     let events = global.take();
     assert_eq!(events.len(), 6);

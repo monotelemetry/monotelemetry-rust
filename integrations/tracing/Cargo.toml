@@ -42,6 +42,7 @@ tracing-subscriber = { workspace = true }
 [dev-dependencies]
 log = { workspace = true }
 monotelemetry-log = { workspace = true }
+monotelemetry-test = { workspace = true }
 tracing = { workspace = true }
 tracing-log = { workspace = true, features = ["log-tracer", "std"] }
 

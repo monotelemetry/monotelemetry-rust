@@ -18,13 +18,12 @@ use log::kv;
 use monotelemetry::Emitter;
 use monotelemetry::Event;
 use monotelemetry::FilterSink;
-use monotelemetry::MemorySink;
-use monotelemetry::NameFilterSink;
 use monotelemetry::Sink;
 use monotelemetry::Value;
 use monotelemetry_log::Translator;
+use monotelemetry_test::Recorder;
 
-struct Reentrant(MemorySink);
+struct Reentrant(Recorder);
 
 impl Sink for Reentrant {
     fn emit(&self, event: &Event<'_>) {
@@ -35,10 +34,10 @@ impl Sink for Reentrant {
 
 #[test]
 fn typed_records_respect_native_severity_name_and_context() {
-    let memory = MemorySink::new();
+    let memory = Recorder::default();
     let emitter = Emitter::builder()
         .source("service", "api")
-        .sink(NameFilterSink::new(Reentrant(memory.clone()), |name| {
+        .sink(FilterSink::by_name(Reentrant(memory.clone()), |name| {
             name == "log"
         }))
         .build();
@@ -92,7 +91,7 @@ fn typed_records_respect_native_severity_name_and_context() {
 
 #[test]
 fn file_and_line_are_independent() {
-    let memory = MemorySink::new();
+    let memory = Recorder::default();
     let ctx = Emitter::builder().sink(memory.clone()).build().scope();
     let translator = Translator::new();
     {
@@ -117,12 +116,12 @@ fn file_and_line_are_independent() {
 
 #[test]
 fn all_levels_reach_sinks_and_preserve_conflicting_fields() {
-    let memory = MemorySink::new();
-    let selected = MemorySink::new();
+    let memory = Recorder::default();
+    let selected = Recorder::default();
     let translator = Translator::new();
     {
         let _emitter = Emitter::builder()
-            .sink(FilterSink::new(selected.clone(), |event| {
+            .sink(FilterSink::by_event(selected.clone(), |event| {
                 matches!(event.body.get("level"), Some(Value::Str("trace" | "warn")))
             }))
             .sink(memory.clone())
@@ -175,7 +174,7 @@ fn filtering_and_formatting_cannot_emit_additional_events() {
     }
 
     let probe = Probe(Cell::new(0));
-    let memory = MemorySink::new();
+    let memory = Recorder::default();
     let translator = Translator::new();
     let entries = [("status", kv::Value::from_display(&probe))];
     let args = format_args!("pool {probe}");
@@ -186,7 +185,7 @@ fn filtering_and_formatting_cannot_emit_additional_events() {
         .args(args)
         .build();
     let named = Emitter::builder()
-        .sink(NameFilterSink::new(memory.clone(), |name| name == "done"))
+        .sink(FilterSink::by_name(memory.clone(), |name| name == "done"))
         .build();
     {
         let _emitter = named.bind();
@@ -196,7 +195,7 @@ fn filtering_and_formatting_cannot_emit_additional_events() {
     assert_eq!(probe.0.get(), 0);
 
     let emitter = Emitter::builder()
-        .sink(FilterSink::new(memory.clone(), |event| {
+        .sink(FilterSink::by_event(memory.clone(), |event| {
             monotelemetry::event!("filtering");
             event.source.get("component").and_then(|v| v.as_str()) != Some("ignored")
         }))

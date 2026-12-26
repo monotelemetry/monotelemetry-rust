@@ -18,10 +18,10 @@ use std::time::Duration;
 use std::time::UNIX_EPOCH;
 
 use monotelemetry::Emitter;
-use monotelemetry::MemorySink;
 use monotelemetry::Timestamp;
 use monotelemetry_opentelemetry::OpenTelemetrySink;
 use monotelemetry_opentelemetry::SpanEvents;
+use monotelemetry_test::Recorder;
 use opentelemetry::Array;
 use opentelemetry::Context;
 use opentelemetry::InstrumentationScope;
@@ -43,7 +43,7 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
     let logs = SdkLoggerProvider::builder()
         .with_simple_exporter(exporter.clone())
         .build();
-    let memory = MemorySink::new();
+    let memory = Recorder::default();
     let app = Emitter::builder()
         .source("service", "comments")
         .sink(memory.clone())
@@ -231,7 +231,7 @@ fn dynamic_span_event_names_keep_colliding_attributes_separate() {
     let logs = SdkLoggerProvider::builder()
         .with_simple_exporter(exporter.clone())
         .build();
-    let memory = MemorySink::new();
+    let memory = Recorder::default();
     let app = Emitter::builder()
         .sink(memory.clone())
         .sink(OpenTelemetrySink::with_scope(

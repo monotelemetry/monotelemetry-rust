@@ -20,8 +20,8 @@ use std::time::Instant;
 
 use monotelemetry::Emitter;
 use monotelemetry::Event;
-use monotelemetry::JsonSink;
-use monotelemetry::NameFilterSink;
+use monotelemetry::FilterSink;
+use monotelemetry::FnSink;
 use monotelemetry::Scope;
 use monotelemetry::Sink;
 
@@ -80,7 +80,7 @@ fn main() {
 
     let emitter = Emitter::builder()
         .source("service", "query")
-        .sink(NameFilterSink::new(
+        .sink(FilterSink::by_name(
             CountingSink(AtomicU64::new(0)),
             |name| name != "query.plan",
         ))
@@ -149,11 +149,14 @@ fn main() {
 
     let json = Emitter::builder()
         .source("service", "query")
-        .sink(JsonSink::new(DiscardWriter))
+        .sink(FnSink::new(|event| {
+            serde_json::to_writer(DiscardWriter, event)?;
+            Ok(())
+        }))
         .build();
     {
         let _scope = json.scope().with("query_id", "q42").enter();
-        bench("json_sink_ndjson", 200_000, || {
+        bench("serialize_json", 200_000, || {
             monotelemetry::event!(
                 "query.finished",
                 outcome = "ok",
@@ -172,10 +175,10 @@ fn main() {
             rows: 42,
             buckets: [2, 3, 5],
         };
-        bench("json_sink_nested_serde", 200_000, || {
+        bench("serialize_nested_serde", 200_000, || {
             monotelemetry::event!("query.finished", stats = black_box(&stats));
         });
-        bench("json_sink_nested_native", 200_000, || {
+        bench("serialize_nested_native", 200_000, || {
             let stats = black_box(&stats);
             monotelemetry::event!(
                 "query.finished",

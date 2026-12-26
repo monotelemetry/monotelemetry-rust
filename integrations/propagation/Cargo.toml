@@ -62,6 +62,7 @@ tower-layer = { workspace = true, optional = true }
 tower-service = { workspace = true, optional = true }
 
 [dev-dependencies]
+monotelemetry-test = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]

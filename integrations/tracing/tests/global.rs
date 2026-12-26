@@ -14,9 +14,8 @@
 
 use monotelemetry::Emitter;
 use monotelemetry::FilterSink;
-use monotelemetry::MemorySink;
-use monotelemetry::NameFilterSink;
 use monotelemetry::Value;
+use monotelemetry_test::Recorder;
 use monotelemetry_tracing::Translator;
 use tracing_log::LogTracer;
 
@@ -24,11 +23,11 @@ use tracing_log::LogTracer;
 fn only_name_filters_skip_evaluation_and_forwarded_logs_arrive_once() {
     LogTracer::init().unwrap();
     Translator::new().install().unwrap();
-    let memory = MemorySink::new();
+    let memory = Recorder::default();
     let emitter = Emitter::builder()
         .source("service", "api")
-        .sink(FilterSink::new(
-            NameFilterSink::new(memory.clone(), |name| matches!(name, "retry" | "log")),
+        .sink(FilterSink::by_event(
+            FilterSink::by_name(memory.clone(), |name| matches!(name, "retry" | "log")),
             |event| {
                 let _span = tracing::info_span!("filter").entered();
                 tracing::warn!(target: "storage", "filtering");

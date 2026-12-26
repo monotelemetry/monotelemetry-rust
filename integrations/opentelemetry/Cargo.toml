@@ -50,6 +50,7 @@ serde_json = { workspace = true }
 [dev-dependencies]
 log = { workspace = true }
 monotelemetry-log = { workspace = true }
+monotelemetry-test = { workspace = true }
 opentelemetry-otlp = { workspace = true, features = [
   "reqwest-blocking-client",
 ] }

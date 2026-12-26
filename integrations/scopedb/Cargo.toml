@@ -43,6 +43,7 @@ axum = { workspace = true, features = ["http1", "tokio"] }
 log = { workspace = true }
 monotelemetry-log = { workspace = true }
 monotelemetry-propagation = { workspace = true, features = ["opentelemetry"] }
+monotelemetry-test = { workspace = true }
 monotelemetry-tracing = { workspace = true }
 opentelemetry = { workspace = true, features = ["trace"] }
 tokio = { workspace = true, features = ["macros"] }

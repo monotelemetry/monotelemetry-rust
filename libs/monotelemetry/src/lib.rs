@@ -40,10 +40,7 @@ pub mod __private {
 mod builtin;
 pub use self::builtin::FilterSink;
 pub use self::builtin::FnSink;
-pub use self::builtin::JsonSink;
-pub use self::builtin::MemorySink;
 pub use self::builtin::MultiSink;
-pub use self::builtin::NameFilterSink;
 pub use self::builtin::TerminalSink;
 
 mod context;
@@ -77,10 +74,11 @@ pub use self::visit::ValueVisitor;
 mod json;
 mod macros;
 
-pub fn init(service: &str) -> Result<(), SetGlobalEmitterError> {
-    Emitter::builder()
+pub fn init(service: &str, sink: impl Sink) -> Result<Emitter, SetGlobalEmitterError> {
+    let emitter = Emitter::builder()
         .source("service", service)
-        .sink(JsonSink::stdout())
-        .build()
-        .install()
+        .sink(sink)
+        .build();
+    emitter.install()?;
+    Ok(emitter)
 }

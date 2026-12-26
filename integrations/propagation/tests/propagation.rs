@@ -13,11 +13,11 @@
 // limitations under the License.
 
 use monotelemetry::Emitter;
-use monotelemetry::MemorySink;
 use monotelemetry_propagation::Headers;
 use monotelemetry_propagation::Propagator;
 use monotelemetry_propagation::TraceIdSink;
 use monotelemetry_propagation::TraceParent;
+use monotelemetry_test::Recorder;
 
 #[test]
 fn all_eligible_fields_cross_the_boundary_and_local_values_win() {
@@ -32,7 +32,7 @@ fn all_eligible_fields_cross_the_boundary_and_local_values_win() {
         headers.baggage.as_deref(),
         Some("project_id=p1,query_id=q%3D1%2C2")
     );
-    let memory = MemorySink::new();
+    let memory = Recorder::default();
     let worker = Emitter::builder()
         .source("service", "worker")
         .sink(memory.clone())
@@ -68,8 +68,8 @@ const PARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
 #[tokio::test]
 async fn request_scope_forwards_the_pair_and_enriches_only_one_sink() {
     use monotelemetry::ScopedExt;
-    let plain = MemorySink::new();
-    let enriched = MemorySink::new();
+    let plain = Recorder::default();
+    let enriched = Recorder::default();
     let local = Emitter::builder()
         .sink(plain.clone())
         .sink(TraceIdSink::new(enriched.clone()))
@@ -154,7 +154,7 @@ fn only_valid_trace_pairs_cross_the_boundary() {
 
 #[test]
 fn explicit_scope_determines_the_trace_for_the_event() {
-    let records = MemorySink::new();
+    let records = Recorder::default();
     let local = Emitter::builder()
         .sink(TraceIdSink::new(records.clone()))
         .build()
@@ -191,7 +191,7 @@ fn future_trace_version_and_vendor_state_are_opaque() {
 
 #[test]
 fn full_baggage_allows_sink_enrichment_without_changing_the_wire() {
-    let memory = MemorySink::new();
+    let memory = Recorder::default();
     let local = Emitter::builder()
         .sink(TraceIdSink::new(memory.clone()))
         .build()

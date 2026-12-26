@@ -19,7 +19,6 @@ use serde_json::Error;
 use serde_json::Map;
 use serde_json::Value as Json;
 
-use crate::Event;
 use crate::Value;
 use crate::ValueVisitor;
 
@@ -201,26 +200,4 @@ pub fn write_value(buf: &mut Vec<u8>, value: Value<'_>) {
         buf.truncate(start);
         buf.extend_from_slice(b"null");
     }
-}
-
-pub fn write_event(buf: &mut Vec<u8>, event: &Event<'_>) -> Result<(), Error> {
-    buf.extend_from_slice(br#"{"time":"#);
-    serde_json::to_writer(&mut *buf, &event.time)?;
-    buf.extend_from_slice(br#","name":"#);
-    serde_json::to_writer(&mut *buf, &event.name)?;
-    buf.extend_from_slice(br#","body":{"#);
-    for (index, (key, value)) in event.body.unique().enumerate() {
-        if index > 0 {
-            buf.push(b',');
-        }
-        serde_json::to_writer(&mut *buf, key)?;
-        buf.push(b':');
-        write_value(buf, value);
-    }
-    buf.extend_from_slice(br#"},"source":"#);
-    serde_json::to_writer(&mut *buf, &event.source)?;
-    buf.extend_from_slice(br#","context":"#);
-    serde_json::to_writer(&mut *buf, event.context)?;
-    buf.extend_from_slice(b"}\n");
-    Ok(())
 }

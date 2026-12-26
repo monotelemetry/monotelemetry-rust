@@ -14,7 +14,7 @@
 
 use monotelemetry::Context;
 use monotelemetry::Emitter;
-use monotelemetry::MemorySink;
+use monotelemetry_test::Recorder;
 
 mod library {
     use monotelemetry::Context;
@@ -35,7 +35,7 @@ mod library {
 #[test]
 fn library_and_application_share_late_installation_and_nested_context() {
     library::record();
-    let sink = MemorySink::new();
+    let sink = Recorder::default();
     let _guard = Context::new().with("request_id", "R7").bind();
     Emitter::builder()
         .sink(sink.clone())

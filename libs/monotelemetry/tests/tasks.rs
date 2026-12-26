@@ -19,9 +19,9 @@ use std::task::Poll;
 use std::thread;
 
 use monotelemetry::Emitter;
-use monotelemetry::MemorySink;
 use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
+use monotelemetry_test::Recorder;
 use tokio_stream::Stream;
 use tokio_stream::StreamExt;
 
@@ -34,7 +34,7 @@ fn entered_scopes_restore_the_live_parent_after_early_exit() {
         Ok(())
     }
 
-    let events = MemorySink::new();
+    let events = Recorder::default();
     let root = Emitter::builder().sink(events.clone()).build().scope();
     let _guard = root.enter();
     let outer = root.with("comment_id", "C1").enter();
@@ -70,7 +70,7 @@ async fn enter_and_in_scope_cover_creation_and_polling() {
 
 #[tokio::test]
 async fn in_scope_captures_at_binding_even_when_spawned_elsewhere() {
-    let events = MemorySink::new();
+    let events = Recorder::default();
     let service = Emitter::builder()
         .source("service", "notifications")
         .sink(events.clone())
@@ -167,7 +167,7 @@ async fn streams_restore_the_consumer_scope_on_pending_items_and_drop() {
         }
     }
 
-    let events = MemorySink::new();
+    let events = Recorder::default();
     let scope = Emitter::builder().sink(events.clone()).build().scope();
     let mut chunks = {
         let _scope = scope.with("request_id", "R1").enter();

@@ -17,13 +17,13 @@ use std::time::Duration;
 
 use flate2::read::GzDecoder;
 use monotelemetry::Emitter;
-use monotelemetry::MemorySink;
 use monotelemetry::ScopedExt;
 use monotelemetry_opentelemetry::OpenTelemetrySink;
 use monotelemetry_opentelemetry::opentelemetry::Context;
 use monotelemetry_opentelemetry::opentelemetry_sdk::logs::SdkLoggerProvider;
 use monotelemetry_propagation::Propagator;
 use monotelemetry_propagation::TraceIdSink;
+use monotelemetry_test::Recorder;
 use opentelemetry_otlp::Compression;
 use opentelemetry_otlp::LogExporter;
 use opentelemetry_otlp::WithExportConfig as _;
@@ -151,7 +151,7 @@ async fn main() {
         .with_resource(resource.clone())
         .with_batch_exporter(exporter)
         .build();
-    let memory = MemorySink::new();
+    let memory = Recorder::default();
     let request = emitter
         .sink(TraceIdSink::new(
             OpenTelemetrySink::new(provider.clone()).with_resource(resource),

@@ -15,12 +15,12 @@
 use std::env;
 
 use monotelemetry::Emitter;
-use monotelemetry::MemorySink;
 use monotelemetry::Timestamp;
 use monotelemetry_propagation::Propagator;
 use monotelemetry_scopedb::ScopeDBSink;
 use monotelemetry_scopedb::scopedb_client::Client;
 use monotelemetry_scopedb::scopedb_client::Value;
+use monotelemetry_test::Recorder;
 
 #[tokio::test]
 #[ignore]
@@ -30,7 +30,7 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
         .build()?;
     let table = client.table(env::var("SCOPEDB_TABLE")?);
     let sink = ScopeDBSink::new(table.clone())?;
-    let memory = MemorySink::new();
+    let memory = Recorder::default();
     let emitter = |service| {
         Emitter::builder()
             .source("service", service)

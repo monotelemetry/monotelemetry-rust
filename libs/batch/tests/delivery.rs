@@ -17,7 +17,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use monotelemetry::Emitter;
-use monotelemetry::NameFilterSink;
+use monotelemetry::FilterSink;
 use monotelemetry::Scope;
 use monotelemetry_batch::Batch;
 use tokio::time::timeout;
@@ -128,7 +128,7 @@ async fn emitter_drains_all_outputs_after_a_failure() {
     .unwrap();
     let app = Emitter::builder()
         .sink(bad)
-        .sink(NameFilterSink::new(good.clone(), |_| true))
+        .sink(FilterSink::by_name(good.clone(), |_| true))
         .build();
     monotelemetry::event!(app, "comment.posted");
     app.flush().await;

@@ -15,10 +15,10 @@
 use std::pin::Pin;
 
 use monotelemetry::Emitter;
-use monotelemetry::MemorySink;
 use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
 use monotelemetry_propagation::Propagator;
+use monotelemetry_test::Recorder;
 use tokio::net::TcpListener;
 use tokio_stream::Stream;
 use tokio_stream::StreamExt;
@@ -65,7 +65,7 @@ impl Health for HealthService {
 
 #[tokio::test]
 async fn grpc_isolates_concurrent_calls_and_reuses_the_channel() {
-    let output = MemorySink::new();
+    let output = Recorder::default();
     let local = Emitter::builder()
         .source("service", "health")
         .sink(output.clone())

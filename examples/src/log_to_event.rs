@@ -27,7 +27,7 @@ fn query() {
 fn main() {
     let emitter = Emitter::builder()
         .source("service", "api")
-        .sink(FilterSink::new(TerminalSink::new(), |event| {
+        .sink(FilterSink::by_event(TerminalSink::new(), |event| {
             event.source.get("component").and_then(|v| v.as_str()) != Some("db::wire")
         }))
         .build();

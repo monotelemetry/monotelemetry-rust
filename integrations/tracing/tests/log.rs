@@ -15,8 +15,7 @@
 use log::Log as _;
 use monotelemetry::Emitter;
 use monotelemetry::FilterSink;
-use monotelemetry::MemorySink;
-use monotelemetry::NameFilterSink;
+use monotelemetry_test::Recorder;
 use monotelemetry_tracing::Translator;
 use tracing::Level;
 use tracing_log::LogTracer;
@@ -24,9 +23,9 @@ use tracing_subscriber::layer::SubscriberExt as _;
 
 #[test]
 fn log_records_have_the_same_name_and_fields_through_either_route() {
-    let memory = MemorySink::new();
+    let memory = Recorder::default();
     let emitter = Emitter::builder()
-        .sink(NameFilterSink::new(memory.clone(), |name| name == "log"))
+        .sink(FilterSink::by_name(memory.clone(), |name| name == "log"))
         .build();
     let subscriber = tracing_subscriber::registry().with(Translator::new().layer());
     let direct = monotelemetry_log::Translator::new();
@@ -67,7 +66,7 @@ fn log_records_have_the_same_name_and_fields_through_either_route() {
 
 #[test]
 fn source_and_body_fields_are_independent_across_translators() {
-    let memory = MemorySink::new();
+    let memory = Recorder::default();
     let ctx = Emitter::builder().sink(memory.clone()).build().scope();
     let subscriber = tracing_subscriber::registry().with(Translator::new().layer());
     tracing::subscriber::with_default(subscriber, || {
@@ -141,11 +140,11 @@ fn probes_and_sink_order_do_not_change_event_filtering() {
     let subscriber = tracing_subscriber::registry().with(Translator::new().layer());
     tracing::subscriber::with_default(subscriber, || {
         for first in [true, false] {
-            let kept = MemorySink::new();
-            let all = MemorySink::new();
+            let kept = Recorder::default();
+            let all = Recorder::default();
             let index = AtomicUsize::new(0);
-            let sampled = FilterSink::new(
-                NameFilterSink::new(kept.clone(), |name| name == "log"),
+            let sampled = FilterSink::by_event(
+                FilterSink::by_name(kept.clone(), |name| name == "log"),
                 move |_| index.fetch_add(1, Ordering::Relaxed).is_multiple_of(2),
             );
             let builder = Emitter::builder();

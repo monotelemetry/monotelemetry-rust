@@ -65,6 +65,7 @@ monotelemetry-propagation = { workspace = true, features = [
   "poem",
   "reqwest",
 ] }
+monotelemetry-test = { workspace = true }
 poem = { workspace = true, features = ["server"] }
 reqwest-middleware = { workspace = true }
 tokio-stream = { workspace = true, features = ["net"] }

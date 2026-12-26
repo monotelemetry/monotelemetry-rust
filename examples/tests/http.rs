@@ -21,10 +21,10 @@ use axum::http::Request;
 use axum::http::Response;
 use axum::routing::get;
 use monotelemetry::Emitter;
-use monotelemetry::MemorySink;
 use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
 use monotelemetry_propagation::Propagator;
+use monotelemetry_test::Recorder;
 use tokio_stream::StreamExt;
 use tower::ServiceBuilder;
 use tower::ServiceExt;
@@ -50,7 +50,7 @@ async fn response_frames_and_cancellation_keep_the_request_scope() {
         }))
     }
 
-    let events = MemorySink::new();
+    let events = Recorder::default();
     let service = Emitter::builder()
         .source("service", "comments")
         .sink(events.clone())

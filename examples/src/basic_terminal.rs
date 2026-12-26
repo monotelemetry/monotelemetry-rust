@@ -15,7 +15,7 @@
 use std::time::Instant;
 
 use monotelemetry::Emitter;
-use monotelemetry::NameFilterSink;
+use monotelemetry::FilterSink;
 use monotelemetry::TerminalSink;
 use monotelemetry::event;
 use serde::Serialize;
@@ -30,7 +30,7 @@ fn main() {
     Emitter::builder()
         .source("service", "query")
         .source("service_instance_id", "api-0")
-        .sink(NameFilterSink::new(
+        .sink(FilterSink::by_name(
             TerminalSink::new().show_source(true),
             |name| name != "query.plan",
         ))

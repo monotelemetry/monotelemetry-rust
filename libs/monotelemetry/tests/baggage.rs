@@ -15,12 +15,12 @@
 use baggage::Baggage;
 use monotelemetry::Context;
 use monotelemetry::Emitter;
-use monotelemetry::MemorySink;
 use monotelemetry::Scope;
+use monotelemetry_test::Recorder;
 
 #[test]
 fn global_emitter_does_not_capture_the_installing_threads_context() {
-    let log = MemorySink::new();
+    let log = Recorder::default();
     let app = Emitter::builder().sink(log.clone()).build();
     let request = Context::from(Baggage::from_header("user_id=U7;origin=edge;flag"));
     {

@@ -13,16 +13,12 @@
 // limitations under the License.
 
 use std::cell::Cell;
-use std::cell::RefCell;
 use std::io;
 use std::io::IsTerminal as _;
 use std::io::Write as _;
-use std::sync::Arc;
-use std::sync::Mutex;
 
 use crate::Drain;
 use crate::Event;
-use crate::OwnedEvent;
 use crate::Sink;
 use crate::json;
 use crate::scope::Origin;
@@ -32,7 +28,6 @@ use crate::sink::warn;
 
 thread_local! {
     static SCRATCH: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
-    static ACTIVE_WRITERS: RefCell<Vec<*const ()>> = const { RefCell::new(Vec::new()) };
 }
 
 fn with_buffer(write: impl FnOnce(&mut Vec<u8>)) {
@@ -41,14 +36,6 @@ fn with_buffer(write: impl FnOnce(&mut Vec<u8>)) {
     write(&mut bytes);
     if bytes.capacity() <= 16 * 1024 {
         let _ = SCRATCH.try_with(|slot| slot.set(bytes));
-    }
-}
-
-struct Writing;
-
-impl Drop for Writing {
-    fn drop(&mut self) {
-        let _ = ACTIVE_WRITERS.try_with(|writers| writers.borrow_mut().pop());
     }
 }
 
@@ -90,18 +77,18 @@ impl Sink for MultiSink {
 }
 
 #[derive(Clone)]
-pub struct NameFilterSink<S, F> {
+pub struct FilterSink<S, F, const BY_NAME: bool> {
     sink: S,
     accepts: F,
 }
 
-impl<S: Sink, F: Fn(&str) -> bool + Send + Sync + 'static> NameFilterSink<S, F> {
-    pub fn new(sink: S, accepts: F) -> Self {
+impl<S: Sink, F: Fn(&str) -> bool + Send + Sync + 'static> FilterSink<S, F, true> {
+    pub fn by_name(sink: S, accepts: F) -> Self {
         Self { sink, accepts }
     }
 }
 
-impl<S: Sink, F: Fn(&str) -> bool + Send + Sync + 'static> Sink for NameFilterSink<S, F> {
+impl<S: Sink, F: Fn(&str) -> bool + Send + Sync + 'static> Sink for FilterSink<S, F, true> {
     fn enabled(&self, name: &str) -> bool {
         (self.accepts)(name) && self.sink.enabled(name)
     }
@@ -125,19 +112,13 @@ impl<S: Sink, F: Fn(&str) -> bool + Send + Sync + 'static> Sink for NameFilterSi
     }
 }
 
-#[derive(Clone)]
-pub struct FilterSink<S, F> {
-    sink: S,
-    accepts: F,
-}
-
-impl<S: Sink, F: Fn(&Event<'_>) -> bool + Send + Sync + 'static> FilterSink<S, F> {
-    pub fn new(sink: S, accepts: F) -> Self {
+impl<S: Sink, F: Fn(&Event<'_>) -> bool + Send + Sync + 'static> FilterSink<S, F, false> {
+    pub fn by_event(sink: S, accepts: F) -> Self {
         Self { sink, accepts }
     }
 }
 
-impl<S: Sink, F: Fn(&Event<'_>) -> bool + Send + Sync + 'static> Sink for FilterSink<S, F> {
+impl<S: Sink, F: Fn(&Event<'_>) -> bool + Send + Sync + 'static> Sink for FilterSink<S, F, false> {
     fn enabled(&self, name: &str) -> bool {
         self.sink.enabled(name)
     }
@@ -184,109 +165,6 @@ impl<F: Fn(&Event<'_>) -> io::Result<()> + Send + Sync + 'static> Sink for FnSin
     }
 }
 
-pub struct JsonSink<W> {
-    writer: Mutex<W>,
-}
-
-impl<W: io::Write + Send + 'static> JsonSink<W> {
-    pub const fn new(writer: W) -> Self {
-        Self {
-            writer: Mutex::new(writer),
-        }
-    }
-
-    fn enter(&self) -> Option<Writing> {
-        ACTIVE_WRITERS
-            .try_with(|writers| {
-                let id = std::ptr::from_ref(self).cast();
-                let mut writers = writers.borrow_mut();
-                if writers.contains(&id) {
-                    return None;
-                }
-                writers.push(id);
-                Some(Writing)
-            })
-            .ok()?
-    }
-}
-
-impl JsonSink<io::Stdout> {
-    pub fn stdout() -> Self {
-        Self::new(io::stdout())
-    }
-}
-
-impl JsonSink<io::Stderr> {
-    pub fn stderr() -> Self {
-        Self::new(io::stderr())
-    }
-}
-
-impl<W: io::Write + Send + 'static> Sink for JsonSink<W> {
-    fn emit(&self, event: &Event<'_>) {
-        let Some(_guard) = self.enter() else {
-            return;
-        };
-        with_buffer(|bytes| {
-            if json::write_event(bytes, event).is_err() {
-                warn("JsonSink", "could not serialize an event");
-                return;
-            }
-            let mut writer = self.writer.lock().unwrap();
-            if let Err(error) = writer.write_all(bytes) {
-                warn(
-                    "JsonSink",
-                    format_args!("could not write an event ({})", error.kind()),
-                );
-            }
-        });
-    }
-
-    fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
-        drain.add(self, |_| {
-            Box::pin(async {
-                let Some(_guard) = self.enter() else {
-                    return;
-                };
-                let mut writer = self.writer.lock().unwrap();
-                if let Err(error) = writer.flush() {
-                    warn("JsonSink", format_args!("flush failed ({})", error.kind()));
-                }
-            })
-        });
-    }
-}
-
-#[derive(Clone, Default)]
-pub struct MemorySink {
-    events: Arc<Mutex<Vec<OwnedEvent>>>,
-}
-
-impl MemorySink {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn snapshot(&self) -> Vec<OwnedEvent> {
-        self.events.lock().unwrap().clone()
-    }
-
-    pub fn take(&self) -> Vec<OwnedEvent> {
-        std::mem::take(&mut *self.events.lock().unwrap())
-    }
-
-    pub fn clear(&self) {
-        drop(self.take());
-    }
-}
-
-impl Sink for MemorySink {
-    fn emit(&self, event: &Event<'_>) {
-        let event = event.to_owned();
-        self.events.lock().unwrap().push(event);
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct TerminalSink {
     color: bool,
@@ -318,11 +196,14 @@ impl TerminalSink {
     }
 
     fn write_line(&self, line: &mut Vec<u8>, event: &Event<'_>) {
-        let level = match origin() {
-            Origin::Log { level, .. } => Some(level),
-            Origin::Event => None,
+        let (label, skip_level) = match origin() {
+            Origin::Log {
+                level,
+                explicit_level,
+                ..
+            } => (level, !explicit_level),
+            Origin::Event => ("EVENT", false),
         };
-        let label = level.unwrap_or("EVENT");
         let color = match label {
             "ERROR" => 31,
             "WARN" => 33,
@@ -339,7 +220,7 @@ impl TerminalSink {
         }
         write_label(line, &event.name);
         for (key, value) in event.body.unique() {
-            if key == "level" && level.is_some() {
+            if key == "level" && skip_level {
                 continue;
             }
             write_label(line, key);
@@ -380,5 +261,39 @@ impl Sink for TerminalSink {
             self.write_line(line, event);
             let _ = io::stderr().write_all(line);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Context;
+    use crate::Fields;
+    use crate::Timestamp;
+
+    #[test]
+    fn terminal_keeps_domain_fields_and_escapes_line_breaks() {
+        let context = Context::new().with("post_id", "P42");
+        let event = Event {
+            name: "comment.posted".into(),
+            time: Timestamp::UNIX_EPOCH,
+            body: Fields(&[("level", "user".into()), ("note", "a\nb".into())]),
+            source: Fields(&[("service", "comments".into()), ("component", "api".into())]),
+            context: &context,
+        };
+        let mut bytes = Vec::new();
+        let sink = TerminalSink::new().color(false);
+        sink.write_line(&mut bytes, &event);
+        assert_eq!(
+            String::from_utf8(bytes).unwrap(),
+            "1970-01-01T00:00:00Z EVENT comment.posted level=\"user\" note=\"a\\nb\" component=\"api\" post_id=\"P42\"\n"
+        );
+        let mut bytes = Vec::new();
+        sink.show_source(true).write_line(&mut bytes, &event);
+        assert!(
+            String::from_utf8(bytes)
+                .unwrap()
+                .contains("service=\"comments\"")
+        );
     }
 }

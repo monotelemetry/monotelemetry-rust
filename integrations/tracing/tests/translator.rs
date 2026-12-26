@@ -19,10 +19,9 @@ use std::sync::atomic::Ordering;
 
 use monotelemetry::Emitter;
 use monotelemetry::FilterSink;
-use monotelemetry::MemorySink;
-use monotelemetry::NameFilterSink;
 use monotelemetry::Scope;
 use monotelemetry::Value;
+use monotelemetry_test::Recorder;
 use monotelemetry_tracing::Translator;
 use tracing::Subscriber;
 use tracing::subscriber::with_default;
@@ -33,11 +32,11 @@ use tracing_subscriber::registry;
 
 #[test]
 fn sinks_can_exclude_specific_levels_without_losing_unleveled_events() {
-    let memory = MemorySink::new();
-    let selected = MemorySink::new();
+    let memory = Recorder::default();
+    let selected = Recorder::default();
     let emitter = Emitter::builder()
         .sink(memory.clone())
-        .sink(FilterSink::new(selected.clone(), |event| {
+        .sink(FilterSink::by_event(selected.clone(), |event| {
             !matches!(event.body.get("level"), Some(Value::Str("trace" | "debug")))
         }))
         .build();
@@ -102,10 +101,10 @@ fn the_translator_does_not_filter_sibling_layers() {
         }
     }
 
-    let memory = MemorySink::new();
+    let memory = Recorder::default();
     let emitter = Emitter::builder()
-        .sink(FilterSink::new(
-            NameFilterSink::new(memory.clone(), |name| name == "log"),
+        .sink(FilterSink::by_event(
+            FilterSink::by_name(memory.clone(), |name| name == "log"),
             |event| {
                 event.source.get("component").and_then(|v| v.as_str()) == Some("db::pool")
                     && matches!(event.body.get("level"), Some(Value::Str("info")))
@@ -152,7 +151,7 @@ fn the_translator_does_not_filter_sibling_layers() {
 
 #[test]
 fn explicit_names_and_raw_targets_are_independent() {
-    let memory = MemorySink::new();
+    let memory = Recorder::default();
     let emitter = Emitter::builder().sink(memory.clone()).build();
     let subscriber = registry().with(Translator::new().layer());
     with_default(subscriber, || {
@@ -193,7 +192,7 @@ fn explicit_names_and_raw_targets_are_independent() {
 
 #[test]
 fn events_inherit_span_fields_with_the_nearest_value_taking_precedence() {
-    let memory = MemorySink::new();
+    let memory = Recorder::default();
     let emitter = Emitter::builder().sink(memory.clone()).build();
     let subscriber = registry().with(Translator::new().layer());
     with_default(subscriber, || {
@@ -240,7 +239,7 @@ fn events_inherit_span_fields_with_the_nearest_value_taking_precedence() {
 
 #[test]
 fn explicit_span_kind_and_status_survive_capture() {
-    let memory = MemorySink::new();
+    let memory = Recorder::default();
     let emitter = Emitter::builder().sink(memory.clone()).build();
     with_default(registry().with(Translator::new().layer()), || {
         let _scope = emitter.bind();
@@ -266,7 +265,7 @@ fn explicit_span_kind_and_status_survive_capture() {
 
 #[test]
 fn instrumented_work_inherits_scope_when_no_local_scope_is_bound() {
-    let memory = MemorySink::new();
+    let memory = Recorder::default();
     let emitter = Emitter::builder().sink(memory.clone()).build();
     with_default(registry().with(Translator::new().layer()), || {
         let request = {
@@ -297,7 +296,7 @@ fn instrumented_work_inherits_scope_when_no_local_scope_is_bound() {
 
 #[test]
 fn inherited_fields_follow_the_event_parent() {
-    let memory = MemorySink::new();
+    let memory = Recorder::default();
     let emitter = Emitter::builder().sink(memory.clone()).build();
     let subscriber = registry().with(Translator::new().layer());
     with_default(subscriber, || {
@@ -324,7 +323,7 @@ fn inherited_fields_follow_the_event_parent() {
 
 #[test]
 fn tracing_keeps_the_application_span_id() {
-    let memory = MemorySink::new();
+    let memory = Recorder::default();
     let emitter = Emitter::builder().sink(memory.clone()).build();
     let subscriber = registry().with(Translator::new().layer());
     with_default(subscriber, || {
@@ -347,7 +346,7 @@ fn suppressed_span_updates_clear_stale_values_without_formatting() {
             panic!("a suppressed field was formatted");
         }
     }
-    let memory = MemorySink::new();
+    let memory = Recorder::default();
     let emitter = Emitter::builder().sink(memory.clone()).build();
     let subscriber = registry().with(Translator::new().layer());
     with_default(subscriber, || {

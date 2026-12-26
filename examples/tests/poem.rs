@@ -15,11 +15,11 @@
 use std::time::Duration;
 
 use monotelemetry::Emitter;
-use monotelemetry::MemorySink;
 use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
 use monotelemetry_propagation::Propagator;
 use monotelemetry_propagation::TraceIdSink;
+use monotelemetry_test::Recorder;
 use poem::Body;
 use poem::Endpoint;
 use poem::EndpointExt;
@@ -36,7 +36,7 @@ const PARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
 
 #[tokio::test]
 async fn reqwest_propagates_to_selected_poem_routes() {
-    let events = MemorySink::new();
+    let events = Recorder::default();
     let app = Emitter::builder()
         .source("service", "indexer")
         .sink(TraceIdSink::new(events.clone()))
@@ -169,7 +169,7 @@ async fn poem_scopes_stream_polling_and_cancellation() {
         }
     }
 
-    let events = MemorySink::new();
+    let events = Recorder::default();
     let app = Emitter::builder().sink(events.clone()).build();
     let route = make(|_| async {
         let watch = Watch;

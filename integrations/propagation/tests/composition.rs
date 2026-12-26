@@ -19,11 +19,11 @@ use std::panic::catch_unwind;
 use baggage::Baggage;
 use monotelemetry::Context;
 use monotelemetry::Emitter;
-use monotelemetry::MemorySink;
 use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
 use monotelemetry_propagation::Propagator;
 use monotelemetry_propagation::TraceIdSink;
+use monotelemetry_test::Recorder;
 
 const PARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
 
@@ -31,7 +31,7 @@ const PARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
 fn standalone_context_is_visible_before_an_emitter_exists() {
     let outer = Context::new().with("user_id", "U7").bind();
     assert_eq!(Scope::current().context(), &Context::current());
-    let events = MemorySink::new();
+    let events = Recorder::default();
     let emitter = Emitter::builder().sink(events.clone()).build();
     monotelemetry::event!(emitter, "bound");
     let inner = emitter.scope().with("user_id", "U8").enter();
@@ -47,7 +47,7 @@ fn standalone_context_is_visible_before_an_emitter_exists() {
 
 #[test]
 fn unwind_and_out_of_order_drop_restore_each_live_binding() {
-    let events = MemorySink::new();
+    let events = Recorder::default();
     let service = Emitter::builder().sink(events.clone()).build();
     let base = Context::new().with("id", "base").bind();
     let outer = service.scope().with("id", "service").enter();
@@ -72,8 +72,8 @@ fn unwind_and_out_of_order_drop_restore_each_live_binding() {
 
 #[tokio::test]
 async fn capture_and_restore_all_three_without_mixing_wire_fields() {
-    let logs = MemorySink::new();
-    let audit_logs = MemorySink::new();
+    let logs = Recorder::default();
+    let audit_logs = Recorder::default();
     let main = Emitter::builder()
         .source("service", "api")
         .sink(logs.clone())
@@ -133,7 +133,7 @@ async fn cancelled_task_cleanup_sees_its_original_baggage_and_trace() {
             monotelemetry::event!("drop");
         }
     }
-    let records = MemorySink::new();
+    let records = Recorder::default();
     let app = Emitter::builder()
         .sink(TraceIdSink::new(records.clone()))
         .build();
@@ -191,7 +191,7 @@ fn filtering_and_local_precedence_preserve_only_matching_properties() {
 
 #[tokio::test]
 async fn binding_only_context_does_not_install_an_emitter_or_a_trace() {
-    let logs = MemorySink::new();
+    let logs = Recorder::default();
     let app = Emitter::builder().sink(logs.clone()).build();
     let scope = Propagator::new().extract(&app.scope(), ["id=X"], Some(PARENT), None);
     let task = {
@@ -216,7 +216,7 @@ async fn binding_only_context_does_not_install_an_emitter_or_a_trace() {
 
 #[tokio::test]
 async fn replacing_only_context_keeps_the_current_emitter_and_trace() {
-    let logs = MemorySink::new();
+    let logs = Recorder::default();
     let app = Emitter::builder()
         .sink(TraceIdSink::new(logs.clone()))
         .build();
@@ -307,7 +307,7 @@ fn percent_escapes_round_trip_and_malformed_members_leave_their_neighbors_intact
 fn properties_follow_inherited_fields_only() {
     let prop = Propagator::new().trace_context(false);
     let header = "post_id=P42;origin=edge;flag;tag=a%3Bb;tag=,user_id=U7;vendor=a=b";
-    let events = MemorySink::new();
+    let events = Recorder::default();
     let app = Emitter::builder().sink(events.clone()).build();
     let request = prop.extract(&app.scope(), [header], None, None);
     {

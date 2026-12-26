@@ -28,7 +28,7 @@ fn acquire() {
 fn main() {
     let emitter = Emitter::builder()
         .source("service", "gateway")
-        .sink(FilterSink::new(TerminalSink::new(), |event| {
+        .sink(FilterSink::by_event(TerminalSink::new(), |event| {
             !matches!(event.body.get("level"), Some(Value::Str("debug" | "trace")))
         }))
         .build();

@@ -24,11 +24,11 @@ use axum::http::StatusCode;
 use axum::http::Uri;
 use axum::routing::post;
 use monotelemetry::Emitter;
-use monotelemetry::MemorySink;
 use monotelemetry::OwnedEvent;
 use monotelemetry_clickhouse::ClickHouseSink;
 use monotelemetry_clickhouse::clickhouse::Client;
 use monotelemetry_clickhouse::clickhouse::Compression;
+use monotelemetry_test::Recorder;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
@@ -71,7 +71,7 @@ async fn writes_typed_rows_with_credentials_only_in_headers() {
         .with_password("test-key")
         .with_compression(Compression::None);
     let sink = ClickHouseSink::new(client.clone(), "events_2").unwrap();
-    let memory = MemorySink::new();
+    let memory = Recorder::default();
     let scope = Emitter::builder()
         .source("service", "comments")
         .sink(memory.clone())

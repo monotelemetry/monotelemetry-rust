@@ -16,11 +16,11 @@ use std::env;
 use std::time::Duration;
 
 use monotelemetry::Emitter;
-use monotelemetry::MemorySink;
 use monotelemetry::OwnedEvent;
 use monotelemetry::Timestamp;
 use monotelemetry_clickhouse::ClickHouseSink;
 use monotelemetry_clickhouse::clickhouse::Client;
+use monotelemetry_test::Recorder;
 use serde_json::json;
 
 #[tokio::test]
@@ -31,7 +31,7 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
         .with_user(env::var("CLICKHOUSE_USER")?)
         .with_password(env::var("CLICKHOUSE_PASSWORD")?);
     let sink = ClickHouseSink::new(client.clone(), "events")?;
-    let memory = MemorySink::new();
+    let memory = Recorder::default();
     let run_id = Timestamp::now().as_nanosecond().to_string();
     let scope = Emitter::builder()
         .source("service", "comments")

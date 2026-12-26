@@ -20,12 +20,12 @@ use axum::routing::post;
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
 use monotelemetry::Emitter;
-use monotelemetry::JsonSink;
-use monotelemetry::MemorySink;
 use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
+use monotelemetry::TerminalSink;
 use monotelemetry_propagation::client_layer;
 use monotelemetry_propagation::server_layer;
+use monotelemetry_test::Recorder;
 use tokio::net::TcpListener;
 use tower::ServiceBuilder;
 use tower::ServiceExt;
@@ -39,11 +39,11 @@ async fn notify(Path(recipient_id): Path<String>) {
 
 #[tokio::main]
 async fn main() -> Result<(), tower::BoxError> {
-    monotelemetry::init("comments")?;
-    let sent = MemorySink::new();
+    monotelemetry::init("comments", TerminalSink::new())?;
+    let sent = Recorder::default();
     let notifications = Emitter::builder()
         .source("service", "notifications")
-        .sink(JsonSink::stdout())
+        .sink(TerminalSink::new())
         .sink(sent.clone())
         .build();
     let app = Router::new()
