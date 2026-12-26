@@ -21,10 +21,10 @@ use scopes::ScopeGuard;
 use crate::Context;
 use crate::Emitter;
 use crate::Fields;
-use crate::PendingEvent;
 use crate::context::CONTEXT;
 use crate::emitter::EMITTER;
 use crate::emitter::GLOBAL;
+use crate::emitter::PendingEvent;
 
 static EMPTY: Context = Context::new();
 
@@ -126,6 +126,7 @@ impl Scope {
         self.0.get(&EMITTER).or_else(|| GLOBAL.get())
     }
 
+    #[doc(hidden)]
     #[inline]
     pub fn current_if_enabled() -> Option<Self> {
         current_or_parent(|| None)
@@ -160,6 +161,7 @@ impl Scope {
         self.0.enter()
     }
 
+    #[doc(hidden)]
     pub fn prepare(&self, name: &'static str) -> Option<PendingEvent<'_>> {
         self.emitter()?.prepare(self, name)
     }

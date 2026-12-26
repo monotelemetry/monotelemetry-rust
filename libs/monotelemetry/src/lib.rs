@@ -20,7 +20,6 @@ pub use monotelemetry_core::EmitterBuilder;
 pub use monotelemetry_core::Event;
 pub use monotelemetry_core::Fields;
 pub use monotelemetry_core::OwnedEvent;
-pub use monotelemetry_core::PendingEvent;
 pub use monotelemetry_core::Scope;
 pub use monotelemetry_core::ScopeGuard;
 pub use monotelemetry_core::Scoped;

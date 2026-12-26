@@ -146,7 +146,8 @@ async fn emitter_drains_all_outputs_after_a_failure() {
     })
     .unwrap();
     let app = Emitter::builder()
-        .sink((bad, NameFilterSink::new(good.clone(), |_| true)))
+        .sink(bad)
+        .sink(NameFilterSink::new(good.clone(), |_| true))
         .build();
     monotelemetry::event!(app, "comment.posted");
     assert!(

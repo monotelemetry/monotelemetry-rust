@@ -719,7 +719,8 @@ fn nested_scopes_restore_context_and_suppress_sink_reentry() {
 
     let memory = MemorySink::new();
     let outer = Emitter::builder()
-        .sink((Recursive, memory.clone()))
+        .sink(Recursive)
+        .sink(memory.clone())
         .build()
         .scope()
         .with("id", "outer");
@@ -861,9 +862,10 @@ fn borrowed_fields_preserve_types_and_source_order() {
     };
     let mem = MemorySink::new();
     let ctx = Emitter::builder()
-        .sink(NameFilterSink::new((Inspect, mem.clone()), |name| {
-            name != "disabled"
-        }))
+        .sink(NameFilterSink::new(
+            MultiSink::new(vec![Box::new(Inspect), Box::new(mem.clone())]),
+            |name| name != "disabled",
+        ))
         .build()
         .scope();
     let stats = Stats { rows: 42 };
@@ -1002,7 +1004,11 @@ fn nested_and_duplicate_fields_have_one_json_representation() {
         context: &attrs,
         body: Fields(&fields),
     };
-    (JsonSink::new(output.clone()), memory.clone()).emit(&event);
+    MultiSink::new(vec![
+        Box::new(JsonSink::new(output.clone())),
+        Box::new(memory.clone()),
+    ])
+    .emit(&event);
     let bytes = output.0.lock().unwrap();
     let record: OwnedEvent = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(record, memory.take()[0]);
@@ -1053,7 +1059,8 @@ fn bounded_traversal_preserves_the_rest_of_the_event() {
     let mem = MemorySink::new();
     let out = Output::default();
     let ctx = Emitter::builder()
-        .sink((JsonSink::new(out.clone()), mem.clone()))
+        .sink(JsonSink::new(out.clone()))
+        .sink(mem.clone())
         .build()
         .scope();
     {
@@ -1206,10 +1213,10 @@ fn filters_choose_each_destination_once_before_building_fields() {
     let alternating = NameFilterSink::new(memory.clone(), move |_| {
         counter.fetch_add(1, Ordering::Relaxed).is_multiple_of(2)
     });
-    let outputs = MultiSink::new(vec![Box::new((
-        NameFilterSink::new(memory.clone(), |_| false),
-        Arc::new(alternating),
-    ))]);
+    let outputs = MultiSink::new(vec![
+        Box::new(NameFilterSink::new(memory.clone(), |_| false)),
+        Box::new(Arc::new(alternating)),
+    ]);
     let app = Emitter::builder()
         .sink(FilterSink::new(outputs, |_| true))
         .build();
@@ -1254,7 +1261,10 @@ async fn synchronous_writer_failures_surface_once_without_interrupting_other_sin
         }
         Ok(())
     });
-    let app = Emitter::builder().sink((callback, records.clone())).build();
+    let app = Emitter::builder()
+        .sink(callback)
+        .sink(records.clone())
+        .build();
     monotelemetry::event!(app, "file.rejected");
     monotelemetry::event!(app, "file.saved");
     assert_eq!(

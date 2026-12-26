@@ -22,6 +22,7 @@ pub use scopes::ScopedExt;
 
 #[doc(hidden)]
 pub mod __private {
+    pub use crate::emitter::PendingEvent;
     pub use crate::emitter::emit_at;
     pub use crate::emitter::emit_record;
     pub use crate::emitter::emit_static;
@@ -40,7 +41,6 @@ pub use self::context::Context;
 mod emitter;
 pub use self::emitter::Emitter;
 pub use self::emitter::EmitterBuilder;
-pub use self::emitter::PendingEvent;
 pub use self::emitter::SetGlobalEmitterError;
 
 mod event;

@@ -33,7 +33,6 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
-default = ["tls-rustls-ring-webpki"]
 tls-rustls-aws-lc-rs = ["sqlx/tls-rustls-aws-lc-rs"]
 tls-rustls-ring-webpki = ["sqlx/tls-rustls-ring-webpki"]
 

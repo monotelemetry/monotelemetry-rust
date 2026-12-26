@@ -27,11 +27,13 @@ async fn main() {
     let output = MemorySink::new();
     let gateway = Emitter::builder()
         .source("service", "gateway")
-        .sink((JsonSink::stdout(), output.clone()))
+        .sink(JsonSink::stdout())
+        .sink(output.clone())
         .build();
     let worker = Emitter::builder()
         .source("service", "worker")
-        .sink((JsonSink::stdout(), output.clone()))
+        .sink(JsonSink::stdout())
+        .sink(output.clone())
         .build();
 
     let request = gateway
