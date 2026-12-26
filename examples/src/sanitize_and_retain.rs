@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use monotelemetry::Drain;
 use monotelemetry::Emitter;
 use monotelemetry::Event;
 use monotelemetry::Fields;
@@ -41,6 +42,10 @@ impl<S: Sink> Sink for Redact<S> {
             body: Fields(&fields),
             ..*event
         });
+    }
+
+    fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
+        self.0.drain(drain);
     }
 }
 

@@ -19,7 +19,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use monotelemetry_core::__private::Drain;
+use monotelemetry_core::Drain;
 use monotelemetry_core::Event;
 use monotelemetry_core::Scope;
 use monotelemetry_core::Sink;

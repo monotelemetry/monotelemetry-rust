@@ -21,7 +21,7 @@ pub use clickhouse;
 use clickhouse::Client;
 use clickhouse::error::Error;
 use monotelemetry_batch::Batch;
-use monotelemetry_core::__private::Drain;
+use monotelemetry_core::Drain;
 use monotelemetry_core::Event;
 use monotelemetry_core::Sink;
 use tokio::runtime::Builder;

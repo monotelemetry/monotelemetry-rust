@@ -17,8 +17,8 @@
 use std::io;
 
 use monotelemetry_batch::Batch;
-use monotelemetry_core::__private::Drain;
 use monotelemetry_core::Context;
+use monotelemetry_core::Drain;
 use monotelemetry_core::Event;
 use monotelemetry_core::Sink;
 use serde::Serialize;

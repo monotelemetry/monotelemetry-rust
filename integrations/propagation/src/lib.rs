@@ -16,8 +16,8 @@
 #![forbid(unsafe_code)]
 
 pub use baggage::Baggage;
-use monotelemetry_core::__private::Drain;
 use monotelemetry_core::__private::Route;
+use monotelemetry_core::Drain;
 use monotelemetry_core::Event;
 use monotelemetry_core::Scope;
 use monotelemetry_core::Sink;

@@ -63,6 +63,7 @@ impl<'a> Drain<'a> {
         }
     }
 
+    #[doc(hidden)]
     pub fn add<T>(&mut self, key: &T, task: impl FnOnce(bool) -> Delivery<'a>) {
         let id = std::ptr::from_ref(key).addr();
         if !self.pending.iter().any(|(other, _)| *other == id) {
@@ -108,7 +109,6 @@ pub trait Sink: Send + Sync + 'static {
         self.emit(event);
     }
 
-    #[doc(hidden)]
     fn drain<'a>(&'a self, _drain: &mut Drain<'a>) {}
 }
 

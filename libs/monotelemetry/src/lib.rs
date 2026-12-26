@@ -15,6 +15,7 @@
 #![forbid(unsafe_code)]
 
 pub use monotelemetry_core::Context;
+pub use monotelemetry_core::Drain;
 pub use monotelemetry_core::Emitter;
 pub use monotelemetry_core::EmitterBuilder;
 pub use monotelemetry_core::Event;

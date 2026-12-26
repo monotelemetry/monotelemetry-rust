@@ -25,7 +25,7 @@ use std::time::Instant;
 
 use flume::RecvTimeoutError;
 use flume::Sender;
-use monotelemetry_core::__private::Drain;
+use monotelemetry_core::Drain;
 use monotelemetry_core::Event;
 use monotelemetry_core::OwnedEvent;
 use monotelemetry_core::Scope;

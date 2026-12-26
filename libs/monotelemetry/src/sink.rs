@@ -20,10 +20,10 @@ use std::io::Write as _;
 use std::sync::Arc;
 use std::sync::Mutex;
 
-use crate::__private::Drain;
 use crate::__private::Origin;
 use crate::__private::Route;
 use crate::__private::origin;
+use crate::Drain;
 use crate::Event;
 use crate::OwnedEvent;
 use crate::Sink;

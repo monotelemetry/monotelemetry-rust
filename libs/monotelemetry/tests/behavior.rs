@@ -21,6 +21,7 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
 use monotelemetry::Context;
+use monotelemetry::Drain;
 use monotelemetry::Emitter;
 use monotelemetry::Event;
 use monotelemetry::FilterSink;
@@ -1250,6 +1251,47 @@ async fn emitter_flushes_buffered_json_writers() {
     app.flush().await.unwrap();
     let record: OwnedEvent = serde_json::from_slice(&output.0.lock().unwrap()).unwrap();
     assert_eq!(record.name, "file.saved");
+}
+
+#[tokio::test]
+async fn custom_wrappers_drain_a_shared_writer_once_per_operation() {
+    struct Wrapped<S>(S);
+
+    impl<S: Sink> Sink for Wrapped<S> {
+        fn emit(&self, event: &Event<'_>) {
+            self.0.emit(event);
+        }
+
+        fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
+            self.0.drain(drain);
+        }
+    }
+
+    struct Writer(Arc<AtomicUsize>);
+
+    impl io::Write for Writer {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+    }
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let output = Arc::new(JsonSink::new(Writer(calls.clone())));
+    let app = Emitter::builder()
+        .sink(Wrapped(output.clone()))
+        .sink(Wrapped(output))
+        .build();
+    monotelemetry::event!(app, "file.saved");
+    app.flush().await.unwrap();
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    monotelemetry::event!(app, "file.indexed");
+    app.shutdown().await.unwrap();
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
 }
 
 #[tokio::test]
