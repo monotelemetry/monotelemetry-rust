@@ -79,6 +79,7 @@ jobs:
     outputs:
       rust-versions: ${{ steps.metadata.outputs.rust-versions }}
       postgres-msrv: ${{ steps.metadata.outputs.postgres-msrv }}
+      examples-msrv: ${{ steps.metadata.outputs.examples-msrv }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -87,6 +88,8 @@ jobs:
         id: metadata
         run: |
           msrv=$(yq -er '.workspace.package.rust-version' Cargo.toml)
+          examples_msrv=$(yq -er '.package.rust-version' examples/Cargo.toml)
+          echo "examples-msrv=$examples_msrv" >> "$GITHUB_OUTPUT"
           postgres_msrv=$(yq -er '.package.rust-version' integrations/postgres/Cargo.toml)
           versions=$(jq -cn --arg msrv "$msrv" '[$msrv, "stable"]')
           echo "rust-versions=$versions" >> "$GITHUB_OUTPUT"
@@ -132,10 +135,13 @@ jobs:
       - name: Test packages on their minimum Rust versions
         if: matrix.rust-version != 'stable'
         env:
+          EXAMPLES_MSRV: ${{ needs.msrv.outputs.examples-msrv }}
           POSTGRES_MSRV: ${{ needs.msrv.outputs.postgres-msrv }}
         shell: bash
         run: |
-          cargo x test --no-capture --exclude monotelemetry-postgres
+          cargo x test --no-capture --exclude monotelemetry-postgres --exclude monotelemetry-actix --exclude examples
+          rustup toolchain install "$EXAMPLES_MSRV" --profile minimal --no-self-update
+          cargo +"$EXAMPLES_MSRV" test --locked -p monotelemetry-actix -p examples --all-features -- --nocapture
           rustup toolchain install "$POSTGRES_MSRV" --profile minimal --no-self-update
           cargo +"$POSTGRES_MSRV" test --locked -p monotelemetry-postgres -- --nocapture
 
@@ -161,10 +167,10 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-bin: "false"
-      - name: Run Miri on MonoTelemetry and W3C propagation
+      - name: Run Miri on the core and facade
         run: |
           cargo miri test --locked -p monotelemetry --all-features
-          cargo miri test --locked -p monotelemetry-propagation --all-features
+          cargo miri test --locked -p monotelemetry-core --all-features
 
   required:
     name: Required

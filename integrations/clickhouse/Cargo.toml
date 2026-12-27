@@ -14,7 +14,7 @@
 
 [package]
 name = "monotelemetry-clickhouse"
-version.workspace = true
+version = "0.0.1"
 
 description = "Write MonoTelemetry events to ClickHouse."
 documentation = "https://docs.rs/monotelemetry-clickhouse"
@@ -34,13 +34,14 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
 clickhouse = { workspace = true }
-monotelemetry = { workspace = true }
 monotelemetry-batch = { workspace = true }
+monotelemetry-core = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["net", "rt", "time"] }
 
 [dev-dependencies]
 axum = { workspace = true, features = ["http1", "query", "tokio"] }
+monotelemetry = { workspace = true }
 monotelemetry-test = { workspace = true }
 tokio = { workspace = true, features = ["macros", "sync"] }
 

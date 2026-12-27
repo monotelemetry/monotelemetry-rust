@@ -14,7 +14,7 @@
 
 [package]
 name = "monotelemetry-postgres"
-version.workspace = true
+version = "0.0.1"
 
 description = "Write MonoTelemetry events to PostgreSQL."
 documentation = "https://docs.rs/monotelemetry-postgres"
@@ -37,14 +37,15 @@ tls-rustls-aws-lc-rs = ["sqlx/tls-rustls-aws-lc-rs"]
 tls-rustls-ring-webpki = ["sqlx/tls-rustls-ring-webpki"]
 
 [dependencies]
-monotelemetry = { workspace = true }
 monotelemetry-batch = { workspace = true }
+monotelemetry-core = { workspace = true }
 pqb = { workspace = true }
 serde_json = { workspace = true }
 sqlx = { workspace = true }
 tokio = { workspace = true, features = ["rt", "time"] }
 
 [dev-dependencies]
+monotelemetry = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]

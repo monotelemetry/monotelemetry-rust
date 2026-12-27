@@ -21,7 +21,6 @@ use monotelemetry::Emitter;
 use monotelemetry::Event;
 use monotelemetry::Fields;
 use monotelemetry::FilterSink;
-use monotelemetry::OwnedEvent;
 use monotelemetry::Sink;
 use monotelemetry::Value;
 use monotelemetry_duckdb::DuckDBSink;
@@ -42,18 +41,19 @@ async fn preserves_typed_events_and_supports_field_queries() {
     });
     let event = Event {
         time: "2026-03-12T09:30:00.123456789Z".parse().unwrap(),
-        name: "comment.posted".into(),
+        name: "comment.posted",
         source: Fields(&[
             ("service", "comments".into()),
             ("service_version", "1.0".into()),
             ("node", Value::serde(&stats)),
-        ]),
-        context: &Context::default()
+        ])
+        .into(),
+        context: Context::default()
             .with("user_id", "U1")
             .with("post_id", "P42"),
-        body: Fields(&[("mentions", Value::Int(2)), ("stats", Value::serde(&stats))]),
+        body: Fields(&[("mentions", Value::Int(2)), ("stats", Value::serde(&stats))]).into(),
     };
-    sink.emit(&event);
+    sink.emit(event.clone());
     sink.flush().await;
     let stored: String = db
         .query_row(
@@ -67,8 +67,8 @@ async fn preserves_typed_events_and_supports_field_queries() {
         )
         .unwrap();
     assert_eq!(
-        serde_json::from_str::<OwnedEvent>(&stored).unwrap(),
-        event.to_owned()
+        serde_json::from_str::<serde_json::Value>(&stored).unwrap(),
+        serde_json::to_value(&event).unwrap()
     );
     let mentions: i64 = db
         .query_row(
@@ -82,7 +82,7 @@ async fn preserves_typed_events_and_supports_field_queries() {
         .unwrap();
     assert_eq!(mentions, 2);
     sink.shutdown().await;
-    sink.emit(&event);
+    sink.emit(event);
     sink.flush().await;
 }
 

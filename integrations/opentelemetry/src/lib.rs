@@ -18,9 +18,11 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use monotelemetry::__private::Origin;
-use monotelemetry::Event;
-use monotelemetry::Sink;
+use monotelemetry_core::__private::Origin;
+use monotelemetry_core::__private::Route;
+use monotelemetry_core::Drain;
+use monotelemetry_core::Event;
+use monotelemetry_core::Sink;
 pub use opentelemetry;
 use opentelemetry::InstrumentationScope;
 use opentelemetry::Key;
@@ -42,6 +44,48 @@ use serde_json::Value;
 mod span;
 #[cfg(feature = "trace")]
 pub use self::span::SpanEvents;
+
+#[derive(Clone, Debug)]
+pub struct TraceIdSink<S>(S);
+
+impl<S: Sink> TraceIdSink<S> {
+    pub fn new(sink: S) -> Self {
+        Self(sink)
+    }
+
+    fn enrich(event: &mut Event) {
+        let context = opentelemetry::Context::current();
+        let span = context.span();
+        let sc = span.span_context();
+        if sc.is_valid() {
+            event.add_context("trace_id", sc.trace_id());
+        }
+    }
+}
+
+impl<S: Sink> Sink for TraceIdSink<S> {
+    fn enabled(&self, name: &str) -> bool {
+        self.0.enabled(name)
+    }
+
+    fn select(&self, name: &str, route: &mut Route) -> bool {
+        self.0.select(name, route)
+    }
+
+    fn emit(&self, mut event: Event) {
+        Self::enrich(&mut event);
+        self.0.emit(event);
+    }
+
+    fn deliver(&self, mut event: Event, route: &mut Route) {
+        Self::enrich(&mut event);
+        self.0.deliver(event, route);
+    }
+
+    fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
+        self.0.drain(drain);
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct OpenTelemetrySink {
@@ -130,10 +174,10 @@ impl Sink for OpenTelemetrySink {
         !opentelemetry::Context::is_current_telemetry_suppressed()
     }
 
-    fn emit(&self, event: &Event<'_>) {
+    fn emit(&self, event: Event) {
         const MAX_DEPTH: u8 = 24;
 
-        let origin = monotelemetry::__private::origin();
+        let origin = monotelemetry_core::__private::origin();
         if matches!(origin, Origin::Log { .. })
             && std::thread::current().name() == Some("reqwest-internal-sync-runtime")
         {
@@ -141,37 +185,38 @@ impl Sink for OpenTelemetrySink {
         }
         let mut record = self.logger.create_log_record();
         record.set_timestamp(event.time.into());
-        match &event.name {
-            Cow::Borrowed(name) => {
-                record.set_event_name(name);
-                record.set_body((*name).into());
-            }
-            Cow::Owned(name) => {
-                record.set_event_name("span.event");
-                record.set_body(name.clone().into());
-            }
-        }
+        record.set_event_name(event.name);
+        record.set_body(event.name.into());
 
         let mut body = HashMap::with_capacity(event.body.len());
-        for (key, field) in event.body.unique() {
-            body.insert(
-                Key::new(key.to_owned()),
-                any_value(field.to_owned_value(), MAX_DEPTH),
-            );
+        for (key, field) in event.body {
+            body.insert(Key::new(key), any_value(field, MAX_DEPTH));
         }
         let mut source = HashMap::with_capacity(event.source.len());
-        for (key, field) in event.source.unique() {
-            let value = field.to_owned_value();
+        for (key, value) in event.source.configured_fields() {
+            let key = key.as_str();
             if let Some(resource) = &self.resource
                 && let Some(&(_, name)) = RESOURCE_KEYS
                     .iter()
                     .find(|&&(alias, name)| key == alias || key == name)
-                && let Some(mapped) = resource_value(key, &value)
+                && let Some(mapped) = resource_value(key, value)
                 && resource.get(&Key::new(name)).as_ref() == Some(&mapped)
             {
                 continue;
             }
-            source.insert(Key::new(key.to_owned()), any_value(value, MAX_DEPTH));
+            source.insert(
+                Key::new(key.to_owned()),
+                any_value(value.clone(), MAX_DEPTH),
+            );
+        }
+        let mut static_file = None;
+        for (key, value) in event.source.callsite() {
+            if key == "code_location"
+                && let Cow::Borrowed(text) = value
+            {
+                static_file = text.rsplit_once(':').map(|(file, _)| file);
+            }
+            source.insert(Key::new(key), AnyValue::from(value.clone()));
         }
         if let Origin::Log {
             level,
@@ -214,27 +259,21 @@ impl Sink for OpenTelemetrySink {
             {
                 source.remove("component");
             }
-            if original.event.is_none() && context.span().span_context().is_valid() {
+            if original.is_event {
+                if let Some(name) = body.remove("event_name") {
+                    record.set_body(name);
+                }
+            } else if context.span().span_context().is_valid() {
                 body.remove("trace_flags");
             }
-            let captured = if original.event.is_some() {
-                Some(&mut body)
-            } else if let Some(AnyValue::Map(items)) = body.get_mut("attributes") {
-                Some(items.as_mut())
-            } else {
-                None
-            };
-            if let Some(captured) = captured {
-                attrs.extend(captured.extract_if(|key, _| {
+            let mut captured = body.remove("attributes");
+            if let Some(AnyValue::Map(items)) = &mut captured {
+                attrs.extend(items.extract_if(|key, _| {
                     let name = key.as_str();
-                    if original
-                        .event
-                        .as_ref()
-                        .is_some_and(|event| event.generated.contains(&name))
-                    {
-                        return false;
-                    }
                     !matches!(name, "" | "body" | "source" | "context" | "body.attributes")
+                        && !name
+                            .strip_prefix("body.")
+                            .is_some_and(|k| body.contains_key(k))
                         && !name
                             .strip_prefix("source.")
                             .is_some_and(|k| source.contains_key(k))
@@ -242,16 +281,12 @@ impl Sink for OpenTelemetrySink {
                             .strip_prefix("context.")
                             .is_some_and(|k| event.context.get(k).is_some())
                 }));
-                if original.event.is_none() && captured.is_empty() {
-                    body.remove("attributes");
+                if items.is_empty() {
+                    captured = None;
                 }
             }
-            if let Some(event) = &original.event {
-                for (key, value) in &event.shadowed {
-                    attrs
-                        .entry(Key::new(format!("body.{key}")))
-                        .or_insert_with(|| any_value(value.clone(), MAX_DEPTH));
-                }
+            if let Some(value) = captured {
+                body.insert(Key::new("attributes"), value);
             }
         }
         if let Some(AnyValue::String(location)) = source.get("code_location")
@@ -264,9 +299,13 @@ impl Sink for OpenTelemetrySink {
             && let Ok(line) = suffix.parse::<u32>()
             && line > 0
         {
+            let path = match static_file {
+                Some(file) => AnyValue::from(file),
+                None => AnyValue::from(file.to_owned()),
+            };
             let mut mapped = true;
             for (name, value) in [
-                ("code.file.path", AnyValue::from(file.to_owned())),
+                ("code.file.path", path),
                 ("code.line.number", AnyValue::Int(i64::from(line))),
             ] {
                 if let Some(stored) = attrs.get(name) {

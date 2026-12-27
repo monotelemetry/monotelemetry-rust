@@ -18,11 +18,11 @@ use std::time::Duration;
 use flate2::read::GzDecoder;
 use monotelemetry::Emitter;
 use monotelemetry::ScopedExt;
+use monotelemetry::TraceContext;
+use monotelemetry::TraceIdSink;
 use monotelemetry_opentelemetry::OpenTelemetrySink;
 use monotelemetry_opentelemetry::opentelemetry::Context;
 use monotelemetry_opentelemetry::opentelemetry_sdk::logs::SdkLoggerProvider;
-use monotelemetry_propagation::Propagator;
-use monotelemetry_propagation::TraceIdSink;
 use monotelemetry_test::Recorder;
 use opentelemetry_otlp::Compression;
 use opentelemetry_otlp::LogExporter;
@@ -152,11 +152,9 @@ async fn main() {
         .with_batch_exporter(exporter)
         .build();
     let memory = Recorder::default();
+    let export = OpenTelemetrySink::new(provider.clone()).with_resource(resource);
     let request = emitter
-        .sink(TraceIdSink::new(
-            OpenTelemetrySink::new(provider.clone()).with_resource(resource),
-        ))
-        .sink(TraceIdSink::new(memory.clone()))
+        .sink(TraceIdSink::new((export, memory.clone())))
         .build()
         .scope();
     monotelemetry_log::Translator::new().install().unwrap();
@@ -174,12 +172,12 @@ async fn main() {
     .in_scope(request.clone())
     .await;
 
-    let incoming = Propagator::new().extract(
-        &request,
-        [],
-        Some("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"),
+    let trace = TraceContext::from_headers(
+        "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
         None,
-    );
+    )
+    .unwrap();
+    let incoming = request.with_trace_context(trace);
     async {
         monotelemetry::event!("ingest.started");
         log::info!(target: "db::pool", rows = 1_000u64; "read batch");
@@ -218,11 +216,7 @@ async fn main() {
     events.sort_by_key(|event| event.time);
     let mut saw_reqwest = false;
     for (event, record) in events.iter().zip(&records) {
-        let component = event
-            .source
-            .get("component")
-            .and_then(|v| v.as_str())
-            .unwrap();
+        let component = event.source.get_str("component").unwrap();
         saw_reqwest |= component.starts_with("reqwest::");
         assert_eq!(record.event_name, event.name);
         assert_eq!(
@@ -306,11 +300,10 @@ async fn main() {
         } else {
             module_path!()
         };
-        assert_eq!(events[i].source["component"], component);
+        assert_eq!(events[i].source.get_str("component").unwrap(), component);
         let line = events[i]
             .source
-            .get("code_location")
-            .and_then(|v| v.as_str())
+            .get_str("code_location")
             .unwrap()
             .strip_prefix(concat!(file!(), ":"))
             .unwrap()
@@ -336,7 +329,7 @@ async fn main() {
         );
         assert!(record.span_id.is_empty());
         assert_eq!(events[i].name, name);
-        assert_eq!(events[i].source["service"], "ingest");
+        assert_eq!(events[i].source.get_str("service").unwrap(), "ingest");
         println!("{record:?}");
     }
 }

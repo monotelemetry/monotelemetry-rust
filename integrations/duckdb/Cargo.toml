@@ -14,7 +14,7 @@
 
 [package]
 name = "monotelemetry-duckdb"
-version.workspace = true
+version = "0.0.1"
 
 description = "Write MonoTelemetry events to DuckDB."
 documentation = "https://docs.rs/monotelemetry-duckdb"
@@ -35,8 +35,8 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
 duckdb = { workspace = true }
-monotelemetry = { workspace = true }
 monotelemetry-batch = { workspace = true }
+monotelemetry-core = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]

@@ -16,17 +16,19 @@ use baggage::Baggage;
 use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::Scope;
+use monotelemetry::TraceContext;
+use monotelemetry::scopes::Key;
 use monotelemetry_test::Recorder;
 
 #[test]
 fn global_emitter_does_not_capture_the_installing_threads_context() {
     let log = Recorder::default();
     let app = Emitter::builder().sink(log.clone()).build();
-    let request = Context::from(Baggage::from_header("user_id=U7;origin=edge;flag"));
+    let request = Context::from(Baggage::from_header("user_id=U7;origin=edge;flag").unwrap());
     {
         let _guard = request.bind();
         app.install().unwrap();
-        assert_eq!(Scope::current().context(), &request);
+        assert_eq!(Scope::current().context(), request);
         monotelemetry::event!("inside");
     }
     monotelemetry::event!("outside");
@@ -42,4 +44,44 @@ fn global_emitter_does_not_capture_the_installing_threads_context() {
     );
     assert!(events[1].context.is_empty());
     assert!(events[2].context.is_empty());
+}
+
+#[test]
+fn external_keys_of_the_same_types_do_not_affect_mtel_bindings() {
+    static OTHER_CONTEXT: Key<Context> = Key::new();
+    static OTHER_EMITTER: Key<Emitter> = Key::new();
+    static OTHER_TRACE: Key<TraceContext> = Key::new();
+
+    let output = Recorder::default();
+    let emitter = Emitter::builder().sink(output.clone()).build();
+    let incoming = Baggage::from_header("user_id=U7;origin=edge;flag").unwrap();
+    let _emitter = emitter.bind();
+    let _context = Context::from(incoming.clone()).bind();
+    let _other = OTHER_CONTEXT.bind(Context::new().with("user_id", "external"));
+    let _disabled = OTHER_EMITTER.bind(Emitter::default());
+    let _trace = OTHER_TRACE.bind(
+        TraceContext::from_headers(
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+            None,
+        )
+        .unwrap(),
+    );
+    {
+        let _guard = Scope::current().with("post_id", "P42").enter();
+        assert!(Scope::current().trace_context().is_none());
+        assert_eq!(
+            OTHER_CONTEXT.get().unwrap().get("user_id"),
+            Some("external")
+        );
+        let baggage = Baggage::from(Context::current());
+        assert_eq!(
+            baggage.properties("user_id"),
+            incoming.properties("user_id")
+        );
+        monotelemetry::event!("comment.posted");
+    }
+    let row = output.take().pop().unwrap();
+    assert_eq!(row.context.get("post_id"), Some("P42"));
+    assert_eq!(row.context.get("user_id"), Some("U7"));
+    assert_eq!(Baggage::from(Context::current()), incoming);
 }

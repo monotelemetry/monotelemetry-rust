@@ -16,11 +16,11 @@ use std::env;
 use std::time::Duration;
 
 use monotelemetry::Emitter;
-use monotelemetry::OwnedEvent;
 use monotelemetry::Timestamp;
 use monotelemetry_clickhouse::ClickHouseSink;
 use monotelemetry_clickhouse::clickhouse::Client;
 use monotelemetry_test::Recorder;
+use serde_json::Value;
 use serde_json::json;
 
 #[tokio::test]
@@ -95,8 +95,8 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
         .fetch_bytes("JSONEachRow")?
         .collect()
         .await?;
-    let rows = serde_json::Deserializer::from_slice(&bytes)
-        .into_iter::<OwnedEvent>()
+    let mut rows = serde_json::Deserializer::from_slice(&bytes)
+        .into_iter::<Value>()
         .collect::<Result<Vec<_>, _>>()?;
     assert_eq!(rows.len(), 2);
     let mut expected = memory.take();
@@ -104,6 +104,10 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
     let stats = expected[0].body["stats"].as_object_mut().unwrap();
     stats.remove("missing");
     stats.remove("empty");
-    assert_eq!(rows, expected);
+    for row in &mut rows {
+        let time: Timestamp = serde_json::from_value(row["time"].take())?;
+        row["time"] = serde_json::to_value(time)?;
+    }
+    assert_eq!(Value::Array(rows), serde_json::to_value(expected)?);
     Ok(())
 }

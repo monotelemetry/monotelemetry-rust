@@ -22,9 +22,9 @@ use actix_web::web;
 use monotelemetry::Emitter;
 use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
+use monotelemetry::TraceIdSink;
 use monotelemetry::event;
 mod common;
-use monotelemetry_propagation::Propagator;
 use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest;
 use opentelemetry_proto::tonic::common::v1::any_value::Value;
 use prost::Message;
@@ -45,13 +45,13 @@ async fn concurrent_actix_requests_reach_the_otlp_receiver() {
     .await
     .unwrap();
     let emitter = builder.sink(sink).build();
-    let policy = Propagator::new();
-    let client = policy.actix_client();
+    let policy = monotelemetry_actix::propagate();
+    let client = policy.client();
     let server = HttpServer::new(move || {
         let tx = tx.clone();
         App::new()
             .wrap(
-                policy.actix_server(
+                policy.clone().with_scope(
                     emitter
                         .scope()
                         .with("tenant_id", "verified")
@@ -177,7 +177,6 @@ async fn concurrent_actix_requests_reach_the_otlp_receiver() {
 #[actix_web::test]
 async fn streaming_and_cancelled_responses_keep_the_request_scope() {
     use actix_web::test;
-    use monotelemetry_propagation::TraceIdSink;
     use monotelemetry_test::Recorder;
     use tokio_stream::StreamExt;
 
@@ -194,7 +193,7 @@ async fn streaming_and_cancelled_responses_keep_the_request_scope() {
         .build();
     let app = test::init_service(
         App::new()
-            .wrap(Propagator::new().actix_server(emitter.scope()))
+            .wrap(monotelemetry_actix::propagate().with_scope(emitter.scope()))
             .route(
                 "/",
                 web::get().to(|| async {

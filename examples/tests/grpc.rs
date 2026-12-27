@@ -13,16 +13,20 @@
 // limitations under the License.
 
 use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
 
 use monotelemetry::Emitter;
 use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
-use monotelemetry_propagation::Propagator;
 use monotelemetry_test::Recorder;
 use tokio::net::TcpListener;
+use tokio::sync::Notify;
+use tokio::time::timeout;
 use tokio_stream::Stream;
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::TcpListenerStream;
+use tonic::Code;
 use tonic::Request;
 use tonic::Response;
 use tonic::Status;
@@ -35,7 +39,20 @@ use tonic_health::pb::health_server::Health;
 use tonic_health::pb::health_server::HealthServer;
 use tower::Layer;
 
-struct HealthService;
+#[derive(Default)]
+struct HealthService {
+    started: Notify,
+    cancelled: Notify,
+}
+
+struct Pending<'a>(&'a Notify);
+
+impl Drop for Pending<'_> {
+    fn drop(&mut self) {
+        monotelemetry::event!("health.cancelled", service = "pending");
+        self.0.notify_one();
+    }
+}
 
 #[tonic::async_trait]
 impl Health for HealthService {
@@ -44,7 +61,17 @@ impl Health for HealthService {
         request: Request<HealthCheckRequest>,
     ) -> Result<Response<HealthCheckResponse>, Status> {
         tokio::task::yield_now().await;
-        monotelemetry::event!("health.checked", service = request.into_inner().service);
+        let service = request.into_inner().service;
+        if service == "pending" {
+            let _pending = Pending(&self.cancelled);
+            self.started.notify_one();
+            return std::future::pending().await;
+        }
+        if service == "b" {
+            monotelemetry::event!("health.rejected", service);
+            return Err(Status::failed_precondition("unavailable"));
+        }
+        monotelemetry::event!("health.checked", service);
         Ok(Response::new(HealthCheckResponse::default()))
     }
 
@@ -72,45 +99,78 @@ async fn grpc_isolates_concurrent_calls_and_reuses_the_channel() {
         .build()
         .scope()
         .with("tenant_id", "local");
-    let server_layer = Propagator::new().server_layer(local);
+    let server_layer = monotelemetry_tower::propagate()
+        .with_scope(local)
+        .server_layer();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint =
         Endpoint::from_shared(format!("http://{}", listener.local_addr().unwrap())).unwrap();
+    let service = Arc::new(HealthService::default());
     let server = tokio::spawn(
         Server::builder()
             .layer(server_layer)
-            .add_service(HealthServer::new(HealthService))
+            .add_service(HealthServer::from_arc(service.clone()))
             .serve_with_incoming(TcpListenerStream::new(listener)),
     );
     let channel = endpoint.connect().await.unwrap();
-    let client_layer = Propagator::new().client_layer();
+    let client_layer = monotelemetry_tower::propagate().client_layer();
     let client = HealthClient::new(client_layer.layer(channel));
     let check = |service: &'static str| {
         let mut client = client.clone();
         async move {
-            client
+            let response = client
                 .check(HealthCheckRequest {
                     service: service.into(),
                 })
-                .await
-                .unwrap();
+                .await;
+            if service == "b" {
+                assert_eq!(response.unwrap_err().code(), Code::FailedPrecondition);
+            } else {
+                response.unwrap();
+            }
         }
     };
     let parent = Scope::current()
         .with("project_id", "p1")
         .with("user_id", "U7")
         .with("tenant_id", "remote");
+    let mut waiting = client.clone();
+    let pending = tokio::spawn(
+        async move {
+            waiting
+                .check(HealthCheckRequest {
+                    service: "pending".into(),
+                })
+                .await
+        }
+        .in_scope(parent.with("request_id", "in-flight")),
+    );
+    timeout(Duration::from_secs(5), service.started.notified())
+        .await
+        .unwrap();
     tokio::join!(
         check("a").in_scope(parent.with("request_id", "a,1")),
         check("b").in_scope(parent.with("request_id", "b=2")),
     );
+    pending.abort();
+    assert!(pending.await.unwrap_err().is_cancelled());
+    timeout(Duration::from_secs(5), service.cancelled.notified())
+        .await
+        .unwrap();
     check("c").await;
 
     let mut events = output.take();
     events.sort_by_key(|e| e.body["service"].as_str().unwrap().to_owned());
-    assert_eq!(events.len(), 3);
-    for (event, expected) in events.iter().zip([Some("a,1"), Some("b=2"), None]) {
-        assert_eq!(event.source["service"], "health");
+    let calls = [
+        ("health.checked", Some("a,1")),
+        ("health.rejected", Some("b=2")),
+        ("health.checked", None),
+        ("health.cancelled", Some("in-flight")),
+    ];
+    assert_eq!(events.len(), calls.len());
+    for (event, (name, expected)) in events.iter().zip(calls) {
+        assert_eq!(event.source.get_str("service").unwrap(), "health");
+        assert_eq!(event.name, name);
         assert_eq!(event.context.get("request_id"), expected);
         assert_eq!(event.context.get("tenant_id"), Some("local"));
         assert_eq!(event.context.len(), 1 + 3 * usize::from(expected.is_some()));
@@ -135,7 +195,7 @@ async fn grpc_isolates_concurrent_calls_and_reuses_the_channel() {
         .zip(["watch.opened", "watch.sent", "watch.sent"])
     {
         assert_eq!(event.name, name);
-        assert_eq!(event.source["service"], "health");
+        assert_eq!(event.source.get_str("service").unwrap(), "health");
         assert_eq!(event.context.get("request_id"), Some("C9"));
         assert_eq!(event.context.get("tenant_id"), Some("local"));
         assert_eq!(event.context.get("user_id"), Some("U7"));

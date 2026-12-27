@@ -24,26 +24,30 @@ license = "Apache-2.0"
 readme = "README.md"
 repository = "https://github.com/monotelemetry/monotelemetry-rust"
 rust-version = "1.91.0"
-version = "0.1.0"
 
 [workspace.dependencies]
 # Workspace dependencies
-monotelemetry = { version = "0.1.0", path = "libs/monotelemetry" }
-monotelemetry-batch = { version = "0.1.0", path = "libs/batch" }
-monotelemetry-log = { version = "0.1.0", path = "integrations/log" }
-monotelemetry-macros = { version = "0.1.0", path = "libs/macros" }
-monotelemetry-opentelemetry = { version = "0.1.0", path = "integrations/opentelemetry" }
-monotelemetry-propagation = { version = "0.1.0", path = "integrations/propagation" }
+monotelemetry = { version = "0.0.1", path = "libs/monotelemetry" }
+monotelemetry-actix = { version = "0.0.1", path = "integrations/actix" }
+monotelemetry-batch = { version = "0.0.1", path = "libs/batch" }
+monotelemetry-core = { version = "0.0.1", path = "libs/core" }
+monotelemetry-log = { version = "0.0.1", path = "integrations/log" }
+monotelemetry-macros = { version = "0.0.1", path = "libs/macros" }
+monotelemetry-opentelemetry = { version = "0.0.1", path = "integrations/opentelemetry" }
+monotelemetry-poem = { version = "0.0.1", path = "integrations/poem" }
+monotelemetry-reqwest = { version = "0.0.1", path = "integrations/reqwest" }
 monotelemetry-test = { path = "test-support" }
-monotelemetry-tracing = { version = "0.1.0", path = "integrations/tracing" }
+monotelemetry-tower = { version = "0.0.1", path = "integrations/tower" }
+monotelemetry-tracing = { version = "0.0.1", path = "integrations/tracing" }
 
 # Crates.io dependencies
 actix-http = { version = "3.22.0", default-features = false }
+actix-service = { version = "2.1.1" }
 actix-web = { version = "4.23.0", default-features = false }
 async-trait = { version = "0.1.92" }
 awc = { version = "3.11.0", default-features = false }
 axum = { version = "0.8.9", default-features = false }
-baggage = { version = "0.0.2", default-features = false }
+baggage = { version = "0.0.3", default-features = false }
 cargo_metadata = { version = "0.23.1" }
 clap = { version = "4.6.0", features = ["derive"] }
 clickhouse = { version = "0.15.3", default-features = false, features = [
@@ -62,6 +66,7 @@ futures-executor = { version = "0.3.34" }
 gcp_auth = { version = "0.12.7" }
 http = { version = "1.6.0" }
 http-body = { version = "1.1.0" }
+http-body-util = { version = "0.1.0" }
 hyper-util = { version = "0.1.22", default-features = false }
 jiff = { version = "0.2.46", default-features = false, features = [
   "serde",
@@ -105,6 +110,7 @@ tonic-health = { version = "0.14.6" }
 tower = { version = "0.5.3", default-features = false }
 tower-layer = { version = "0.3.3" }
 tower-service = { version = "0.3.3" }
+tracecontext = { version = "0.0.1" }
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 tracing-core = { version = "0.1.36", default-features = false, features = [
   "std",

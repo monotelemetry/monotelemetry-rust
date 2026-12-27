@@ -16,13 +16,16 @@
 
 use std::io;
 
-use monotelemetry::Context;
-use monotelemetry::Drain;
-use monotelemetry::Event;
-use monotelemetry::Sink;
 use monotelemetry_batch::Batch;
+pub use monotelemetry_batch::QueueConfig;
+use monotelemetry_batch::write_error;
+use monotelemetry_core::Body;
+use monotelemetry_core::Context;
+use monotelemetry_core::Drain;
+use monotelemetry_core::Event;
+use monotelemetry_core::Sink;
+use monotelemetry_core::Source;
 use serde::Serialize;
-use serde_json::Map;
 use serde_json::Value;
 use serde_json::json;
 
@@ -48,13 +51,17 @@ pub struct SnowflakeSink {
 struct Row<'a> {
     time: i128,
     name: &'a str,
-    body: &'a Map<String, Value>,
-    source: &'a Map<String, Value>,
+    body: &'a Body,
+    source: &'a Source,
     context: &'a Context,
 }
 
 impl SnowflakeSink {
     pub fn new(config: SnowflakeConfig<'_>) -> io::Result<Self> {
+        Self::with_queue(config, QueueConfig::default())
+    }
+
+    pub fn with_queue(config: SnowflakeConfig<'_>, queue: QueueConfig) -> io::Result<Self> {
         let api = SqlApi::new(config.endpoint, config.token)?;
         let insert = json!({
             "statement": "INSERT INTO IDENTIFIER(?) (time, name, body, source, context)
@@ -69,12 +76,12 @@ impl SnowflakeSink {
                 "2": { "type": "TEXT" }
             }
         });
-        let batch = Batch::new("SnowflakeSink", move |events| {
+        let batch = Batch::with_queue("SnowflakeSink", queue, move |events| {
             let mut rows = Vec::with_capacity(events.len());
             for event in events {
                 rows.push(Row {
                     time: event.time.as_nanosecond(),
-                    name: &event.name,
+                    name: event.name,
                     body: &event.body,
                     source: &event.source,
                     context: &event.context,
@@ -89,7 +96,7 @@ impl SnowflakeSink {
                     _ => count.as_u64(),
                 };
                 if count != Some(events.len() as u64) {
-                    return Err(io::Error::other("unexpected Snowflake insert count"));
+                    return Err(write_error("unexpected Snowflake insert count"));
                 }
             }
             Ok(())
@@ -111,7 +118,7 @@ impl Sink for SnowflakeSink {
         self.batch.drain(drain);
     }
 
-    fn emit(&self, event: &Event<'_>) {
+    fn emit(&self, event: Event) {
         self.batch.emit(event);
     }
 }

@@ -18,10 +18,10 @@ license.workspace = true
 name = "monotelemetry-test"
 publish = false
 rust-version.workspace = true
-version.workspace = true
+version = "0.0.0"
 
 [dependencies]
-monotelemetry = { workspace = true }
+monotelemetry-core = { workspace = true }
 
 [lints]
 workspace = true

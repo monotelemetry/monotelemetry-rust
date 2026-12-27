@@ -12,17 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::Mutex;
 use std::time::Duration;
 use std::time::SystemTime;
 
-use monotelemetry::Fields;
-use monotelemetry::Scope;
-use monotelemetry::Timestamp;
-use monotelemetry::Value;
+use monotelemetry_core::Scope;
+use monotelemetry_core::Timestamp;
 use opentelemetry::Array;
 use opentelemetry::Context;
 use opentelemetry::InstrumentationScope;
@@ -41,15 +38,11 @@ use serde_json::Map;
 use serde_json::Value as Json;
 use serde_json::json;
 
+const SPAN_EVENT: &str = "span.event";
+
 pub struct Original {
     pub scope: InstrumentationScope,
-    pub event: Option<EventMetadata>,
-}
-
-#[derive(Default)]
-pub struct EventMetadata {
-    pub generated: Vec<&'static str>,
-    pub shadowed: Vec<(&'static str, Json)>,
+    pub is_event: bool,
 }
 
 struct Started {
@@ -102,33 +95,18 @@ impl SpanProcessor for SpanEvents {
             "span.started",
             initial.start_time,
             details(&initial),
-            None,
         );
         for event in span.events.iter() {
-            let mut body = attributes(&event.attributes);
-            let mut metadata = EventMetadata::default();
-            let mut fill = |key: &'static str, value: Json| {
-                if body.contains_key(key) {
-                    metadata.shadowed.push((key, value));
-                } else {
-                    body.insert(key.to_owned(), value);
-                    metadata.generated.push(key);
-                }
-            };
+            let mut body = Map::new();
+            body.insert("event_name".into(), event.name.as_ref().into());
+            body.insert("attributes".into(), attributes(&event.attributes).into());
             if event.dropped_attributes_count > 0 {
-                fill(
-                    "dropped_attributes_count",
+                body.insert(
+                    "dropped_attributes_count".into(),
                     event.dropped_attributes_count.into(),
                 );
             }
-            emit(
-                &scope,
-                &span,
-                event.name.clone(),
-                event.timestamp,
-                body,
-                Some(metadata),
-            );
+            emit(&scope, &span, SPAN_EVENT, event.timestamp, body);
         }
         let mut body = details(&span);
         let status = match &span.status {
@@ -176,7 +154,7 @@ impl SpanProcessor for SpanEvents {
                 span.links.dropped_count.into(),
             );
         }
-        emit(&scope, &span, "span.ended", span.end_time, body, None);
+        emit(&scope, &span, "span.ended", span.end_time, body);
     }
 
     fn force_flush(&self) -> OTelSdkResult {
@@ -251,10 +229,9 @@ fn attributes(fields: &[KeyValue]) -> Map<String, Json> {
 fn emit(
     scope: &Scope,
     span: &SpanData,
-    name: impl Into<Cow<'static, str>>,
+    name: &'static str,
     time: SystemTime,
     body: Map<String, Json>,
-    event: Option<EventMetadata>,
 ) {
     let Some(pending) = scope.prepare(name) else {
         return;
@@ -262,11 +239,7 @@ fn emit(
     let Ok(time) = Timestamp::try_from(time) else {
         return;
     };
-    let attrs = if event.is_some() {
-        Some(&body)
-    } else {
-        body.get("attributes").and_then(Json::as_object)
-    };
+    let attrs = body.get("attributes").and_then(Json::as_object);
     let location = if let Some(attrs) = attrs
         && let Some(Json::String(file)) = attrs.get("code.file.path")
         && !file.is_empty()
@@ -277,22 +250,18 @@ fn emit(
     } else {
         None
     };
-    let fields: Vec<_> = body
-        .iter()
-        .map(|(k, v)| (k.as_str(), Value::from(v)))
-        .collect();
     let _guard = Context::new()
         .with_remote_span_context(span.span_context.clone())
         .with_value(Original {
             scope: span.instrumentation_scope.clone(),
-            event,
+            is_event: name == SPAN_EVENT,
         })
         .attach();
-    monotelemetry::__private::emit_at(
+    monotelemetry_core::__private::emit_at(
         pending,
         time,
         span.instrumentation_scope.name(),
-        location.as_deref(),
-        Fields(&fields),
+        location,
+        body,
     );
 }

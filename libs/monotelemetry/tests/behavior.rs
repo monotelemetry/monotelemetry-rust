@@ -12,9 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::future::pending;
-use std::io;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicUsize;
@@ -25,8 +25,7 @@ use monotelemetry::Drain;
 use monotelemetry::Emitter;
 use monotelemetry::Event;
 use monotelemetry::FilterSink;
-use monotelemetry::MultiSink;
-use monotelemetry::OwnedEvent;
+use monotelemetry::MapSink;
 use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
 use monotelemetry::Sink;
@@ -40,14 +39,14 @@ use tokio::sync::oneshot;
 struct Capture(Mutex<Vec<Value>>);
 
 impl Sink for Capture {
-    fn emit(&self, event: &Event<'_>) {
+    fn emit(&self, event: Event) {
         let value = serde_json::to_value(event).unwrap();
         self.0.lock().unwrap().push(value);
     }
 }
 
 #[test]
-fn typed_domain_fields_round_trip_without_a_severity() {
+fn typed_domain_fields_serialize_without_a_severity() {
     let memory = Recorder::default();
     let output = Output::default();
     let emitter = Emitter::builder()
@@ -84,7 +83,6 @@ fn typed_domain_fields_round_trip_without_a_severity() {
         assert_eq!(line["time"], serde_json::to_value(event.time).unwrap());
         assert!(line.get("level").is_none());
         assert_eq!(serde_json::to_value(event).unwrap(), line);
-        assert_eq!(serde_json::from_value::<OwnedEvent>(line).unwrap(), *event);
     }
 }
 
@@ -125,7 +123,7 @@ fn emitter_binding_tracks_live_context_while_a_snapshot_keeps_its_own() {
         ("app", Some("U7")),
         ("audit", None),
     ]) {
-        assert_eq!(event.source["service"], service);
+        assert_eq!(event.source.get_str("service").unwrap(), service);
         assert_eq!(event.context.get("user_id"), user);
     }
 }
@@ -194,12 +192,12 @@ fn event_filters_run_once_after_name_selection() {
         .sink(FilterSink::by_event(
             FilterSink::by_name(kept.clone(), |name| name == "query"),
             move |event| {
-                seen.emit(event);
-                event.source.get("service").and_then(|v| v.as_str()) == Some("db")
+                seen.emit(event.clone());
+                event.source.get_str("service") == Some("db")
                     && event.context.get("tenant") == Some("acme")
                     && matches!(
-                        event.body.get("status"),
-                        Some(monotelemetry::Value::Str("slow"))
+                        event.body.get("status").and_then(|v| v.as_str()),
+                        Some("slow")
                     )
             },
         ))
@@ -234,7 +232,7 @@ fn both_filters_apply_to_direct_emissions() {
     let left = Recorder::default();
     let right = Recorder::default();
     let included = |name: &str| name == "included";
-    let acme_request = |event: &Event<'_>| event.context.get("tenant") == Some("acme");
+    let acme_request = |event: &Event| event.context.get("tenant") == Some("acme");
     let a = FilterSink::by_name(FilterSink::by_event(left.clone(), acme_request), included);
     let b = FilterSink::by_event(FilterSink::by_name(right.clone(), included), acme_request);
     let baggage = Context::new();
@@ -246,13 +244,13 @@ fn both_filters_apply_to_direct_emissions() {
     ] {
         let event = Event {
             time: monotelemetry::Timestamp::now(),
-            name: name.into(),
+            name,
             source: Default::default(),
-            context,
-            body: monotelemetry::Fields::default(),
+            context: context.clone(),
+            body: Default::default(),
         };
-        a.emit(&event);
-        b.emit(&event);
+        a.emit(event.clone());
+        b.emit(event);
     }
     let events = left.take();
     assert_eq!(events, right.take());
@@ -271,7 +269,7 @@ fn sink_combinators_preserve_early_filtering_and_independent_routes() {
     let right_route: Box<dyn Sink> =
         Box::new(FilterSink::by_name(right.clone(), |name| name == "right"));
     let ctx = Emitter::builder()
-        .sink(MultiSink::new(vec![Box::new(left_route), right_route]))
+        .sink((left_route, right_route))
         .sink(FilterSink::by_event(
             FilterSink::by_name(never.clone(), |_| false),
             |_| panic!("disabled sink was called"),
@@ -306,10 +304,7 @@ fn grouped_sinks_receive_all_matching_events() {
     let right = Recorder::default();
     let ctx = Emitter::builder()
         .sink(FilterSink::by_event(
-            FilterSink::by_name(
-                MultiSink::new(vec![Box::new(left.clone()), Box::new(right.clone())]),
-                |name| name == "read",
-            ),
+            FilterSink::by_name((left.clone(), right.clone()), |name| name == "read"),
             |event| event.body.get("id").is_some(),
         ))
         .build()
@@ -411,7 +406,7 @@ fn source_json_and_context_are_independent() {
     let context = Context::new()
         .with("request_id", "abc")
         .with("cloud_region", "eu");
-    assert_eq!(Value::Object(event.source), source);
+    assert_eq!(serde_json::to_value(event.source).unwrap(), source);
     assert_eq!(event.context, context);
     assert_eq!(request.get("cloud_region"), None);
     assert_eq!(
@@ -428,6 +423,9 @@ fn configured_source_fields_take_precedence_over_the_callsite() {
         .source("code_location", "fallback.rs:1")
         .source("cloud_region", "us")
         .source("component", "fallback")
+        .source("component", "later")
+        .source("node", None::<u32>)
+        .source("node", 12)
         .sink(memory.clone())
         .build()
         .scope();
@@ -444,17 +442,21 @@ fn configured_source_fields_take_precedence_over_the_callsite() {
     }
     let events = memory.take();
     let first = &events[0].source;
-    assert_eq!(first["component"], "fallback");
+    assert_eq!(first.get_str("component").unwrap(), "fallback");
     assert_eq!(events[0].body["source"], "user");
     assert_eq!(events[0].body["component"], "cart");
     assert_eq!(events[0].body["code_location"], "east");
     assert_eq!(first, &events[1].source);
     assert_eq!(first, &events[2].source);
-    assert_eq!(events[2].source["code_location"], "fallback.rs:1");
-    assert_eq!(events[2].source["component"], "fallback");
-    assert_eq!(first.len(), 4);
-    assert_eq!(first["cloud_region"], "us");
-    assert_eq!(first["service"], "api");
+    assert_eq!(
+        events[2].source.get_str("code_location").unwrap(),
+        "fallback.rs:1"
+    );
+    assert_eq!(events[2].source.get_str("component").unwrap(), "fallback");
+    assert_eq!(first.len(), 5);
+    assert!(first.configured_fields()["node"].is_null());
+    assert_eq!(first.get_str("cloud_region").unwrap(), "us");
+    assert_eq!(first.get_str("service").unwrap(), "api");
 }
 
 #[test]
@@ -473,9 +475,9 @@ fn source_fields_are_independent_of_baggage_limits() {
     assert!(event.context.is_empty());
     let source = event.source;
     assert_eq!(source.len(), baggage::MAX_MEMBERS + 2);
-    assert_eq!(source["component"], module_path!());
-    assert_eq!(source["k1"], 1);
-    assert_eq!(source["code_location"], "fallback");
+    assert_eq!(source.get_str("component").unwrap(), module_path!());
+    assert_eq!(source.configured_fields()["k1"], 1);
+    assert_eq!(source.get_str("code_location").unwrap(), "fallback");
 }
 
 #[tokio::test]
@@ -506,12 +508,12 @@ async fn changing_the_emitter_preserves_the_current_request_and_restores_the_rou
     .in_scope(request.clone())
     .await;
     let query = db.take().pop().unwrap();
-    assert_eq!(query.source["service"], "db");
+    assert_eq!(query.source.get_str("service").unwrap(), "db");
     assert_eq!(query.context.get("request"), Some("r42"));
     assert_eq!(query.context.get("shard"), Some("3"));
     let response = api.take().pop().unwrap();
-    assert_eq!(response.source["service"], "api");
-    assert_eq!(&response.context, request.context());
+    assert_eq!(response.source.get_str("service").unwrap(), "api");
+    assert_eq!(response.context, request.context());
     assert!(storage.scope().context().is_empty());
 }
 
@@ -557,11 +559,11 @@ fn explicit_emitter_routes_one_event_and_preserves_the_current_context() {
     assert!(events[0].context.is_empty());
     let upload = &events[1];
     assert_eq!(upload.name, "file.uploaded");
-    assert_eq!(&upload.context, request.context());
-    assert_eq!(upload.source["service"], "audit");
-    assert_eq!(upload.source["component"], module_path!());
+    assert_eq!(upload.context, request.context());
+    assert_eq!(upload.source.get_str("service").unwrap(), "audit");
+    assert_eq!(upload.source.get_str("component").unwrap(), module_path!());
     assert_eq!(
-        upload.source["code_location"],
+        upload.source.get_str("code_location").unwrap(),
         format!("{}:{line}", file!())
     );
     assert_eq!(upload.body["size_bytes"], 4096);
@@ -741,7 +743,7 @@ fn nested_scopes_restore_context_and_suppress_sink_reentry() {
     struct Recursive;
 
     impl Sink for Recursive {
-        fn emit(&self, _: &Event<'_>) {
+        fn emit(&self, _: Event) {
             monotelemetry::event!("recursive", n = unreachable_value());
         }
     }
@@ -777,9 +779,9 @@ fn nested_scopes_restore_context_and_suppress_sink_reentry() {
 struct Output(Arc<Mutex<Vec<u8>>>);
 
 impl Sink for Output {
-    fn emit(&self, event: &Event<'_>) {
+    fn emit(&self, event: Event) {
         let mut bytes = self.0.lock().unwrap();
-        serde_json::to_writer(&mut *bytes, event).unwrap();
+        serde_json::to_writer(&mut *bytes, &event).unwrap();
         bytes.push(b'\n');
     }
 }
@@ -835,14 +837,15 @@ fn serialized_and_owned_events_preserve_the_same_types() {
             .unwrap()
             .contains("$serde_json::")
     );
-    let records: Vec<_> = serde_json::Deserializer::from_slice(&bytes)
-        .into_iter::<OwnedEvent>()
-        .collect::<Result<_, _>>()
+    let lines = serde_json::Deserializer::from_slice(&bytes)
+        .into_iter::<Value>()
+        .collect::<Result<Vec<_>, _>>()
         .unwrap();
-    assert_eq!(records, memory.take());
+    let records = memory.take();
+    assert_eq!(Value::Array(lines), serde_json::to_value(&records).unwrap());
     let record = &records[0];
-    assert_eq!(record.source["service"], "local");
-    assert_eq!(record.source["component"], module_path!());
+    assert_eq!(record.source.get_str("service").unwrap(), "local");
+    assert_eq!(record.source.get_str("component").unwrap(), module_path!());
     assert_eq!(record.context.get("service"), Some("peer"));
     assert_eq!(record.body["service"], "body");
     assert_eq!(record.body["stats"]["rows"], u64::MAX);
@@ -860,20 +863,19 @@ fn serialized_and_owned_events_preserve_the_same_types() {
 }
 
 #[test]
-fn borrowed_fields_preserve_types_and_source_order() {
-    use monotelemetry::Value as Field;
+fn owned_fields_preserve_types_and_source_order() {
     use monotelemetry::debug;
     use monotelemetry::display;
 
     struct Inspect;
 
     impl Sink for Inspect {
-        fn emit(&self, event: &Event<'_>) {
+        fn emit(&self, event: Event) {
             let http = event.body.get("http").unwrap();
             assert_eq!(http.get("status").unwrap().as_u64(), Some(201));
             assert_eq!(http.get("method").unwrap().as_str(), Some("GET"));
-            assert!(matches!(event.body.get("message"), Some(Field::Fmt(_))));
-            assert!(matches!(event.body.get("stats"), Some(Field::Serde(_))));
+            assert_eq!(event.body["message"], "read orders");
+            assert_eq!(event.body["stats"]["rows"], 42);
             let items = event.body.get("items").unwrap().as_array().unwrap();
             assert_eq!(items[0].get("id").unwrap().as_u64(), Some(3));
             assert_eq!(items[1].as_bool(), Some(false));
@@ -892,10 +894,9 @@ fn borrowed_fields_preserve_types_and_source_order() {
     };
     let mem = Recorder::default();
     let ctx = Emitter::builder()
-        .sink(FilterSink::by_name(
-            MultiSink::new(vec![Box::new(Inspect), Box::new(mem.clone())]),
-            |name| name != "disabled",
-        ))
+        .sink(FilterSink::by_name((Inspect, mem.clone()), |name| {
+            name != "disabled"
+        }))
         .build()
         .scope();
     let stats = Stats { rows: 42 };
@@ -999,15 +1000,15 @@ fn bad_fields_do_not_restart_the_record_or_damage_adjacent_values() {
             too_wide = vec![false; 5000], after = u128::MAX);
     }
     assert_eq!(n.get(), 1);
-    let event: OwnedEvent = serde_json::from_slice(&output.0.lock().unwrap()).unwrap();
-    assert_eq!(event.body["before"], 7);
-    assert!(event.body["bad"].is_null());
-    assert!(event.body["too_wide"].is_null());
+    let event: Value = serde_json::from_slice(&output.0.lock().unwrap()).unwrap();
+    assert_eq!(event["body"]["before"], 7);
+    assert_eq!(event["body"].get("bad"), Some(&Value::Null));
+    assert_eq!(event["body"].get("too_wide"), Some(&Value::Null));
     assert_eq!(
-        event.body["complex"],
+        event["body"]["complex"],
         serde_json::json!({"empty":{}, "array":[1,[],{"quote":"\"\\\n"}]})
     );
-    assert_eq!(event.body["after"], u128::MAX.to_string());
+    assert_eq!(event["body"]["after"], u128::MAX.to_string());
 }
 
 #[test]
@@ -1026,15 +1027,18 @@ fn nested_and_duplicate_fields_have_one_json_representation() {
     ];
     let event = Event {
         time: monotelemetry::Timestamp::UNIX_EPOCH,
-        name: "test\n\"event".into(),
+        name: "test\n\"event",
         source: Default::default(),
-        context: &attrs,
-        body: Fields(&fields),
+        context: attrs,
+        body: Fields(&fields).into(),
     };
-    MultiSink::new(vec![Box::new(output.clone()), Box::new(memory.clone())]).emit(&event);
+    (output.clone(), memory.clone()).emit(event);
     let bytes = output.0.lock().unwrap();
-    let record: OwnedEvent = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(record, memory.take()[0]);
+    let record = memory.take().pop().unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap(),
+        serde_json::to_value(&record).unwrap()
+    );
     assert_eq!(
         record.body["detail"],
         serde_json::json!({"x":null,"y":"last"})
@@ -1089,8 +1093,9 @@ fn bounded_traversal_preserves_the_rest_of_the_event() {
         let _scope = ctx.enter();
         monotelemetry::event!("nested", tree = { items: [Nested(1000)] }, tail = 11);
     }
-    let record: OwnedEvent = serde_json::from_slice(&out.0.lock().unwrap()).unwrap();
-    assert_eq!(record, mem.take()[0]);
+    let record = mem.take().pop().unwrap();
+    let value: Value = serde_json::from_slice(&out.0.lock().unwrap()).unwrap();
+    assert_eq!(value, serde_json::to_value(&record).unwrap());
     assert_eq!(record.body["tail"], 11);
     let mut value = &record.body["tree"]["items"][0];
     let mut count = 0;
@@ -1174,10 +1179,10 @@ fn filters_choose_each_destination_once_before_building_fields() {
     let alternating = FilterSink::by_name(memory.clone(), move |_| {
         counter.fetch_add(1, Ordering::Relaxed).is_multiple_of(2)
     });
-    let outputs = MultiSink::new(vec![
+    let outputs: Vec<Box<dyn Sink>> = vec![
         Box::new(FilterSink::by_name(memory.clone(), |_| false)),
         Box::new(Arc::new(alternating)),
-    ]);
+    ];
     let app = Emitter::builder()
         .sink(FilterSink::by_event(outputs, |_| true))
         .build();
@@ -1206,7 +1211,7 @@ async fn custom_wrappers_drain_a_shared_writer_once_per_operation() {
     struct Wrapped<S>(S);
 
     impl<S: Sink> Sink for Wrapped<S> {
-        fn emit(&self, event: &Event<'_>) {
+        fn emit(&self, event: Event) {
             self.0.emit(event);
         }
 
@@ -1218,7 +1223,7 @@ async fn custom_wrappers_drain_a_shared_writer_once_per_operation() {
     struct Writer(Arc<AtomicUsize>);
 
     impl Sink for Writer {
-        fn emit(&self, _: &Event<'_>) {}
+        fn emit(&self, _: Event) {}
 
         fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
             drain.add(self, |_| {
@@ -1231,45 +1236,67 @@ async fn custom_wrappers_drain_a_shared_writer_once_per_operation() {
 
     let calls = Arc::new(AtomicUsize::new(0));
     let output = Arc::new(Writer(calls.clone()));
+    let outputs: Vec<Box<dyn Sink>> =
+        vec![Box::new(Wrapped(output.clone())), Box::new(Wrapped(output))];
     let app = Emitter::builder()
-        .sink(Wrapped(output.clone()))
-        .sink(Wrapped(output))
+        .sink((Writer(calls.clone()), outputs))
         .build();
     monotelemetry::event!(app, "file.saved");
     app.flush().await;
-    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
     monotelemetry::event!(app, "file.indexed");
     app.shutdown().await;
-    assert_eq!(calls.load(Ordering::Relaxed), 2);
+    assert_eq!(calls.load(Ordering::Relaxed), 4);
 }
 
-#[tokio::test]
-async fn synchronous_writer_failures_do_not_interrupt_other_sinks() {
-    let records = Recorder::default();
-    let callback = monotelemetry::FnSink::new(|event| {
-        if event.name == "file.rejected" {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
-        Ok(())
-    });
+#[test]
+fn a_map_can_rewrite_all_fields_without_affecting_siblings() {
+    let changed = Recorder::default();
+    let untouched = Recorder::default();
+    let rejected = Recorder::default();
+    let mapped = MapSink::new(
+        (
+            FilterSink::by_name(rejected.clone(), |name| name == "internal"),
+            FilterSink::by_event(
+                FilterSink::by_name(changed.clone(), |name| name == "public"),
+                |event| event.context.get("redacted") == Some("yes"),
+            ),
+        ),
+        |mut event| {
+            event.time = monotelemetry::Timestamp::UNIX_EPOCH;
+            event.name = "public";
+            event.body.remove("secret");
+            event.source.insert("service".into(), "external".into());
+            event.context = event.context.with("redacted", "yes");
+            event
+        },
+    );
     let app = Emitter::builder()
-        .sink(callback)
-        .sink(records.clone())
+        .source("service", "internal")
+        .sink(mapped)
+        .sink(untouched.clone())
         .build();
-    monotelemetry::event!(app, "file.rejected");
-    monotelemetry::event!(app, "file.saved");
-    app.flush().await;
-    app.flush().await;
-    assert_eq!(records.take().len(), 2);
-    monotelemetry::event!(app, "file.rejected");
-    app.shutdown().await;
+    monotelemetry::event!(app, "internal", secret = true, data = { list: [1,2] });
+    assert!(rejected.take().is_empty());
+    let original = untouched.take().pop().unwrap();
+    assert_eq!(original.name, "internal");
+    assert_eq!(original.body["secret"], true);
+    assert_eq!(original.source.get_str("service").unwrap(), "internal");
+    assert_eq!(original.context.get("redacted"), None);
+    let event = changed.take().pop().unwrap();
+    assert_eq!(event.time, monotelemetry::Timestamp::UNIX_EPOCH);
+    assert_eq!(event.name, "public");
+    assert!(!event.body.contains_key("secret"));
+    assert_eq!(event.body["data"], original.body["data"]);
+    assert_eq!(event.source.get_str("service").unwrap(), "external");
+    assert_eq!(event.context.get("redacted"), Some("yes"));
 }
 
 #[tokio::test]
 async fn flushing_a_sink_suppresses_recursive_events() {
     struct Writer;
     impl Sink for Writer {
-        fn emit(&self, _: &Event<'_>) {}
+        fn emit(&self, _: Event) {}
 
         fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
             drain.add(self, |_| {
@@ -1285,4 +1312,29 @@ async fn flushing_a_sink_suppresses_recursive_events() {
     monotelemetry::event!("original");
     app.flush().await;
     assert_eq!(memory.take().len(), 1);
+}
+
+#[test]
+fn static_keys_and_callsite_survive_mapping_and_fanout() {
+    let first = Recorder::default();
+    let last = Recorder::default();
+    let app = Emitter::builder()
+        .sink(MapSink::new((first.clone(), last.clone()), |event| event))
+        .build();
+    let line = line!() + 1;
+    monotelemetry::event!(app, "joined", user_id = 1, "post.id" = 2);
+    for recorder in [first, last] {
+        let event = recorder.take().pop().unwrap();
+        assert_eq!(
+            event.source.get_str("code_location").unwrap(),
+            format!("{}:{line}", file!())
+        );
+        assert_eq!(event.estimated_size(), size_of::<Event>());
+        assert!(
+            event
+                .body
+                .into_iter()
+                .all(|(key, _)| matches!(key, Cow::Borrowed(_)))
+        );
+    }
 }

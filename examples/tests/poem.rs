@@ -17,8 +17,8 @@ use std::time::Duration;
 use monotelemetry::Emitter;
 use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
-use monotelemetry_propagation::Propagator;
-use monotelemetry_propagation::TraceIdSink;
+use monotelemetry::TraceContext;
+use monotelemetry::TraceIdSink;
 use monotelemetry_test::Recorder;
 use poem::Body;
 use poem::Endpoint;
@@ -41,25 +41,24 @@ async fn reqwest_propagates_to_selected_poem_routes() {
         .source("service", "indexer")
         .sink(TraceIdSink::new(events.clone()))
         .build();
-    let p = Propagator::new();
     let index = make(|_| async {
         tokio::task::yield_now().await;
         monotelemetry::event!("file.indexed");
         let scope = Scope::current();
-        let headers = Propagator::new().inject(&scope);
+        let trace = scope.trace_context();
         format!(
             "{}:{}:{}",
             scope.get("file_id").unwrap_or_default(),
-            headers.traceparent.as_deref().unwrap_or_default(),
-            headers.tracestate.as_deref().unwrap_or_default()
+            trace.map(TraceContext::traceparent).unwrap_or_default(),
+            trace.and_then(TraceContext::tracestate).unwrap_or_default()
         )
     })
-    .with(p.poem_server(app.scope().with("workspace_id", "local")));
+    .with(monotelemetry_poem::propagate().with_scope(app.scope().with("workspace_id", "local")));
     let public = make(|_| async {
         let scope = Scope::current();
-        let headers = Propagator::new().inject(&scope);
+        let trace = scope.trace_context();
         assert!(scope.context().is_empty());
-        assert!(headers.traceparent.is_none());
+        assert!(trace.is_none());
         "ok"
     });
     let other = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -83,15 +82,15 @@ async fn reqwest_propagates_to_selected_poem_routes() {
     let server = Server::new_with_acceptor(TcpAcceptor::from_tokio(listener).unwrap());
     let server = tokio::spawn(async move { server.run(routes).await.unwrap() });
     let http = Client::new();
-    let client = p
-        .reqwest_client(Client::builder().timeout(Duration::from_secs(5)))
-        .unwrap();
-    let upload = p.extract(
-        &Scope::default(),
-        ["workspace_id=remote,file_id=F42,owner=from_scope"],
-        Some(PARENT),
-        Some("vendor=one"),
-    );
+    let client =
+        monotelemetry_reqwest::propagate(Client::builder().timeout(Duration::from_secs(5)))
+            .build()
+            .unwrap();
+    let upload = Scope::default()
+        .with("workspace_id", "remote")
+        .with("file_id", "F42")
+        .with("owner", "from_scope")
+        .with_trace_context(TraceContext::from_headers(PARENT, Some("vendor=one")).unwrap());
     let first = client
         .get(format!("{url}/index"))
         .header("baggage", "owner=explicit;property")
@@ -113,7 +112,7 @@ async fn reqwest_propagates_to_selected_poem_routes() {
     records.sort_by_key(|r| r.context.get("file_id").unwrap().to_owned());
     assert_eq!(records.len(), 2);
     for record in &records {
-        assert_eq!(record.source["service"], "indexer");
+        assert_eq!(record.source.get_str("service").unwrap(), "indexer");
         assert_eq!(record.context.get("workspace_id"), Some("local"));
     }
     assert_eq!(records[0].context.get("owner"), Some("explicit"));
@@ -179,7 +178,7 @@ async fn poem_scopes_stream_polling_and_cancellation() {
             Ok::<_, std::io::Error>(chunk)
         }))
     })
-    .with(Propagator::new().poem_server(app.scope()));
+    .with(monotelemetry_poem::propagate().with_scope(app.scope()));
     let request = Request::builder()
         .header("baggage", "file_id=F42,other=shared")
         .finish();

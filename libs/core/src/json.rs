@@ -21,6 +21,7 @@ use serde_json::Value as Json;
 
 use crate::Value;
 use crate::ValueVisitor;
+use crate::sink::warn;
 
 #[derive(Default)]
 struct Capture {
@@ -33,7 +34,10 @@ impl Value<'_> {
         let mut capture = Capture::default();
         match self.visit(&mut capture) {
             Ok(()) => capture.value,
-            Err(_) => Json::Null,
+            Err(_) => {
+                warn("event", "could not serialize a field, using null");
+                Json::Null
+            }
         }
     }
 }
@@ -197,6 +201,7 @@ impl ValueVisitor for Writer<'_> {
 pub fn write_value(buf: &mut Vec<u8>, value: Value<'_>) {
     let start = buf.len();
     if value.visit(&mut Writer { buf, comma: false }).is_err() {
+        warn("event", "could not serialize a field, using null");
         buf.truncate(start);
         buf.extend_from_slice(b"null");
     }

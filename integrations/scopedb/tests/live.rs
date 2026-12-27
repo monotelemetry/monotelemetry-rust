@@ -14,9 +14,9 @@
 
 use std::env;
 
+use baggage::Baggage;
 use monotelemetry::Emitter;
 use monotelemetry::Timestamp;
-use monotelemetry_propagation::Propagator;
 use monotelemetry_scopedb::ScopeDBSink;
 use monotelemetry_scopedb::scopedb_client::Client;
 use monotelemetry_scopedb::scopedb_client::Value;
@@ -59,10 +59,10 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
         log::warn!(target: "comments", "moderation pending");
     }
     sink.flush().await;
-    let propagator = Propagator::new();
-    let headers = propagator.inject(&comments);
-    let indexer = emitter("indexer").scope();
-    let incoming = propagator.extract(&indexer, headers.baggage.as_deref(), None, None);
+    let header = Baggage::from(comments.context()).to_header()?;
+    let incoming = emitter("indexer")
+        .scope()
+        .with_context(Baggage::from_header(header)?.into());
     assert_eq!(incoming.get("session_id"), Some("S1"));
     {
         let _scope = incoming.enter();
@@ -82,7 +82,7 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(rows.len(), 5);
     assert_eq!(expected.len(), rows.len());
     for event in expected {
-        let name = Value::String(event.name.clone());
+        let name = Value::String(event.name.to_string());
         let row = rows.iter().find(|row| row["name"] == name).unwrap();
         assert_eq!(row["time"], Value::Timestamp(event.time));
         let mut json = serde_json::to_value(&event)?;

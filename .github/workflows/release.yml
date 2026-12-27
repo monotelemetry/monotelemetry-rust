@@ -16,13 +16,13 @@ name: Release
 
 on:
   push:
-    tags: ['v*']
+    tags: ['monotelemetry-v*', 'monotelemetry-*-v*']
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-rust-sdk
+  group: release-rust-sdk-${{ github.ref_name }}
   cancel-in-progress: false
 
 env:
@@ -35,7 +35,9 @@ jobs:
     if: github.event.created
     runs-on: ubuntu-24.04
     outputs:
-      checksums: ${{ steps.package.outputs.checksums }}
+      crate: ${{ steps.crate.outputs.name }}
+      version: ${{ steps.crate.outputs.version }}
+      checksum: ${{ steps.package.outputs.checksum }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -48,8 +50,8 @@ jobs:
             echo "::error::The tagged commit must be on main."
             exit 1
           fi
-          if [[ ! "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-            echo "::error::Expected a stable release tag vX.Y.Z."
+          if [[ ! "$GITHUB_REF_NAME" =~ ^monotelemetry(-[a-z0-9]+)*-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Expected a stable release tag <crate>-vX.Y.Z."
             exit 1
           fi
           tag="${GITHUB_REF_NAME//./\\.}"
@@ -58,25 +60,34 @@ jobs:
             exit 1
           fi
       - run: rustup toolchain install stable --profile minimal --no-self-update
-      - name: Verify workspace versions
+      - name: Verify the crate and version
+        id: crate
         shell: bash
         run: |
-          cargo metadata --locked --no-deps --format-version 1 |
-            jq -e --arg version "${GITHUB_REF_NAME#v}" '
-              [.packages[] | select(.publish != [])] |
-              length > 0 and all(.version == $version and (.name | startswith("monotelemetry")))
-            '
+          name="${GITHUB_REF_NAME%-v*}"
+          version="${GITHUB_REF_NAME##*-v}"
+          if ! cargo metadata --locked --no-deps --format-version 1 |
+            jq -e --arg name "$name" --arg version "$version" '
+              any(.packages[];
+                .name == $name and .version == $version and
+                (.publish == null or any(.publish[]; . == "crates-io")))
+            ' > /dev/null; then
+            echo "::error::No publishable crate matches $GITHUB_REF_NAME."
+            exit 1
+          fi
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - run: cargo x test
-      - name: Package and verify all crates
+      - name: Package and verify the crate
         id: package
+        shell: bash
+        env:
+          CRATE: ${{ steps.crate.outputs.name }}
+          VERSION: ${{ steps.crate.outputs.version }}
         run: |
-          cargo package --locked --package 'monotelemetry*'
-          cd target/package
-          {
-            echo 'checksums<<EOF'
-            sha256sum -- monotelemetry*-"${GITHUB_REF_NAME#v}".crate
-            echo 'EOF'
-          } >> "$GITHUB_OUTPUT"
+          cargo package --locked --package "$CRATE"
+          checksum=$(sha256sum "target/package/$CRATE-$VERSION.crate")
+          echo "checksum=${checksum%% *}" >> "$GITHUB_OUTPUT"
 
   publish:
     needs: build
@@ -86,47 +97,53 @@ jobs:
       contents: read
       id-token: write
     env:
-      HAS_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN != '' }}
+      CRATE: ${{ needs.build.outputs.crate }}
+      VERSION: ${{ needs.build.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal --no-self-update
-      - name: Check for previously published crates
-        id: pending
+      - name: Check for an existing release
+        id: registry
         shell: bash
         env:
-          CHECKSUMS: ${{ needs.build.outputs.checksums }}
+          CHECKSUM: ${{ needs.build.outputs.checksum }}
         run: |
-          version="${GITHUB_REF_NAME#v}"
           index="$RUNNER_TEMP/crate-index"
-          test -n "$CHECKSUMS"
-          pending=()
-          while read -r checksum file; do
-            name="${file%-"$version".crate}"
-            status=$(curl -sS --retry 3 -o "$index" -w '%{http_code}' "https://index.crates.io/mo/no/$name")
-            case "$status" in
-              404) published="" ;;
-              200) published=$(jq -r --arg v "$version" 'select(.vers == $v) | if .yanked then error("yanked version") else .cksum end' "$index") ;;
-              *) echo "Could not check $name (HTTP $status)" >&2; exit 1 ;;
-            esac
-            if [[ -z "$published" ]]; then
-              pending+=("$name")
-            elif [[ "$published" != "$checksum" ]]; then
-              echo "$file differs from the published crate" >&2
-              exit 1
-            fi
-          done <<< "$CHECKSUMS"
-          echo "packages=${pending[*]}" >> "$GITHUB_OUTPUT"
-      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9
-        if: steps.pending.outputs.packages != '' && env.HAS_TOKEN != 'true'
-        id: auth
-      - name: Publish in dependency order
-        if: steps.pending.outputs.packages != ''
+          test -n "$CHECKSUM"
+          status=$(curl -sS --retry 3 -o "$index" -w '%{http_code}' "https://index.crates.io/mo/no/$CRATE")
+          case "$status" in
+            404)
+              echo "state=first" >> "$GITHUB_OUTPUT"
+              exit 0
+              ;;
+            200) published=$(jq -r --arg v "$VERSION" 'select(.vers == $v) | if .yanked then error("yanked version") else .cksum end' "$index") ;;
+            *) echo "Could not check $CRATE (HTTP $status)" >&2; exit 1 ;;
+          esac
+          if [[ -z "$published" ]]; then
+            echo "state=pending" >> "$GITHUB_OUTPUT"
+          elif [[ "$published" != "$CHECKSUM" ]]; then
+            echo "$CRATE $VERSION differs from the published crate" >&2
+            exit 1
+          fi
+      - name: Publish the first version of the crate
+        if: steps.registry.outputs.state == 'first'
         shell: bash
         env:
-          PACKAGES: ${{ steps.pending.outputs.packages }}
-          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token || secrets.CARGO_REGISTRY_TOKEN }}
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: |
-          read -r -a names <<< "$PACKAGES"
-          cargo publish --locked --no-verify "${names[@]/#/--package=}"
+          if [[ -z "$CARGO_REGISTRY_TOKEN" ]]; then
+            echo "::error::Set CARGO_REGISTRY_TOKEN in the release environment for the first publication of $CRATE."
+            exit 1
+          fi
+          cargo publish --locked --no-verify --package "$CRATE"
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9
+        if: steps.registry.outputs.state == 'pending'
+        id: auth
+      - name: Publish the crate
+        if: steps.registry.outputs.state == 'pending'
+        shell: bash
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: cargo publish --locked --no-verify --package "$CRATE"

@@ -15,8 +15,8 @@
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __record {
-    (@event $scope:ident, $name:literal, $($fields:tt)*) => {
-        if let ::core::option::Option::Some(pending) = $scope.prepare($name) {
+    (@event $prepared:expr, $($fields:tt)*) => {
+        if let ::core::option::Option::Some(pending) = $prepared {
             $crate::__private::__fields!(($crate::__record!) (pending) $($fields)*);
         }
     };
@@ -38,7 +38,7 @@ macro_rules! __record {
                     ::core::module_path!(),
                     ::core::concat!(::core::file!(), ":", ::core::line!()),
                 ],
-                $crate::Fields(&[$(($key, $crate::__record!(@value $value))),*]),
+                &[$(($key, $crate::__record!(@value $value))),*],
             ),
         }
     };
@@ -48,11 +48,12 @@ macro_rules! __record {
 macro_rules! event {
     ($name:literal $(, $($fields:tt)*)?) => {{
         let scope = $crate::Scope::current();
-        $crate::__record!(@event scope, $name, $($($fields)*)?);
+        $crate::__record!(@event scope.prepare($name), $($($fields)*)?);
     }};
     ($emitter:expr, $name:literal $(, $($fields:tt)*)?) => {{
-        let scope = $crate::Emitter::scope(&$emitter);
-        $crate::__record!(@event scope, $name, $($($fields)*)?);
+        let emitter = &$emitter;
+        let scope = $crate::Scope::current();
+        $crate::__record!(@event $crate::Emitter::prepare(emitter, &scope, $name), $($($fields)*)?);
     }};
     ($($args:tt)*) => {
         ::core::compile_error!("event name must be a string literal")

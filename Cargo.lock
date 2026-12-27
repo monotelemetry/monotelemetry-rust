@@ -639,9 +639,9 @@ dependencies = [
 
 [[package]]
 name = "baggage"
-version = "0.0.2"
+version = "0.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ed346827102364096dd025d719100bc02211bac89525f770f35a2832b876d90d"
+checksum = "b35f243fe83cba3d46ad6f9ed21c95f85894602d86698731b340a281b84b0a30"
 dependencies = [
  "serde",
 ]
@@ -1271,23 +1271,27 @@ name = "examples"
 version = "0.0.0"
 dependencies = [
  "actix-web",
- "awc",
  "axum",
  "flate2",
+ "http 1.6.0",
+ "http-body",
+ "http-body-util",
  "hyper-util",
  "log",
  "monotelemetry",
+ "monotelemetry-actix",
  "monotelemetry-log",
  "monotelemetry-opentelemetry",
- "monotelemetry-propagation",
+ "monotelemetry-poem",
+ "monotelemetry-reqwest",
  "monotelemetry-test",
+ "monotelemetry-tower",
  "monotelemetry-tracing",
  "opentelemetry-otlp",
  "opentelemetry-proto",
  "poem",
  "prost",
  "reqwest",
- "reqwest-middleware",
  "serde",
  "serde_json",
  "tokio",
@@ -2401,39 +2405,49 @@ dependencies = [
 
 [[package]]
 name = "monotelemetry"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "baggage",
- "erased-serde",
- "futures-executor",
- "jiff",
+ "monotelemetry-core",
  "monotelemetry-macros",
  "monotelemetry-test",
- "scopes",
  "serde",
  "serde_json",
- "smallvec",
  "tokio",
  "tokio-stream",
 ]
 
 [[package]]
+name = "monotelemetry-actix"
+version = "0.0.1"
+dependencies = [
+ "actix-http",
+ "actix-service",
+ "actix-web",
+ "awc",
+ "monotelemetry-core",
+ "pin-project-lite",
+]
+
+[[package]]
 name = "monotelemetry-batch"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "flume",
  "monotelemetry",
+ "monotelemetry-core",
  "tokio",
 ]
 
 [[package]]
 name = "monotelemetry-bigquery"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "axum",
  "gcp_auth",
  "monotelemetry",
  "monotelemetry-batch",
+ "monotelemetry-core",
  "serde",
  "serde_json",
  "tokio",
@@ -2442,48 +2456,67 @@ dependencies = [
 
 [[package]]
 name = "monotelemetry-clickhouse"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "axum",
  "clickhouse",
  "monotelemetry",
  "monotelemetry-batch",
+ "monotelemetry-core",
  "monotelemetry-test",
  "serde_json",
  "tokio",
 ]
 
 [[package]]
+name = "monotelemetry-core"
+version = "0.0.1"
+dependencies = [
+ "baggage",
+ "erased-serde",
+ "futures-executor",
+ "jiff",
+ "scopes",
+ "serde",
+ "serde_json",
+ "smallvec",
+ "tracecontext",
+]
+
+[[package]]
 name = "monotelemetry-duckdb"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "duckdb",
  "monotelemetry",
  "monotelemetry-batch",
+ "monotelemetry-core",
  "serde_json",
  "tokio",
 ]
 
 [[package]]
 name = "monotelemetry-log"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "log",
  "monotelemetry",
+ "monotelemetry-core",
  "monotelemetry-test",
  "serde_json",
 ]
 
 [[package]]
 name = "monotelemetry-macros"
-version = "0.1.0"
+version = "0.0.1"
 
 [[package]]
 name = "monotelemetry-opentelemetry"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "log",
  "monotelemetry",
+ "monotelemetry-core",
  "monotelemetry-log",
  "monotelemetry-test",
  "opentelemetry",
@@ -2496,11 +2529,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "monotelemetry-poem"
+version = "0.0.1"
+dependencies = [
+ "http 1.6.0",
+ "http-body",
+ "monotelemetry-core",
+ "pin-project-lite",
+ "poem",
+]
+
+[[package]]
 name = "monotelemetry-postgres"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "monotelemetry",
  "monotelemetry-batch",
+ "monotelemetry-core",
  "pqb",
  "serde_json",
  "sqlx",
@@ -2508,36 +2553,26 @@ dependencies = [
 ]
 
 [[package]]
-name = "monotelemetry-propagation"
-version = "0.1.0"
+name = "monotelemetry-reqwest"
+version = "0.0.1"
 dependencies = [
- "actix-http",
- "actix-web",
  "async-trait",
- "awc",
- "baggage",
  "http 1.6.0",
- "http-body",
- "monotelemetry",
- "monotelemetry-test",
- "opentelemetry",
- "pin-project-lite",
- "poem",
+ "monotelemetry-core",
  "reqwest-middleware",
- "tokio",
- "tower-layer",
- "tower-service",
 ]
 
 [[package]]
 name = "monotelemetry-scopedb"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "axum",
+ "baggage",
  "log",
  "monotelemetry",
+ "monotelemetry-batch",
+ "monotelemetry-core",
  "monotelemetry-log",
- "monotelemetry-propagation",
  "monotelemetry-test",
  "monotelemetry-tracing",
  "opentelemetry",
@@ -2550,11 +2585,12 @@ dependencies = [
 
 [[package]]
 name = "monotelemetry-snowflake"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "axum",
  "monotelemetry",
  "monotelemetry-batch",
+ "monotelemetry-core",
  "serde",
  "serde_json",
  "tokio",
@@ -2563,17 +2599,30 @@ dependencies = [
 
 [[package]]
 name = "monotelemetry-test"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
- "monotelemetry",
+ "monotelemetry-core",
+]
+
+[[package]]
+name = "monotelemetry-tower"
+version = "0.0.1"
+dependencies = [
+ "http 1.6.0",
+ "http-body",
+ "monotelemetry-core",
+ "pin-project-lite",
+ "tower-layer",
+ "tower-service",
 ]
 
 [[package]]
 name = "monotelemetry-tracing"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "log",
  "monotelemetry",
+ "monotelemetry-core",
  "monotelemetry-log",
  "monotelemetry-test",
  "serde_json",
@@ -4270,6 +4319,12 @@ name = "tower-service"
 version = "0.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8df9b6e13f2d32c91b9bd719c00d1958837bc7dec474d94952798cc8e69eeec3"
+
+[[package]]
+name = "tracecontext"
+version = "0.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "665c969e1e8f3e0378c5652bfe5141f3a22aca93849689144ca30e63a5be0e33"
 
 [[package]]
 name = "tracing"

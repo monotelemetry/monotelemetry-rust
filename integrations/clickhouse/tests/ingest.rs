@@ -24,11 +24,11 @@ use axum::http::StatusCode;
 use axum::http::Uri;
 use axum::routing::post;
 use monotelemetry::Emitter;
-use monotelemetry::OwnedEvent;
 use monotelemetry_clickhouse::ClickHouseSink;
 use monotelemetry_clickhouse::clickhouse::Client;
 use monotelemetry_clickhouse::clickhouse::Compression;
 use monotelemetry_test::Recorder;
+use serde_json::Value;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
@@ -102,12 +102,15 @@ async fn writes_typed_rows_with_credentials_only_in_headers() {
         params["query"],
         "INSERT INTO {table:Identifier} (time, name, body, source, context) FORMAT JSONEachRow"
     );
-    let rows: Vec<OwnedEvent> = std::str::from_utf8(&body)
+    let rows: Vec<Value> = std::str::from_utf8(&body)
         .unwrap()
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
-    assert_eq!(rows, memory.take());
+    assert_eq!(
+        Value::Array(rows),
+        serde_json::to_value(memory.take()).unwrap()
+    );
     tokio::time::timeout(Duration::from_secs(3), client.query("SELECT 1").execute())
         .await
         .unwrap()
@@ -146,8 +149,8 @@ async fn reports_redacted_failures_without_ddl_or_retries() {
     let app = Router::new().fallback(
         move |Query(params): Query<HashMap<String, String>>, body: Bytes| async move {
             tx.send(params["query"].clone()).unwrap();
-            let event: OwnedEvent = serde_json::from_slice(&body).unwrap();
-            match event.name.as_str() {
+            let event: Value = serde_json::from_slice(&body).unwrap();
+            match event["name"].as_str().unwrap() {
                 "missing" => (StatusCode::NOT_FOUND, "Code: 60. unknown table, test-key"),
                 "unknown" => (StatusCode::BAD_GATEWAY, "proxy error with test-key"),
                 _ => (StatusCode::OK, ""),

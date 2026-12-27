@@ -17,22 +17,20 @@
 use std::sync::Arc;
 use std::sync::Mutex;
 
-use monotelemetry::Event;
-use monotelemetry::OwnedEvent;
-use monotelemetry::Sink;
+use monotelemetry_core::Event;
+use monotelemetry_core::Sink;
 
 #[derive(Clone, Default)]
-pub struct Recorder(Arc<Mutex<Vec<OwnedEvent>>>);
+pub struct Recorder(Arc<Mutex<Vec<Event>>>);
 
 impl Recorder {
-    pub fn take(&self) -> Vec<OwnedEvent> {
+    pub fn take(&self) -> Vec<Event> {
         std::mem::take(&mut *self.0.lock().unwrap())
     }
 }
 
 impl Sink for Recorder {
-    fn emit(&self, event: &Event<'_>) {
-        let event = event.to_owned();
+    fn emit(&self, event: Event) {
         self.0.lock().unwrap().push(event);
     }
 }

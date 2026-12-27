@@ -17,14 +17,13 @@ use std::io;
 use std::io::IsTerminal as _;
 use std::io::Write as _;
 
+use crate::__private::Origin;
+use crate::__private::Route;
+use crate::__private::origin;
+use crate::__private::write_value;
 use crate::Drain;
 use crate::Event;
 use crate::Sink;
-use crate::json;
-use crate::scope::Origin;
-use crate::scope::origin;
-use crate::sink::Route;
-use crate::sink::warn;
 
 thread_local! {
     static SCRATCH: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
@@ -36,43 +35,6 @@ fn with_buffer(write: impl FnOnce(&mut Vec<u8>)) {
     write(&mut bytes);
     if bytes.capacity() <= 16 * 1024 {
         let _ = SCRATCH.try_with(|slot| slot.set(bytes));
-    }
-}
-
-pub struct MultiSink {
-    sinks: Vec<Box<dyn Sink>>,
-}
-
-impl MultiSink {
-    pub fn new(sinks: Vec<Box<dyn Sink>>) -> Self {
-        Self { sinks }
-    }
-}
-
-impl Sink for MultiSink {
-    fn enabled(&self, name: &str) -> bool {
-        self.sinks.iter().any(|sink| sink.enabled(name))
-    }
-
-    fn emit(&self, event: &Event<'_>) {
-        let mut route = Route::default();
-        if self.select(&event.name, &mut route) {
-            self.deliver(event, &mut route);
-        }
-    }
-
-    fn select(&self, name: &str, route: &mut Route) -> bool {
-        route.select(&self.sinks, name)
-    }
-
-    fn deliver(&self, event: &Event<'_>, route: &mut Route) {
-        route.deliver(&self.sinks, event);
-    }
-
-    fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
-        for sink in &self.sinks {
-            sink.drain(drain);
-        }
     }
 }
 
@@ -93,8 +55,8 @@ impl<S: Sink, F: Fn(&str) -> bool + Send + Sync + 'static> Sink for FilterSink<S
         (self.accepts)(name) && self.sink.enabled(name)
     }
 
-    fn emit(&self, event: &Event<'_>) {
-        if (self.accepts)(&event.name) {
+    fn emit(&self, event: Event) {
+        if (self.accepts)(event.name) {
             self.sink.emit(event);
         }
     }
@@ -103,7 +65,7 @@ impl<S: Sink, F: Fn(&str) -> bool + Send + Sync + 'static> Sink for FilterSink<S
         (self.accepts)(name) && self.sink.select(name, route)
     }
 
-    fn deliver(&self, event: &Event<'_>, route: &mut Route) {
+    fn deliver(&self, event: Event, route: &mut Route) {
         self.sink.deliver(event, route);
     }
 
@@ -112,19 +74,19 @@ impl<S: Sink, F: Fn(&str) -> bool + Send + Sync + 'static> Sink for FilterSink<S
     }
 }
 
-impl<S: Sink, F: Fn(&Event<'_>) -> bool + Send + Sync + 'static> FilterSink<S, F, false> {
+impl<S: Sink, F: Fn(&Event) -> bool + Send + Sync + 'static> FilterSink<S, F, false> {
     pub fn by_event(sink: S, accepts: F) -> Self {
         Self { sink, accepts }
     }
 }
 
-impl<S: Sink, F: Fn(&Event<'_>) -> bool + Send + Sync + 'static> Sink for FilterSink<S, F, false> {
+impl<S: Sink, F: Fn(&Event) -> bool + Send + Sync + 'static> Sink for FilterSink<S, F, false> {
     fn enabled(&self, name: &str) -> bool {
         self.sink.enabled(name)
     }
 
-    fn emit(&self, event: &Event<'_>) {
-        if (self.accepts)(event) {
+    fn emit(&self, event: Event) {
+        if (self.accepts)(&event) {
             self.sink.emit(event);
         }
     }
@@ -133,8 +95,8 @@ impl<S: Sink, F: Fn(&Event<'_>) -> bool + Send + Sync + 'static> Sink for Filter
         self.sink.select(name, route)
     }
 
-    fn deliver(&self, event: &Event<'_>, route: &mut Route) {
-        if (self.accepts)(event) {
+    fn deliver(&self, event: Event, route: &mut Route) {
+        if (self.accepts)(&event) {
             self.sink.deliver(event, route);
         }
     }
@@ -144,24 +106,33 @@ impl<S: Sink, F: Fn(&Event<'_>) -> bool + Send + Sync + 'static> Sink for Filter
     }
 }
 
-pub struct FnSink<F> {
-    write: F,
+/// Transforms an owned event before the inner sink selects it by its new name.
+#[derive(Clone)]
+pub struct MapSink<S, F> {
+    sink: S,
+    map: F,
 }
 
-impl<F: Fn(&Event<'_>) -> io::Result<()> + Send + Sync + 'static> FnSink<F> {
-    pub fn new(write: F) -> Self {
-        Self { write }
+impl<S: Sink, F: Fn(Event) -> Event + Send + Sync + 'static> MapSink<S, F> {
+    pub fn new(sink: S, map: F) -> Self {
+        Self { sink, map }
     }
 }
 
-impl<F: Fn(&Event<'_>) -> io::Result<()> + Send + Sync + 'static> Sink for FnSink<F> {
-    fn emit(&self, event: &Event<'_>) {
-        if let Err(error) = (self.write)(event) {
-            warn(
-                "FnSink",
-                format_args!("could not write an event ({})", error.kind()),
-            );
+impl<S: Sink, F: Fn(Event) -> Event + Send + Sync + 'static> Sink for MapSink<S, F> {
+    fn emit(&self, event: Event) {
+        self.deliver(event, &mut Route::default());
+    }
+
+    fn deliver(&self, event: Event, route: &mut Route) {
+        let event = (self.map)(event);
+        if self.sink.select(event.name, route) {
+            self.sink.deliver(event, route);
         }
+    }
+
+    fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
+        self.sink.drain(drain);
     }
 }
 
@@ -195,7 +166,7 @@ impl TerminalSink {
         self
     }
 
-    fn write_line(&self, line: &mut Vec<u8>, event: &Event<'_>) {
+    fn write_line(&self, line: &mut Vec<u8>, event: &Event) {
         let (label, skip_level) = match origin() {
             Origin::Log {
                 level,
@@ -218,20 +189,20 @@ impl TerminalSink {
         } else {
             let _ = write!(line, "{label:5}");
         }
-        write_label(line, &event.name);
-        for (key, value) in event.body.unique() {
+        write_label(line, event.name);
+        for (key, value) in event.body.iter() {
             if key == "level" && skip_level {
                 continue;
             }
             write_label(line, key);
             line.push(b'=');
-            json::write_value(line, value);
+            write_value(line, value.into());
         }
-        for (key, value) in event.source.unique() {
+        for (key, value) in event.source.iter() {
             if self.show_source || matches!(key, "component" | "code_location") {
                 write_label(line, key);
                 line.push(b'=');
-                json::write_value(line, value);
+                write_value(line, value);
             }
         }
         for (key, value) in event.context.iter() {
@@ -256,9 +227,9 @@ fn write_label(line: &mut Vec<u8>, label: &str) {
 }
 
 impl Sink for TerminalSink {
-    fn emit(&self, event: &Event<'_>) {
+    fn emit(&self, event: Event) {
         with_buffer(|line| {
-            self.write_line(line, event);
+            self.write_line(line, &event);
             let _ = io::stderr().write_all(line);
         });
     }
@@ -275,11 +246,11 @@ mod tests {
     fn terminal_keeps_domain_fields_and_escapes_line_breaks() {
         let context = Context::new().with("post_id", "P42");
         let event = Event {
-            name: "comment.posted".into(),
+            name: "comment.posted",
             time: Timestamp::UNIX_EPOCH,
-            body: Fields(&[("level", "user".into()), ("note", "a\nb".into())]),
-            source: Fields(&[("service", "comments".into()), ("component", "api".into())]),
-            context: &context,
+            body: Fields(&[("level", "user".into()), ("note", "a\nb".into())]).into(),
+            source: Fields(&[("service", "comments".into()), ("component", "api".into())]).into(),
+            context,
         };
         let mut bytes = Vec::new();
         let sink = TerminalSink::new().color(false);

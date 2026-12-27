@@ -14,7 +14,7 @@
 
 [package]
 name = "monotelemetry-batch"
-version.workspace = true
+version = "0.0.1"
 
 description = "Batch delivery for MonoTelemetry sinks."
 documentation = "https://docs.rs/monotelemetry-batch"
@@ -34,10 +34,11 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
 flume = { workspace = true }
-monotelemetry = { workspace = true }
+monotelemetry-core = { workspace = true }
 tokio = { workspace = true, features = ["sync"] }
 
 [dev-dependencies]
+monotelemetry = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "time"] }
 
 [lints]

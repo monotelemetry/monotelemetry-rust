@@ -21,20 +21,25 @@ use std::time::Instant;
 use monotelemetry::Emitter;
 use monotelemetry::Event;
 use monotelemetry::FilterSink;
-use monotelemetry::FnSink;
 use monotelemetry::Scope;
 use monotelemetry::Sink;
 
 struct CountingSink(AtomicU64);
 
 impl Sink for CountingSink {
-    fn emit(&self, event: &Event<'_>) {
+    fn emit(&self, event: Event) {
         black_box(event);
         self.0.fetch_add(1, Ordering::Relaxed);
     }
 }
 
 struct DiscardWriter;
+
+impl Sink for DiscardWriter {
+    fn emit(&self, event: Event) {
+        serde_json::to_writer(DiscardWriter, &event).unwrap();
+    }
+}
 
 impl io::Write for DiscardWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
@@ -149,10 +154,7 @@ fn main() {
 
     let json = Emitter::builder()
         .source("service", "query")
-        .sink(FnSink::new(|event| {
-            serde_json::to_writer(DiscardWriter, event)?;
-            Ok(())
-        }))
+        .sink(DiscardWriter)
         .build();
     {
         let _scope = json.scope().with("query_id", "q42").enter();

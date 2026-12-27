@@ -18,10 +18,12 @@ use std::io;
 
 pub use duckdb;
 use duckdb::Connection;
-use monotelemetry::Drain;
-use monotelemetry::Event;
-use monotelemetry::Sink;
 use monotelemetry_batch::Batch;
+pub use monotelemetry_batch::QueueConfig;
+use monotelemetry_batch::write_error;
+use monotelemetry_core::Drain;
+use monotelemetry_core::Event;
+use monotelemetry_core::Sink;
 
 #[derive(Clone)]
 pub struct DuckDBSink {
@@ -29,7 +31,15 @@ pub struct DuckDBSink {
 }
 
 impl DuckDBSink {
-    pub fn new(mut connection: Connection, table: &str) -> io::Result<Self> {
+    pub fn new(connection: Connection, table: &str) -> io::Result<Self> {
+        Self::with_queue(connection, table, QueueConfig::default())
+    }
+
+    pub fn with_queue(
+        mut connection: Connection,
+        table: &str,
+        queue: QueueConfig,
+    ) -> io::Result<Self> {
         let mut parts = Vec::new();
         for part in table.split('.') {
             if parts.len() == 3
@@ -50,11 +60,11 @@ impl DuckDBSink {
                     value -> 'body', value -> 'source', value -> 'context'
              FROM json_each(?)"
         );
-        let batch = Batch::new("DuckDBSink", move |events| {
+        let batch = Batch::with_queue("DuckDBSink", queue, move |events| {
             let rows = serde_json::to_string(events)?;
             let tx = connection
                 .transaction()
-                .map_err(|_| io::Error::other("could not begin the transaction"))?;
+                .map_err(|_| write_error("could not begin the transaction"))?;
             tx.execute(&insert, [rows]).map_err(|error| {
                 let message = error.to_string();
                 let reason =
@@ -63,10 +73,10 @@ impl DuckDBSink {
                     } else {
                         "DuckDB rejected the insert"
                     };
-                io::Error::other(reason)
+                write_error(reason)
             })?;
             tx.commit()
-                .map_err(|_| io::Error::other("could not commit the transaction"))
+                .map_err(|_| write_error("could not commit the transaction"))
         })?;
         Ok(Self { batch })
     }
@@ -85,7 +95,7 @@ impl Sink for DuckDBSink {
         self.batch.drain(drain);
     }
 
-    fn emit(&self, event: &Event<'_>) {
+    fn emit(&self, event: Event) {
         self.batch.emit(event);
     }
 }

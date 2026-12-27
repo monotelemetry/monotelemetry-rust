@@ -54,7 +54,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ### Carry IDs through a task
 
-`Scope::current()` saves the active IDs and any local emitter. Use `.with(key, value)` to add or override an ID. For synchronous work, `.enter()` keeps the scope active until the guard drops. Drop the guard before `.await`.
+`Scope::current()` saves the active IDs, local emitter and incoming trace context. Use `.with(key, value)` to add or override an ID. For synchronous work, `.enter()` keeps the scope active until the guard drops. Drop the guard before `.await`.
 
 Import `monotelemetry::ScopedExt` for async work. A direct `.await` keeps the current scope. Use `work().in_scope(file).await` to run with a saved scope. For a [new Tokio task](examples/src/comment_notifications.rs), capture the scope at the spawn site with `tokio::spawn(work().in_current_scope())`.
 
@@ -62,7 +62,11 @@ Import `monotelemetry::ScopedExt` for async work. A direct `.await` keeps the cu
 
 Use `indexer.scope()` to keep the current IDs and select a local emitter for a block or task. To send just one event through it, call `monotelemetry::event!(indexer, "file.indexed")`. Both leave the process default in place.
 
-Use `MultiSink` to send events to several destinations. If the name alone determines where an event goes, use `FilterSink::by_name`. When every destination rejects the name, `event!` skips the body expressions. Use `FilterSink::by_event` when a decision depends on the complete event.
+Chain `.sink(a).sink(b)` on the builder to send events to both destinations. Group sinks as `(a, b)` to share a filter or a transformation. Use `Vec<Box<dyn Sink>>` for a list assembled at runtime.
+
+Use `MapSink::new(output, |mut event| { event.body.remove("password"); event })` to transform an owned event for one output. A filter inside the mapper sees the transformed event. Put a name filter outside it to skip the transformation.
+
+If the name alone determines where an event goes, use `FilterSink::by_name`. When every destination rejects the name, `event!` skips the body expressions. Use `FilterSink::by_event` when a decision depends on the complete event.
 
 For buffered database sinks, keep the emitter returned by `let app = monotelemetry::init("uploads", sink)?;`. Finish active tasks and call `app.shutdown().await` before closing the database connection. Shutdown waits for pending writes. Use `app.flush().await` only when you need to wait for writes and keep recording events.
 
@@ -129,25 +133,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 - Install `monotelemetry_log::Translator::new().install()?` after initializing the emitter to capture `log` records.
 - Attach `monotelemetry_tracing::Translator::new().layer()` to a `tracing_subscriber` registry or call `Translator::new().install()?` to capture `tracing` spans and events.
-- Use `monotelemetry_propagation::Propagator` on internal routes and clients that can share all eligible context fields. Its middleware forwards W3C Baggage and Trace Context separately. Use `.trace_context(false)` when OpenTelemetry handles tracing. Wrap an output in `TraceIdSink` to include `trace_id` in that output.
+- Enable MonoTelemetry middleware only on routes and clients that can share context. For example, use `monotelemetry_tower::propagate().server_layer()` for Axum or tonic and `monotelemetry_reqwest::propagate(reqwest::Client::builder()).build()?` for an HTTP client.
+- The adapters propagate W3C Baggage and Trace Context. On outgoing requests, run OpenTelemetry first. The adapter preserves existing trace headers and adds missing Baggage keys. If the merged Baggage exceeds the limits or cannot be encoded, the adapter leaves the original Baggage headers untouched. Use `monotelemetry::TraceIdSink::new(output)` for the incoming trace ID or `monotelemetry_opentelemetry::TraceIdSink::new(output)` for the active span. Each fills a missing `context.trace_id` on that output only, so the outer wrapper gets the first opportunity.
 
 ## Workspace crates
 
-| Crate                         | Path                         | Purpose                                                                                 |
-| :---------------------------- | :--------------------------- | :-------------------------------------------------------------------------------------- |
-| `monotelemetry`               | `libs/monotelemetry`         | Core event model, `Emitter`, `Scope`, `Value`, `Sink`, built-in sinks, `event!`.        |
-| `monotelemetry-opentelemetry` | `integrations/opentelemetry` | Log export (`OpenTelemetrySink`) and span capture (`SpanEvents`).                       |
-| `monotelemetry-bigquery`      | `integrations/bigquery`      | Batched BigQuery writes and table schema (`BigQuerySink`).                              |
-| `monotelemetry-clickhouse`    | `integrations/clickhouse`    | Batched event sink and table schema for ClickHouse (`ClickHouseSink`).                  |
-| `monotelemetry-duckdb`        | `integrations/duckdb`        | Batched event sink and table schema for DuckDB (`DuckDBSink`).                          |
-| `monotelemetry-postgres`      | `integrations/postgres`      | Batched PostgreSQL writes using SQLx (`PostgresSink`).                                  |
-| `monotelemetry-scopedb`       | `integrations/scopedb`       | Streaming event sink and table catalog for ScopeDB (`ScopeDBSink`).                     |
-| `monotelemetry-snowflake`     | `integrations/snowflake`     | Batched SQL API event sink and table schema for Snowflake (`SnowflakeSink`).            |
-| `monotelemetry-log`           | `integrations/log`           | Bridge translating `log` records and `log::kv` pairs into MonoTelemetry events.         |
-| `monotelemetry-tracing`       | `integrations/tracing`       | `tracing_subscriber` layer translating spans and events into MonoTelemetry.             |
-| `monotelemetry-propagation`   | `integrations/propagation`   | W3C propagation for Tower, Actix, Poem and reqwest. Includes `TraceIdSink`.             |
-| `monotelemetry-batch`         | `libs/batch`                 | Shared background worker for database sinks.                                            |
-| `monotelemetry-macros`        | `libs/macros`                | Procedural macro field parser backing `monotelemetry::event!`.                          |
+| Crate                         | Path                         | Purpose                                                                         |
+| :---------------------------- | :--------------------------- | :------------------------------------------------------------------------------ |
+| `monotelemetry`               | `libs/monotelemetry`         | Initialization, built-in sinks, `event!` and public re-exports.                 |
+| `monotelemetry-core`          | `libs/core`                  | Shared event types, `Emitter`, `Scope` and `Sink`.                              |
+| `monotelemetry-opentelemetry` | `integrations/opentelemetry` | Log export (`OpenTelemetrySink`) and span capture (`SpanEvents`).               |
+| `monotelemetry-bigquery`      | `integrations/bigquery`      | Batched BigQuery writes and table schema (`BigQuerySink`).                      |
+| `monotelemetry-clickhouse`    | `integrations/clickhouse`    | Batched event sink and table schema for ClickHouse (`ClickHouseSink`).          |
+| `monotelemetry-duckdb`        | `integrations/duckdb`        | Batched event sink and table schema for DuckDB (`DuckDBSink`).                  |
+| `monotelemetry-postgres`      | `integrations/postgres`      | Batched PostgreSQL writes using SQLx (`PostgresSink`).                          |
+| `monotelemetry-scopedb`       | `integrations/scopedb`       | Streaming event sink and table catalog for ScopeDB (`ScopeDBSink`).             |
+| `monotelemetry-snowflake`     | `integrations/snowflake`     | Batched SQL API event sink and table schema for Snowflake (`SnowflakeSink`).    |
+| `monotelemetry-actix`         | `integrations/actix`         | Actix Web middleware and optional awc client.                                   |
+| `monotelemetry-poem`          | `integrations/poem`          | Poem endpoint middleware.                                                       |
+| `monotelemetry-reqwest`       | `integrations/reqwest`       | Middleware for reqwest clients.                                                 |
+| `monotelemetry-tower`         | `integrations/tower`         | Tower server and client layers for Axum and tonic.                              |
+| `monotelemetry-log`           | `integrations/log`           | Bridge translating `log` records and `log::kv` pairs into MonoTelemetry events. |
+| `monotelemetry-tracing`       | `integrations/tracing`       | `tracing_subscriber` layer translating spans and events into MonoTelemetry.     |
+| `monotelemetry-batch`         | `libs/batch`                 | Shared background worker for database sinks.                                    |
+| `monotelemetry-macros`        | `libs/macros`                | Procedural macro field parser backing `monotelemetry::event!`.                  |
 
 ## Examples
 
@@ -165,7 +174,7 @@ Full documentation and language guides are available at [monotelemetry.io](https
 
 ## Minimum Rust version policy
 
-The workspace targets Rust Edition 2024 and supports Rust `1.91.0`. The PostgreSQL integration requires Rust `1.94.0`.
+The workspace targets Rust Edition 2024 and supports Rust `1.91.0`. The PostgreSQL integration requires Rust `1.94.0`. Actix and the examples require Rust `1.95.0`.
 
 The minimum supported Rust version may be increased in minor version updates (`0.y` while pre-1.0, or `1.y` after 1.0), and will not be raised in patch releases.
 

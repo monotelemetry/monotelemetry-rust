@@ -77,14 +77,13 @@ fn config(endpoint: &str) -> SnowflakeConfig<'_> {
     }
 }
 
-fn event() -> Event<'static> {
-    static EMPTY: Context = Context::new();
+fn event() -> Event {
     Event {
         time: Timestamp::from_nanosecond(-1).unwrap(),
-        name: "comment.posted".into(),
-        source: Fields::default(),
-        context: &EMPTY,
-        body: Fields::default(),
+        name: "comment.posted",
+        source: Default::default(),
+        context: Context::new(),
+        body: Default::default(),
     }
 }
 
@@ -100,18 +99,19 @@ async fn binds_the_table_and_typed_events_in_one_insert() {
     let nested =
         json!({"ids": [u64::MAX, -17, null], "enabled": true, "ratio": 0.125, "tag": "中文\n'?"});
     let time: Timestamp = "2026-01-02T03:04:05.123456789+08:00".parse().unwrap();
-    sink.emit(&Event {
+    sink.emit(Event {
         time,
-        name: "comment.'posted?".into(),
+        name: "comment.'posted?",
         source: Fields(&[
             ("service", "comments".into()),
             ("service_version", "v2".into()),
             ("node", Value::serde(&nested)),
-        ]),
-        context: &Context::new().with("user_id", "U7").with("post_id", "P42"),
-        body: Fields(&[("mentions", 3.into()), ("nested", Value::serde(&nested))]),
+        ])
+        .into(),
+        context: Context::new().with("user_id", "U7").with("post_id", "P42"),
+        body: Fields(&[("mentions", 3.into()), ("nested", Value::serde(&nested))]).into(),
     });
-    sink.clone().emit(&event());
+    sink.clone().emit(event());
     sink.flush().await;
     sink.shutdown().await;
     let (method, uri, headers, body) = requests.try_recv().unwrap();
@@ -155,7 +155,7 @@ async fn binds_the_table_and_typed_events_in_one_insert() {
         ])
     );
     assert!(requests.try_recv().is_err());
-    sink.emit(&event());
+    sink.emit(event());
     sink.flush().await;
 }
 
@@ -173,7 +173,7 @@ async fn polls_only_the_original_host_and_statement() {
     ])
     .await;
     let sink = SnowflakeSink::new(config(&format!("{endpoint}/"))).unwrap();
-    sink.emit(&event());
+    sink.emit(event());
     sink.shutdown().await;
     assert_eq!(requests.try_recv().unwrap().0, Method::POST);
     for _ in 0..3 {
@@ -207,7 +207,7 @@ async fn rejects_redirects_and_mismatched_handles_while_polling() {
         let (endpoint, mut requests) =
             server([(StatusCode::ACCEPTED, pending).into_response(), reply]).await;
         let sink = SnowflakeSink::new(config(&endpoint)).unwrap();
-        sink.emit(&event());
+        sink.emit(event());
         sink.shutdown().await;
         assert_eq!(requests.try_recv().unwrap().0, Method::POST);
         assert_eq!(requests.try_recv().unwrap().0, Method::GET);
@@ -245,9 +245,9 @@ async fn reports_sql_errors_without_replaying_or_exposing_the_response() {
     ])
     .await;
     let sink = SnowflakeSink::new(config(&endpoint)).unwrap();
-    sink.emit(&event());
+    sink.emit(event());
     sink.flush().await;
-    sink.emit(&event());
+    sink.emit(event());
     sink.shutdown().await;
     for method in [Method::POST, Method::GET, Method::POST] {
         assert_eq!(requests.try_recv().unwrap().0, method);
@@ -278,7 +278,7 @@ async fn rejects_redirects_and_unconfirmed_writes() {
     ] {
         let (endpoint, mut requests) = server([reply]).await;
         let sink = SnowflakeSink::new(config(&endpoint)).unwrap();
-        sink.emit(&event());
+        sink.emit(event());
         sink.shutdown().await;
         assert_eq!(requests.try_recv().unwrap().0, Method::POST);
         assert!(requests.try_recv().is_err());

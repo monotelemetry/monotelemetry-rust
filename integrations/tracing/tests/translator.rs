@@ -20,7 +20,6 @@ use std::sync::atomic::Ordering;
 use monotelemetry::Emitter;
 use monotelemetry::FilterSink;
 use monotelemetry::Scope;
-use monotelemetry::Value;
 use monotelemetry_test::Recorder;
 use monotelemetry_tracing::Translator;
 use tracing::Subscriber;
@@ -37,7 +36,10 @@ fn sinks_can_exclude_specific_levels_without_losing_unleveled_events() {
     let emitter = Emitter::builder()
         .sink(memory.clone())
         .sink(FilterSink::by_event(selected.clone(), |event| {
-            !matches!(event.body.get("level"), Some(Value::Str("trace" | "debug")))
+            !matches!(
+                event.body.get("level").and_then(|v| v.as_str()),
+                Some("trace" | "debug")
+            )
         }))
         .build();
     let subscriber = registry().with(Translator::new().layer());
@@ -60,7 +62,7 @@ fn sinks_can_exclude_specific_levels_without_losing_unleveled_events() {
         assert_eq!(event.body["level"], level);
     }
     assert_eq!(events[5].name, "failed");
-    assert_eq!(events[5].source["component"], "game");
+    assert_eq!(events[5].source.get_str("component").unwrap(), "game");
     assert_eq!(events[5].body["level"], 42);
     assert_eq!(events[5].body["message"], "no moves");
     assert_eq!(events[6].name, "order.paid");
@@ -106,8 +108,11 @@ fn the_translator_does_not_filter_sibling_layers() {
         .sink(FilterSink::by_event(
             FilterSink::by_name(memory.clone(), |name| name == "log"),
             |event| {
-                event.source.get("component").and_then(|v| v.as_str()) == Some("db::pool")
-                    && matches!(event.body.get("level"), Some(Value::Str("info")))
+                event.source.get_str("component") == Some("db::pool")
+                    && matches!(
+                        event.body.get("level").and_then(|v| v.as_str()),
+                        Some("info")
+                    )
             },
         ))
         .build();
@@ -135,7 +140,7 @@ fn the_translator_does_not_filter_sibling_layers() {
         let events = memory.take();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].name, "log");
-        assert_eq!(events[0].source["component"], "db::pool");
+        assert_eq!(events[0].source.get_str("component").unwrap(), "db::pool");
         assert_eq!(events[0].body["user_id"], 42);
         assert!(!events[0].body.contains_key("request_id"));
     };
@@ -164,7 +169,7 @@ fn explicit_names_and_raw_targets_are_independent() {
     });
     let events = memory.take();
     assert_eq!(
-        events.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
+        events.iter().map(|e| e.name).collect::<Vec<_>>(),
         [
             "log",
             "acquire",
@@ -176,15 +181,14 @@ fn explicit_names_and_raw_targets_are_independent() {
     assert!(
         events[..4]
             .iter()
-            .all(|e| e.source.get("component").and_then(|v| v.as_str()) == Some("sqlx::pool"))
+            .all(|e| e.source.get_str("component") == Some("sqlx::pool"))
     );
-    assert_eq!(events[4].source["component"], "unrelated");
+    assert_eq!(events[4].source.get_str("component").unwrap(), "unrelated");
     assert_eq!(events[1].body["duration_ms"], 12);
     assert!(
         events[0]
             .source
-            .get("code_location")
-            .and_then(|v| v.as_str())
+            .get_str("code_location")
             .unwrap()
             .starts_with(concat!(file!(), ":"))
     );
@@ -365,7 +369,10 @@ fn suppressed_span_updates_clear_stale_values_without_formatting() {
     assert!(events[2].body["attributes"].get("order").is_none());
     let events = &events[1..2];
     assert_eq!(events[0].name, "log");
-    assert_eq!(events[0].source["component"], "shop::orders");
+    assert_eq!(
+        events[0].source.get_str("component").unwrap(),
+        "shop::orders"
+    );
     assert_eq!(events[0].body["keep"], "yes");
     assert!(!events[0].body.contains_key("order"));
 }

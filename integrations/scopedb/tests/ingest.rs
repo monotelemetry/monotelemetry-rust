@@ -21,7 +21,8 @@ use axum::http::StatusCode;
 use axum::http::Uri;
 use axum::routing::post;
 use monotelemetry::Emitter;
-use monotelemetry_propagation::TraceIdSink;
+use monotelemetry::MapSink;
+use monotelemetry_scopedb::QueueConfig;
 use monotelemetry_scopedb::ScopeDBSink;
 use monotelemetry_scopedb::scopedb_client::CatalogTable;
 use monotelemetry_scopedb::scopedb_client::Client;
@@ -87,7 +88,15 @@ async fn sends_active_trace_ids_without_overwriting_explicit_context() {
     let (table, mut received) = receiver().await;
     let sink = ScopeDBSink::new(table).unwrap();
     let scope = Emitter::builder()
-        .sink(TraceIdSink::new(sink.clone()))
+        .sink(MapSink::new(sink.clone(), |mut event| {
+            let current = Context::current();
+            let span = current.span();
+            let context = span.span_context();
+            if context.is_valid() && event.context.get("trace_id").is_none() {
+                event.context = event.context.with("trace_id", context.trace_id());
+            }
+            event
+        }))
         .build()
         .scope();
     {
@@ -130,6 +139,8 @@ async fn writes_typed_events_and_isolates_oversized_integers() {
     let memory = Recorder::default();
     let scope = Emitter::builder()
         .source("service", "comments")
+        .source("node", u64::MAX)
+        .source("workers", json!({"ids": [0, i64::MAX, u64::MAX]}))
         .sink(sink.clone())
         .sink(memory.clone())
         .build()
@@ -145,7 +156,18 @@ async fn writes_typed_events_and_isolates_oversized_integers() {
     let rows = received.try_recv().unwrap();
     assert_eq!(rows.len(), 2);
     let originals = memory.take();
-    assert_eq!(rows[0], serde_json::to_value(&originals[0]).unwrap());
+    assert_eq!(rows[0]["source"]["node"], u64::MAX.to_string());
+    assert_eq!(
+        rows[0]["source"]["workers"]["ids"],
+        json!([0, i64::MAX, u64::MAX.to_string()])
+    );
+    assert_eq!(rows[1]["source"]["node"], u64::MAX.to_string());
+    assert_eq!(originals[0].source.configured_fields()["node"], u64::MAX);
+    assert_eq!(
+        originals[0].source.configured_fields()["workers"]["ids"][2],
+        u64::MAX
+    );
+    assert_eq!(rows[0]["body"], json!({"count": 1, "role": "owner"}));
     assert_eq!(rows[0]["source"]["service"], "comments");
     assert_eq!(rows[0]["context"]["post_id"], "P42");
     assert_eq!(
@@ -239,7 +261,11 @@ async fn reports_losses_without_replaying_ambiguous_batches_or_stopping() {
 #[tokio::test]
 async fn bounds_pending_bytes_and_finishes_after_a_cancelled_shutdown() {
     let (table, mut received) = receiver().await;
-    let sink = ScopeDBSink::new(table).unwrap();
+    let queue = QueueConfig {
+        max_buffered_bytes: 8 * 1024 * 1024,
+        ..QueueConfig::default()
+    };
+    let sink = ScopeDBSink::with_queue(table, queue).unwrap();
     let emitter = Emitter::builder().sink(sink.clone()).build();
     {
         let _emitter = emitter.bind();
@@ -257,7 +283,11 @@ async fn bounds_pending_bytes_and_finishes_after_a_cancelled_shutdown() {
 #[tokio::test]
 async fn a_full_stream_keeps_queued_events_and_drops_the_newest() {
     let (table, mut received) = receiver().await;
-    let sink = ScopeDBSink::new(table).unwrap();
+    let queue = QueueConfig {
+        max_queue_size: 2048,
+        ..QueueConfig::default()
+    };
+    let sink = ScopeDBSink::with_queue(table, queue).unwrap();
     let emitter = Emitter::builder().sink(sink.clone()).build();
     {
         let _emitter = emitter.bind();

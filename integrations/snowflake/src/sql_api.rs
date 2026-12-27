@@ -18,6 +18,7 @@ use std::thread;
 use std::time::Duration;
 use std::time::Instant;
 
+use monotelemetry_batch::write_error;
 use serde_json::Value;
 use ureq::Agent;
 use ureq::AsSendBody;
@@ -118,12 +119,6 @@ impl SqlApi {
         if status == StatusCode::OK && result["code"] == "090001" && result["sqlState"] == "00000" {
             return Ok(result);
         }
-        let kind = match status {
-            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => ErrorKind::PermissionDenied,
-            StatusCode::REQUEST_TIMEOUT => ErrorKind::TimedOut,
-            StatusCode::OK => ErrorKind::InvalidData,
-            _ => ErrorKind::Other,
-        };
         let code = result["code"]
             .as_str()
             .filter(|code| code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit()));
@@ -131,7 +126,7 @@ impl SqlApi {
             Some(code) => format!("Snowflake statement failed (HTTP {status}, code {code})"),
             None => format!("Snowflake statement failed (HTTP {status})"),
         };
-        Err(io::Error::new(kind, message))
+        Err(write_error(message))
     }
 
     fn send(

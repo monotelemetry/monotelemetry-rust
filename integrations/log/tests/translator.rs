@@ -19,14 +19,13 @@ use monotelemetry::Emitter;
 use monotelemetry::Event;
 use monotelemetry::FilterSink;
 use monotelemetry::Sink;
-use monotelemetry::Value;
 use monotelemetry_log::Translator;
 use monotelemetry_test::Recorder;
 
 struct Reentrant(Recorder);
 
 impl Sink for Reentrant {
-    fn emit(&self, event: &Event<'_>) {
+    fn emit(&self, event: Event) {
         self.0.emit(event);
         log::warn!(target: "db::pool", "nested");
     }
@@ -70,19 +69,19 @@ fn typed_records_respect_native_severity_name_and_context() {
     }
     let events = memory.take();
     assert_eq!(events.len(), 2);
-    assert_eq!(events[1].source["component"], "db::query");
+    assert_eq!(events[1].source.get_str("component").unwrap(), "db::query");
     assert_eq!(events[1].body["level"], "trace");
     let event = &events[0];
     assert_eq!(event.name, "log");
-    assert_eq!(event.source["component"], "db::pool");
+    assert_eq!(event.source.get_str("component").unwrap(), "db::pool");
     assert_eq!(event.body["level"], "warn");
     assert_eq!(event.context.get("request_id"), Some("req-42"));
-    assert_eq!(event.source["service"], "api");
+    assert_eq!(event.source.get_str("service").unwrap(), "api");
     assert_eq!(event.body["n"], 42);
     assert_eq!(event.body["message"], "structured");
     assert_eq!(event.body["ok"], false);
     assert_eq!(event.body["details"][1], 3);
-    assert_eq!(event.source["code_location"], "pool.rs:7");
+    assert_eq!(event.source.get_str("code_location").unwrap(), "pool.rs:7");
     assert!(!event.body.contains_key("target"));
     assert_eq!(event.body["code.file.path"], "shadowed.rs");
     assert_eq!(event.body["code.line.number"], 90);
@@ -107,10 +106,16 @@ fn file_and_line_are_independent() {
         );
     }
     let events = memory.take();
-    assert_eq!(events[0].source["code_location"], "pool.rs");
-    assert_eq!(events[1].source["code_location"], ":7");
+    assert_eq!(
+        events[0].source.get_str("code_location").unwrap(),
+        "pool.rs"
+    );
+    assert_eq!(events[1].source.get_str("code_location").unwrap(), ":7");
     assert!(events[2].source.is_empty());
-    assert_eq!(events[3].source["component"], "worker::pool");
+    assert_eq!(
+        events[3].source.get_str("component").unwrap(),
+        "worker::pool"
+    );
     assert_eq!(events[2].body["code.file.path"], "driver.rs");
 }
 
@@ -122,7 +127,10 @@ fn all_levels_reach_sinks_and_preserve_conflicting_fields() {
     {
         let _emitter = Emitter::builder()
             .sink(FilterSink::by_event(selected.clone(), |event| {
-                matches!(event.body.get("level"), Some(Value::Str("trace" | "warn")))
+                matches!(
+                    event.body.get("level").and_then(|v| v.as_str()),
+                    Some("trace" | "warn")
+                )
             }))
             .sink(memory.clone())
             .build()
@@ -197,7 +205,7 @@ fn filtering_and_formatting_cannot_emit_additional_events() {
     let emitter = Emitter::builder()
         .sink(FilterSink::by_event(memory.clone(), |event| {
             monotelemetry::event!("filtering");
-            event.source.get("component").and_then(|v| v.as_str()) != Some("ignored")
+            event.source.get_str("component") != Some("ignored")
         }))
         .build();
     {
@@ -213,7 +221,7 @@ fn filtering_and_formatting_cannot_emit_additional_events() {
     assert_eq!(events.len(), 2);
     assert_eq!(probe.0.get(), 4);
     assert_eq!(events[0].name, "log");
-    assert_eq!(events[0].source["component"], "db::pool");
+    assert_eq!(events[0].source.get_str("component").unwrap(), "db::pool");
     assert_eq!(events[0].body["message"], "pool ready");
     assert_eq!(events[0].body["status"], "ready");
     assert_eq!(events[1].name, "done");

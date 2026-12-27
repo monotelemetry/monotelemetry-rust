@@ -20,7 +20,7 @@ edition.workspace = true
 license.workspace = true
 readme.workspace = true
 repository.workspace = true
-rust-version.workspace = true
+rust-version = "1.95.0"
 
 [dependencies]
 axum = { workspace = true, features = ["http1", "tokio"] }
@@ -34,7 +34,7 @@ log = { workspace = true, features = ["kv", "std"] }
 monotelemetry = { workspace = true }
 monotelemetry-log = { workspace = true }
 monotelemetry-opentelemetry = { workspace = true }
-monotelemetry-propagation = { workspace = true, features = ["tower"] }
+monotelemetry-tower = { workspace = true }
 monotelemetry-tracing = { workspace = true }
 opentelemetry-otlp = { workspace = true, features = [
   "gzip-http",
@@ -58,16 +58,15 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 actix-web = { workspace = true, features = ["macros"] }
-awc = { workspace = true }
+http = { workspace = true }
+http-body = { workspace = true }
+http-body-util = { workspace = true }
+monotelemetry-actix = { workspace = true, features = ["awc"] }
 monotelemetry-opentelemetry = { workspace = true, features = ["trace"] }
-monotelemetry-propagation = { workspace = true, features = [
-  "actix",
-  "poem",
-  "reqwest",
-] }
+monotelemetry-poem = { workspace = true }
+monotelemetry-reqwest = { workspace = true }
 monotelemetry-test = { workspace = true }
 poem = { workspace = true, features = ["server"] }
-reqwest-middleware = { workspace = true }
 tokio-stream = { workspace = true, features = ["net"] }
 tonic = { workspace = true, features = ["router", "transport"] }
 tonic-health = { workspace = true }

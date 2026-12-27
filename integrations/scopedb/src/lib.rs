@@ -19,12 +19,12 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use monotelemetry::__private::warn;
-use monotelemetry::Drain;
-use monotelemetry::Event;
-use monotelemetry::Scope;
-use monotelemetry::Sink;
-use monotelemetry::Value;
+pub use monotelemetry_batch::QueueConfig;
+use monotelemetry_core::__private::warn;
+use monotelemetry_core::Drain;
+use monotelemetry_core::Event;
+use monotelemetry_core::Scope;
+use monotelemetry_core::Sink;
 pub use scopedb_client;
 use scopedb_client::AppendFailurePolicy;
 use scopedb_client::AppendOutcome;
@@ -42,13 +42,17 @@ pub struct ScopeDBSink {
 
 impl ScopeDBSink {
     pub fn new(table: Table) -> io::Result<Self> {
+        Self::with_queue(table, QueueConfig::default())
+    }
+
+    pub fn with_queue(table: Table, queue: QueueConfig) -> io::Result<Self> {
         let builder = table
             .append_stream()
             .failure_policy(AppendFailurePolicy::Continue)
             .max_batch_rows(256)
             .flush_interval(Duration::from_millis(200))
-            .channel_capacity(2048)
-            .max_buffered_bytes(8 * 1024 * 1024)
+            .channel_capacity(queue.max_queue_size)
+            .max_buffered_bytes(queue.max_buffered_bytes)
             .attempt_timeout(Duration::from_secs(5))
             .on_batch_failure(|failure| {
                 let reason = match failure.outcome {
@@ -118,28 +122,36 @@ impl Sink for ScopeDBSink {
         });
     }
 
-    fn emit(&self, event: &Event<'_>) {
-        let result = if event.body.iter().all(|(_, value)| match value {
-            Value::Uint(n) => i64::try_from(n).is_ok(),
-            Value::Object(_) | Value::Array(_) | Value::Serde(_) => false,
-            _ => true,
-        }) {
-            self.stream.try_send(event)
-        } else {
-            let mut row = event.to_owned();
-            for value in row.body.values_mut() {
+    fn emit(&self, mut row: Event) {
+        for value in row.body.values_mut() {
+            encode_integers(value);
+        }
+        if row.source.configured_fields().values().any(needs_encoding) {
+            for value in row.source.configured_values_mut() {
                 encode_integers(value);
             }
-            self.stream.try_send(&row)
-        };
-        if let Err(error) = result {
-            let reason = match error {
-                AppendTrySendError::BufferFull => "dropped an event because the queue is full",
-                AppendTrySendError::Closed => "dropped an event because the stream is closed",
-                _ => "dropped an invalid or oversized event",
-            };
-            warn("ScopeDB", reason);
         }
+        if let Err(error) = self.stream.try_send(&row) {
+            report_rejection(error);
+        }
+    }
+}
+
+fn report_rejection(error: AppendTrySendError) {
+    let reason = match error {
+        AppendTrySendError::BufferFull => "dropped an event because the queue is full",
+        AppendTrySendError::Closed => "dropped an event because the stream is closed",
+        _ => "dropped an invalid or oversized event",
+    };
+    warn("ScopeDB", reason);
+}
+
+fn needs_encoding(value: &Json) -> bool {
+    match value {
+        Json::Number(n) => n.is_u64() && !n.is_i64(),
+        Json::Array(values) => values.iter().any(needs_encoding),
+        Json::Object(fields) => fields.values().any(needs_encoding),
+        _ => false,
     }
 }
 

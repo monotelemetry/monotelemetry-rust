@@ -16,9 +16,10 @@ use std::pin::Pin;
 use std::task::Context;
 use std::task::Poll;
 
-use monotelemetry::scopes::Scope;
+use monotelemetry_core::Scope;
 
 pin_project_lite::pin_project! {
+    /// A response body polled and dropped in its request scope.
     pub struct ScopedBody<B> {
         scope: Scope,
         #[pin]
@@ -34,7 +35,6 @@ pin_project_lite::pin_project! {
     }
 }
 
-#[cfg(any(feature = "tower", feature = "poem"))]
 impl<B: http_body::Body> http_body::Body for ScopedBody<B> {
     type Data = B::Data;
     type Error = B::Error;
@@ -60,29 +60,10 @@ impl<B: http_body::Body> http_body::Body for ScopedBody<B> {
 }
 
 impl<B> ScopedBody<B> {
-    pub fn new(scope: &impl AsRef<Scope>, body: B) -> Self {
+    pub(crate) fn new(scope: &Scope, body: B) -> Self {
         Self {
-            scope: scope.as_ref().clone(),
+            scope: scope.clone(),
             inner: Some(body),
         }
-    }
-}
-
-#[cfg(feature = "actix")]
-impl<B: actix_http::body::MessageBody> actix_http::body::MessageBody for ScopedBody<B> {
-    type Error = B::Error;
-
-    fn size(&self) -> actix_http::body::BodySize {
-        let _guard = self.scope.enter();
-        self.inner.as_ref().unwrap().size()
-    }
-
-    fn poll_next(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Option<Result<actix_web::web::Bytes, Self::Error>>> {
-        let this = self.project();
-        let _guard = this.scope.enter();
-        this.inner.as_pin_mut().unwrap().poll_next(cx)
     }
 }

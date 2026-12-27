@@ -15,7 +15,6 @@
 use monotelemetry::Drain;
 use monotelemetry::Emitter;
 use monotelemetry::Event;
-use monotelemetry::Fields;
 use monotelemetry::FilterSink;
 use monotelemetry::Scope;
 use monotelemetry::Sink;
@@ -28,21 +27,11 @@ impl<S: Sink> Sink for Redact<S> {
         self.0.enabled(name)
     }
 
-    fn emit(&self, event: &Event<'_>) {
-        if event.body.get("authorization").is_none() {
-            self.0.emit(event);
-            return;
+    fn emit(&self, mut event: Event) {
+        if let Some(secret) = event.body.get_mut("authorization") {
+            *secret = "[REDACTED]".into();
         }
-        let mut fields: Vec<_> = event.body.iter().collect();
-        for (key, value) in &mut fields {
-            if *key == "authorization" {
-                *value = "[REDACTED]".into();
-            }
-        }
-        self.0.emit(&Event {
-            body: Fields(&fields),
-            ..event.clone()
-        });
+        self.0.emit(event);
     }
 
     fn drain<'a>(&'a self, drain: &mut Drain<'a>) {

@@ -23,8 +23,6 @@ use monotelemetry::Emitter;
 use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
 use monotelemetry::TerminalSink;
-use monotelemetry_propagation::client_layer;
-use monotelemetry_propagation::server_layer;
 use monotelemetry_test::Recorder;
 use tokio::net::TcpListener;
 use tower::ServiceBuilder;
@@ -46,15 +44,21 @@ async fn main() -> Result<(), tower::BoxError> {
         .sink(TerminalSink::new())
         .sink(sent.clone())
         .build();
+    let propagation = monotelemetry_tower::propagate();
     let app = Router::new()
         .route("/notify/{recipient_id}", post(notify))
-        .layer(server_layer(notifications.scope()));
+        .layer(
+            propagation
+                .clone()
+                .with_scope(notifications.scope())
+                .server_layer(),
+        );
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
     let server = tokio::spawn(async move { axum::serve(listener, app).await });
 
     let client = ServiceBuilder::new()
-        .layer(client_layer())
+        .layer(propagation.client_layer())
         .buffer(16)
         .service(Client::builder(TokioExecutor::new()).build_http::<Body>());
     let comment = Scope::current()
@@ -87,8 +91,8 @@ async fn main() -> Result<(), tower::BoxError> {
     assert_eq!(events.len(), recipients.len());
     for (event, recipient_id) in events.iter().zip(recipients) {
         assert_eq!(event.name, "notification.sent");
-        assert_eq!(event.source["service"], "notifications");
-        assert_eq!(&event.context, comment.context());
+        assert_eq!(event.source.get_str("service").unwrap(), "notifications");
+        assert_eq!(event.context, comment.context());
         assert_eq!(event.body.len(), 1);
         assert_eq!(event.body["recipient_id"], recipient_id);
     }

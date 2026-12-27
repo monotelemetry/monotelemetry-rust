@@ -14,7 +14,7 @@
 
 [package]
 name = "monotelemetry-opentelemetry"
-version.workspace = true
+version = "0.0.1"
 
 description = "Capture OpenTelemetry spans and export MonoTelemetry events as log records."
 documentation = "https://docs.rs/monotelemetry-opentelemetry"
@@ -42,13 +42,14 @@ rustdoc-args = ["--cfg", "docsrs"]
 trace = ["opentelemetry_sdk/trace"]
 
 [dependencies]
-monotelemetry = { workspace = true }
+monotelemetry-core = { workspace = true }
 opentelemetry = { workspace = true, features = ["trace"] }
 opentelemetry_sdk = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]
 log = { workspace = true }
+monotelemetry = { workspace = true }
 monotelemetry-log = { workspace = true }
 monotelemetry-test = { workspace = true }
 opentelemetry-otlp = { workspace = true, features = [

@@ -18,8 +18,10 @@ use log::Log as _;
 use monotelemetry::Emitter;
 use monotelemetry::Event;
 use monotelemetry::Fields;
+use monotelemetry::MapSink;
 use monotelemetry::Scope;
 use monotelemetry::Sink;
+use monotelemetry::TraceContext;
 use monotelemetry::Value;
 use monotelemetry_opentelemetry::OpenTelemetrySink;
 use monotelemetry_test::Recorder;
@@ -633,14 +635,14 @@ fn rewritten_logs_only_export_the_remaining_error_field() {
     struct Filter(OpenTelemetrySink);
 
     impl Sink for Filter {
-        fn emit(&self, event: &Event<'_>) {
+        fn emit(&self, event: Event) {
             let fields = [
                 ("other", Value::Str("unrelated")),
                 ("err", Value::Str("filtered")),
             ];
             for body in [&fields[..], &fields[..1]] {
-                self.0.emit(&Event {
-                    body: Fields(body),
+                self.0.emit(Event {
+                    body: Fields(body).into(),
                     ..event.clone()
                 });
             }
@@ -678,4 +680,77 @@ fn rewritten_logs_only_export_the_remaining_error_field() {
     );
     assert!(!attributes(&logs[1].record).contains_key("exception.message"));
     provider.shutdown().unwrap();
+}
+
+#[test]
+fn an_application_event_named_span_event_keeps_its_own_body() {
+    let records = capture(|ctx| {
+        ctx.emit("span.event", Fields(&[("event_name", "user".into())]));
+    });
+    let record = &records[0];
+    assert_eq!(record.event_name(), Some("span.event"));
+    assert_eq!(record.body(), Some(&AnyValue::from("span.event")));
+    assert_eq!(group(record, "body")["event_name"], AnyValue::from("user"));
+}
+
+#[test]
+fn mapping_preserves_literal_names_for_opentelemetry() {
+    let exporter = InMemoryLogExporter::default();
+    let provider = SdkLoggerProvider::builder()
+        .with_simple_exporter(exporter.clone())
+        .build();
+    let sink = MapSink::new(OpenTelemetrySink::new(provider), |mut event| {
+        if event.name == "internal" {
+            event.name = "public";
+        }
+        event
+    });
+    let emitter = Emitter::builder().sink(sink).build();
+    monotelemetry::event!(emitter, "comment.posted");
+    monotelemetry::event!(emitter, "internal");
+    let logs = exporter.get_emitted_logs().unwrap();
+    assert_eq!(logs[0].record.event_name(), Some("comment.posted"));
+    assert_eq!(logs[1].record.event_name(), Some("public"));
+}
+
+#[test]
+fn trace_id_sinks_fill_missing_ids_in_delivery_order() {
+    let provider = SdkTracerProvider::builder().build();
+    let span = provider.tracer("app").start("job");
+    let local = span.span_context().trace_id().to_string();
+    let _active = opentelemetry::Context::current_with_span(span).attach();
+    let parent = "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01";
+    let remote = TraceContext::from_headers(parent, None).unwrap();
+    let plain = Recorder::default();
+    let mtel = Recorder::default();
+    let otel = Recorder::default();
+    let app = Emitter::builder()
+        .sink(plain.clone())
+        .sink(monotelemetry::TraceIdSink::new(
+            monotelemetry_opentelemetry::TraceIdSink::new(mtel.clone()),
+        ))
+        .sink(monotelemetry_opentelemetry::TraceIdSink::new(
+            monotelemetry::TraceIdSink::new(otel.clone()),
+        ))
+        .build();
+    let _guard = app.bind();
+    monotelemetry::event!("scheduled");
+    let _scope = Scope::current().with_trace_context(remote).enter();
+    monotelemetry::event!("received");
+    let _empty = Scope::current().with("trace_id", "").enter();
+    monotelemetry::event!("explicit");
+    for (sink, expected) in [
+        (plain, [None, None, Some("")]),
+        (mtel, [Some(local.as_str()), Some(&parent[3..35]), Some("")]),
+        (otel, [Some(local.as_str()), Some(local.as_str()), Some("")]),
+    ] {
+        let events = sink.take();
+        assert_eq!(
+            events
+                .iter()
+                .map(|e| e.context.get("trace_id"))
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
 }

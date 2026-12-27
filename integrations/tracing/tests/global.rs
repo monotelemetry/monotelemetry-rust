@@ -14,7 +14,6 @@
 
 use monotelemetry::Emitter;
 use monotelemetry::FilterSink;
-use monotelemetry::Value;
 use monotelemetry_test::Recorder;
 use monotelemetry_tracing::Translator;
 use tracing_log::LogTracer;
@@ -32,9 +31,12 @@ fn only_name_filters_skip_evaluation_and_forwarded_logs_arrive_once() {
                 let _span = tracing::info_span!("filter").entered();
                 tracing::warn!(target: "storage", "filtering");
                 matches!(
-                    event.source.get("component").and_then(|v| v.as_str()),
+                    event.source.get_str("component"),
                     Some("storage" | "storage::retry")
-                ) && matches!(event.body.get("level"), Some(Value::Str("warn")))
+                ) && matches!(
+                    event.body.get("level").and_then(|v| v.as_str()),
+                    Some("warn")
+                )
             },
         ))
         .build();
@@ -58,15 +60,14 @@ fn only_name_filters_skip_evaluation_and_forwarded_logs_arrive_once() {
     let events = memory.take();
     assert_eq!(events.len(), 2);
     for event in &events {
-        assert_eq!(event.source["service"], "api");
+        assert_eq!(event.source.get_str("service").unwrap(), "api");
         assert_eq!(event.context.get("request_id"), Some("req-42"));
         assert_eq!(event.body["level"], "warn");
         assert_eq!(event.body["tenant"], "acme");
         assert_eq!(event.body["phase"], "commit");
         let line = event
             .source
-            .get("code_location")
-            .and_then(|v| v.as_str())
+            .get_str("code_location")
             .unwrap()
             .strip_prefix(concat!(file!(), ":"))
             .unwrap();
@@ -77,9 +78,12 @@ fn only_name_filters_skip_evaluation_and_forwarded_logs_arrive_once() {
         assert!(!event.body.contains_key("callsite"));
     }
     assert_eq!(events[0].name, "retry");
-    assert_eq!(events[0].source["component"], "storage");
+    assert_eq!(events[0].source.get_str("component").unwrap(), "storage");
     assert_eq!(events[1].name, "log");
-    assert_eq!(events[1].source["component"], "storage::retry");
+    assert_eq!(
+        events[1].source.get_str("component").unwrap(),
+        "storage::retry"
+    );
     assert_eq!(events[0].body["attempt"], 2);
     assert_eq!(events[0].body["message"], "retry");
     assert_eq!(events[1].body["message"], "reconnect");

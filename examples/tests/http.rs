@@ -23,7 +23,6 @@ use axum::routing::get;
 use monotelemetry::Emitter;
 use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
-use monotelemetry_propagation::Propagator;
 use monotelemetry_test::Recorder;
 use tokio_stream::StreamExt;
 use tower::ServiceBuilder;
@@ -55,9 +54,11 @@ async fn response_frames_and_cancellation_keep_the_request_scope() {
         .source("service", "comments")
         .sink(events.clone())
         .build();
-    let app = Router::new()
-        .route("/", get(watch))
-        .layer(Propagator::new().server_layer(service.scope()));
+    let app = Router::new().route("/", get(watch)).layer(
+        monotelemetry_tower::propagate()
+            .with_scope(service.scope())
+            .server_layer(),
+    );
     let request = Request::get("/")
         .header("baggage", "comment_id=C9,other=shared")
         .body(Body::empty())
@@ -80,7 +81,7 @@ async fn response_frames_and_cancellation_keep_the_request_scope() {
         .zip(["watch.opened", "watch.sent", "watch.closed"])
     {
         assert_eq!(event.name, name);
-        assert_eq!(event.source["service"], "comments");
+        assert_eq!(event.source.get_str("service").unwrap(), "comments");
         assert_eq!(event.context.get("comment_id"), Some("C9"));
         assert_eq!(event.context.get("other"), Some("shared"));
         assert_eq!(event.context.len(), 2);
@@ -89,7 +90,7 @@ async fn response_frames_and_cancellation_keep_the_request_scope() {
 
 #[tokio::test]
 async fn client_injects_before_the_buffer_dispatches_to_a_worker() {
-    let propagation = Propagator::new();
+    let propagation = monotelemetry_tower::propagate();
     let echo = service_fn(|request: Request<()>| async move {
         let stream = tokio_stream::once(()).map(|()| {
             Ok::<_, Infallible>(
@@ -116,7 +117,7 @@ async fn client_injects_before_the_buffer_dispatches_to_a_worker() {
     for (response, id) in [(a.unwrap(), "C9"), (b.unwrap(), "C10")] {
         assert_eq!(
             response.headers()["baggage"],
-            format!("comment_id={id},user_id=U7")
+            format!("user_id=U7,comment_id={id}")
         );
         let body = Body::new(response.into_body());
         assert_eq!(to_bytes(body, 64).await.unwrap(), id);
@@ -135,6 +136,6 @@ async fn client_injects_before_the_buffer_dispatches_to_a_worker() {
     }
     assert_eq!(
         buffered.oneshot(request).await.unwrap().headers()["baggage"],
-        "comment_id=C11,user_id=U7"
+        "user_id=U7,comment_id=C11"
     );
 }

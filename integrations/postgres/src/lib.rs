@@ -18,10 +18,13 @@ use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
-use monotelemetry::Drain;
-use monotelemetry::Event;
-use monotelemetry::Sink;
 use monotelemetry_batch::Batch;
+pub use monotelemetry_batch::QueueConfig;
+use monotelemetry_batch::write_error;
+use monotelemetry_core::__private::warn;
+use monotelemetry_core::Drain;
+use monotelemetry_core::Event;
+use monotelemetry_core::Sink;
 use pqb::query::Insert;
 use serde_json::Value;
 pub use sqlx;
@@ -29,6 +32,7 @@ use sqlx::AssertSqlSafe;
 use sqlx::PgPool;
 use sqlx::types::Json;
 use tokio::runtime::Handle;
+use tokio::time::sleep;
 use tokio::time::timeout;
 
 #[derive(Clone)]
@@ -38,14 +42,36 @@ pub struct PostgresSink {
 
 impl PostgresSink {
     pub fn new(pool: PgPool, table: &str) -> io::Result<Self> {
+        Self::with_queue(pool, table, QueueConfig::default())
+    }
+
+    pub fn with_queue(pool: PgPool, table: &str, queue: QueueConfig) -> io::Result<Self> {
         let sql = insert_sql(table)?;
         let runtime = Handle::try_current().map_err(io::Error::other)?;
-        let batch = Batch::new("PostgresSink", move |events| {
+        let batch = Batch::with_queue("PostgresSink", queue, move |events| {
             const TIMEOUT: Duration = Duration::from_secs(10);
             let result = runtime
                 .block_on(async {
-                    let insert = sqlx::query(AssertSqlSafe(sql.clone())).bind(Json(events));
-                    timeout(TIMEOUT, insert.execute(&pool)).await
+                    timeout(TIMEOUT, async {
+                        let insert = || {
+                            sqlx::query(AssertSqlSafe(sql.clone()))
+                                .bind(Json(events))
+                                .execute(&pool)
+                        };
+                        let mut result = insert().await;
+                        for delay in [50, 200] {
+                            let Err(sqlx::Error::Database(db)) = &result else {
+                                break;
+                            };
+                            if !matches!(db.code().as_deref(), Some("40001" | "40P01")) {
+                                break;
+                            }
+                            sleep(Duration::from_millis(delay)).await;
+                            result = insert().await;
+                        }
+                        result
+                    })
+                    .await
                 })
                 .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "PostgreSQL write timed out"))?
                 .map_err(|error| {
@@ -53,6 +79,8 @@ impl PostgresSink {
                         sqlx::Error::PoolClosed => "connection pool is closed",
                         sqlx::Error::PoolTimedOut => "connection pool timed out",
                         sqlx::Error::Database(db) => match db.code().as_deref() {
+                            Some("40001") => "serialization failure after retries, SQLSTATE 40001",
+                            Some("40P01") => "deadlock after retries, SQLSTATE 40P01",
                             Some("42P01") => "table does not exist",
                             Some("42703") => "column does not exist",
                             Some("42501") => "permission denied",
@@ -60,10 +88,10 @@ impl PostgresSink {
                         },
                         _ => "PostgreSQL connection or query failed",
                     };
-                    io::Error::other(reason)
+                    write_error(reason)
                 })?;
             if result.rows_affected() != events.len() as u64 {
-                return Err(io::Error::other("PostgreSQL did not insert the full batch"));
+                return Err(write_error("PostgreSQL did not insert the full batch"));
             }
             Ok(())
         })?;
@@ -84,19 +112,32 @@ impl Sink for PostgresSink {
         self.batch.drain(drain);
     }
 
-    fn emit(&self, event: &Event<'_>) {
-        self.batch.emit_checked(event, |row| {
-            !row.name.contains('\0')
-                && row
-                    .context
-                    .iter()
-                    .all(|(key, value)| !key.contains('\0') && !value.contains('\0'))
-                && row
-                    .body
-                    .iter()
-                    .chain(&row.source)
-                    .all(|(key, value)| !key.contains('\0') && !has_nul(value))
-        });
+    fn emit(&self, event: Event) {
+        if event.name.contains('\0')
+            || event.source.callsite().any(|(_, text)| text.contains('\0'))
+            || event
+                .context
+                .iter()
+                .any(|(key, value)| key.contains('\0') || value.contains('\0'))
+            || event
+                .body
+                .iter()
+                .chain(
+                    event
+                        .source
+                        .configured_fields()
+                        .iter()
+                        .map(|(k, v)| (k.as_str(), v)),
+                )
+                .any(|(key, value)| key.contains('\0') || has_nul(value))
+        {
+            warn(
+                "PostgresSink",
+                "dropped an invalid event (NUL in JSON string)",
+            );
+            return;
+        }
+        self.batch.emit(event);
     }
 }
 

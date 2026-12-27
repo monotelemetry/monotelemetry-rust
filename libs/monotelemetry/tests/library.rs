@@ -17,9 +17,9 @@ use monotelemetry::Emitter;
 use monotelemetry_test::Recorder;
 
 mod library {
-    use monotelemetry::Context;
-    use monotelemetry::Fields;
-    use monotelemetry::Scope;
+    use monotelemetry_core::Context;
+    use monotelemetry_core::Fields;
+    use monotelemetry_core::Scope;
 
     pub fn record() {
         Scope::current().emit("library.called", Fields(&[]));

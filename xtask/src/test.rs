@@ -38,6 +38,9 @@ impl CommandTest {
             run_command(make_package_no_default_test_cmd(&pkg, self.no_capture));
         }
         run_command(make_all_features_test_cmd(self.no_capture, &self.exclude));
+        if self.exclude.iter().any(|pkg| pkg == "examples") {
+            return;
+        }
         for example in example_names() {
             run_command(make_example_cmd(&example));
         }

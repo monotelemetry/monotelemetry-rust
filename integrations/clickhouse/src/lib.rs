@@ -20,10 +20,12 @@ use std::time::Duration;
 pub use clickhouse;
 use clickhouse::Client;
 use clickhouse::error::Error;
-use monotelemetry::Drain;
-use monotelemetry::Event;
-use monotelemetry::Sink;
 use monotelemetry_batch::Batch;
+pub use monotelemetry_batch::QueueConfig;
+use monotelemetry_batch::write_error;
+use monotelemetry_core::Drain;
+use monotelemetry_core::Event;
+use monotelemetry_core::Sink;
 use tokio::runtime::Builder;
 
 #[derive(Clone)]
@@ -33,6 +35,10 @@ pub struct ClickHouseSink {
 
 impl ClickHouseSink {
     pub fn new(client: Client, table: &str) -> io::Result<Self> {
+        Self::with_queue(client, table, QueueConfig::default())
+    }
+
+    pub fn with_queue(client: Client, table: &str, queue: QueueConfig) -> io::Result<Self> {
         if table.is_empty()
             || table.as_bytes()[0].is_ascii_digit()
             || !table
@@ -57,7 +63,7 @@ impl ClickHouseSink {
             .with_setting("input_format_json_try_infer_numbers_from_strings", "0")
             .with_setting("input_format_json_read_bools_as_numbers", "0");
         let mut runtime = None;
-        let batch = Batch::new("ClickHouseSink", move |events| {
+        let batch = Batch::with_queue("ClickHouseSink", queue, move |events| {
             const TIMEOUT: Duration = Duration::from_secs(5);
             const INSERT: &str = "INSERT INTO {table:Identifier} (time, name, body, source, context) \
                                   FORMAT JSONEachRow";
@@ -95,7 +101,7 @@ impl Sink for ClickHouseSink {
         self.batch.drain(drain);
     }
 
-    fn emit(&self, event: &Event<'_>) {
+    fn emit(&self, event: Event) {
         self.batch.emit(event);
     }
 }
@@ -108,14 +114,14 @@ fn insert_error(error: Error) -> io::Error {
                 && let Some((code, _)) = code.split_once('.')
                 && let Ok(code) = code.parse::<u32>()
             {
-                return io::Error::other(format!("ClickHouse rejected insert (code {code})"));
+                return write_error(format!("ClickHouse rejected insert (code {code})"));
             }
-            io::Error::other("ClickHouse rejected insert")
+            write_error("ClickHouse rejected insert")
         }
         Error::InvalidParams(_) => io::Error::new(
             io::ErrorKind::InvalidInput,
             "invalid ClickHouse connection parameters",
         ),
-        _ => io::Error::other("ClickHouse insert failed"),
+        _ => write_error("ClickHouse insert failed"),
     }
 }

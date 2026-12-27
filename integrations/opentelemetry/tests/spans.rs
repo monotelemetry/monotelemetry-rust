@@ -133,9 +133,10 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
     assert_eq!(events[3].name, "span.started");
     assert_eq!(events[0].name, "span.started");
     assert_eq!(events[2].name, "span.ended");
-    assert_eq!(events[4].name, "log");
-    assert_eq!(events[4].body["level"], "error");
-    assert_eq!(events[4].body["message"], "queued");
+    assert_eq!(events[4].name, "span.event");
+    assert_eq!(events[4].body["event_name"], "log");
+    assert_eq!(events[4].body["attributes"]["level"], "error");
+    assert_eq!(events[4].body["attributes"]["message"], "queued");
     assert_eq!(events[5].name, "span.ended");
     assert_eq!(events[4].context.get("post_id"), Some("P42"));
     assert_eq!(events[0].body["kind"], "client");
@@ -143,8 +144,12 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
     assert_eq!(events[2].body["trace_flags"], trace.trace_flags().to_u8());
     assert_eq!(events[0].body["parent_span_id"], parent_id);
     assert_eq!(events[0].body["attributes"]["table"], "comments");
-    assert_eq!(events[1].name, "comment.posted");
-    assert_eq!(events[1].body["mentions"], serde_json::json!([1, 2]));
+    assert_eq!(events[1].name, "span.event");
+    assert_eq!(events[1].body["event_name"], "comment.posted");
+    assert_eq!(
+        events[1].body["attributes"]["mentions"],
+        serde_json::json!([1, 2])
+    );
     assert_eq!(events[2].body["span_name"], "insert");
     assert_eq!(events[2].body["attributes"]["rows"], 0);
     assert_eq!(events[2].body["status"], "error");
@@ -175,7 +180,10 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
     assert!(!attrs(4).keys().any(|key| key.starts_with("body.")));
     assert_eq!(attrs(4)["source.service"], &AnyValue::from("comments"));
     assert_eq!(events[2].body["attributes"]["body"], "reserved");
-    assert_eq!(events[4].source["code_location"], "src/lib.rs:44");
+    assert_eq!(
+        events[4].source.get_str("code_location").unwrap(),
+        "src/lib.rs:44"
+    );
     assert_eq!(attrs(4)["level"], &AnyValue::from("error"));
     assert_eq!(attrs(4)["message"], &AnyValue::from("queued"));
     assert_eq!(attrs(4)["exception.type"], &AnyValue::from("QueueFull"));
@@ -183,7 +191,7 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
     assert_eq!(attrs(4)["code.line.number"], &AnyValue::Int(44));
     assert!(!attrs(4).contains_key("error.type"));
     for (i, time) in [(0, start), (1, at), (2, end)] {
-        assert_eq!(events[i].source["component"], "publish");
+        assert_eq!(events[i].source.get_str("component").unwrap(), "publish");
         assert_eq!(events[i].context.get("user_id"), Some("U7"));
         assert!(!attrs(i).contains_key("context.trace_id"));
         assert!(!attrs(i).contains_key("context.span_id"));
@@ -219,14 +227,16 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
         assert_eq!(linked.span_id.to_string(), parent_id);
         assert!(record.severity_number().is_none());
         assert!(record.severity_text().is_none());
-        assert_eq!(record.body(), Some(&AnyValue::from(events[i].name.clone())));
+        assert_eq!(record.event_name(), Some(events[i].name));
+        let body = if i == 4 { "log" } else { events[i].name };
+        assert_eq!(record.body(), Some(&AnyValue::from(body)));
     }
     provider.shutdown().unwrap();
     logs.shutdown().unwrap();
 }
 
 #[test]
-fn dynamic_span_event_names_keep_colliding_attributes_separate() {
+fn span_events_keep_their_original_names_separate_from_attributes() {
     let exporter = InMemoryLogExporter::default();
     let logs = SdkLoggerProvider::builder()
         .with_simple_exporter(exporter.clone())
@@ -249,28 +259,28 @@ fn dynamic_span_event_names_keep_colliding_attributes_separate() {
             String::from("job.sent"),
             vec![KeyValue::new("event_name", "from-user")],
         );
-        span.add_event(
-            String::from("job.queued"),
-            vec![KeyValue::new("count", 1_i64)],
-        );
+        span.add_event("job.sent", vec![KeyValue::new("count", 1_i64)]);
         span.end();
     }
     let events = memory.take();
-    assert_eq!(events[1].body["event_name"], "from-user");
-    assert_eq!(events[1].name, "job.sent");
-    assert_eq!(events[2].name, "job.queued");
-    assert!(!events[2].body.contains_key("event_name"));
-    assert_eq!(events[2].body["count"], 1);
+    for event in &events[1..=2] {
+        assert_eq!(event.name, "span.event");
+        assert_eq!(event.body["event_name"], "job.sent");
+    }
+    assert_eq!(events[1].body["attributes"]["event_name"], "from-user");
+    assert_eq!(events[2].body["attributes"]["count"], 1);
     let rows = exporter.get_emitted_logs().unwrap();
     assert_eq!(rows.len(), 4);
+    for row in &rows[1..=2] {
+        assert_eq!(row.record.event_name(), Some("span.event"));
+        assert_eq!(row.record.body(), Some(&AnyValue::from("job.sent")));
+    }
     let sent = &rows[1].record;
-    assert_eq!(sent.event_name(), Some("span.event"));
     let attrs: std::collections::HashMap<_, _> = sent
         .attributes_iter()
         .map(|(k, v)| (k.as_str(), v))
         .collect();
     assert_eq!(attrs["event_name"], &AnyValue::from("from-user"));
-    assert_eq!(sent.body(), Some(&AnyValue::from("job.sent")));
     assert!(!attrs.contains_key("body.event_name"));
     assert!(!attrs.contains_key("body.attributes"));
     assert!(

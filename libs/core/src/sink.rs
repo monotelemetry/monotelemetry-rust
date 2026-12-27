@@ -16,6 +16,7 @@ use std::fmt::Display;
 use std::future::poll_fn;
 use std::io;
 use std::io::Write as _;
+use std::ops::Deref;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -27,6 +28,10 @@ use crate::Event;
 use crate::Scope;
 
 pub fn warn(sink: &str, message: impl Display) {
+    warn_with_detail(sink, message, "");
+}
+
+pub fn warn_with_detail(sink: &str, message: impl Display, detail: impl Display) {
     static RECENT: Mutex<Vec<(String, Instant)>> = Mutex::new(Vec::new());
     let line = format!("MonoTelemetry: {sink} {message}");
     let Ok(mut recent) = RECENT.lock() else {
@@ -41,14 +46,14 @@ pub fn warn(sink: &str, message: impl Display) {
     }
     recent.push((line.clone(), Instant::now()));
     drop(recent);
-    let _ = writeln!(io::stderr().lock(), "{line}");
+    let _ = writeln!(io::stderr().lock(), "{line}{detail}");
 }
 
 #[derive(Default)]
 pub struct Route(SmallVec<[usize; 4]>);
 
 impl Route {
-    pub fn select(&mut self, sinks: &[Box<dyn Sink>], name: &str) -> bool {
+    pub(crate) fn select(&mut self, sinks: &[impl Deref<Target = dyn Sink>], name: &str) -> bool {
         for (index, sink) in sinks.iter().enumerate() {
             if sink.select(name, self) {
                 self.0.push(index);
@@ -58,15 +63,19 @@ impl Route {
         false
     }
 
-    pub fn deliver(&mut self, sinks: &[Box<dyn Sink>], event: &Event<'_>) {
-        if let Some(index) = self.0.pop() {
-            sinks[index].deliver(event, self);
-            for sink in &sinks[index + 1..] {
-                if sink.select(&event.name, self) {
-                    sink.deliver(event, self);
-                }
+    pub(crate) fn deliver(&mut self, sinks: &[impl Deref<Target = dyn Sink>], event: Event) {
+        let Some(mut index) = self.0.pop() else {
+            return;
+        };
+        for next in index + 1..sinks.len() {
+            let mut route = Self::default();
+            if sinks[next].select(event.name, &mut route) {
+                sinks[index].deliver(event.clone(), self);
+                *self = route;
+                index = next;
             }
         }
+        sinks[index].deliver(event, self);
     }
 }
 
@@ -105,7 +114,7 @@ pub trait Sink: Send + Sync + 'static {
         true
     }
 
-    fn emit(&self, event: &Event<'_>);
+    fn emit(&self, event: Event);
 
     #[doc(hidden)]
     fn select(&self, name: &str, _route: &mut Route) -> bool {
@@ -113,11 +122,50 @@ pub trait Sink: Send + Sync + 'static {
     }
 
     #[doc(hidden)]
-    fn deliver(&self, event: &Event<'_>, _route: &mut Route) {
+    fn deliver(&self, event: Event, _route: &mut Route) {
         self.emit(event);
     }
 
     fn drain<'a>(&'a self, _drain: &mut Drain<'a>) {}
+}
+
+#[derive(Clone, Debug)]
+pub struct TraceIdSink<S>(S);
+
+impl<S: Sink> TraceIdSink<S> {
+    pub fn new(sink: S) -> Self {
+        Self(sink)
+    }
+
+    fn enrich(event: &mut Event) {
+        if let Some(trace) = Scope::current().trace_context() {
+            event.add_context("trace_id", trace.trace_id());
+        }
+    }
+}
+
+impl<S: Sink> Sink for TraceIdSink<S> {
+    fn enabled(&self, name: &str) -> bool {
+        self.0.enabled(name)
+    }
+
+    fn select(&self, name: &str, route: &mut Route) -> bool {
+        self.0.select(name, route)
+    }
+
+    fn emit(&self, mut event: Event) {
+        Self::enrich(&mut event);
+        self.0.emit(event);
+    }
+
+    fn deliver(&self, mut event: Event, route: &mut Route) {
+        Self::enrich(&mut event);
+        self.0.deliver(event, route);
+    }
+
+    fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
+        self.0.drain(drain);
+    }
 }
 
 impl<S: Sink + ?Sized> Sink for Arc<S> {
@@ -125,7 +173,7 @@ impl<S: Sink + ?Sized> Sink for Arc<S> {
         (**self).enabled(name)
     }
 
-    fn emit(&self, event: &Event<'_>) {
+    fn emit(&self, event: Event) {
         (**self).emit(event);
     }
 
@@ -133,7 +181,7 @@ impl<S: Sink + ?Sized> Sink for Arc<S> {
         (**self).select(name, route)
     }
 
-    fn deliver(&self, event: &Event<'_>, route: &mut Route) {
+    fn deliver(&self, event: Event, route: &mut Route) {
         (**self).deliver(event, route);
     }
 
@@ -147,7 +195,7 @@ impl<S: Sink + ?Sized> Sink for Box<S> {
         (**self).enabled(name)
     }
 
-    fn emit(&self, event: &Event<'_>) {
+    fn emit(&self, event: Event) {
         (**self).emit(event);
     }
 
@@ -155,11 +203,64 @@ impl<S: Sink + ?Sized> Sink for Box<S> {
         (**self).select(name, route)
     }
 
-    fn deliver(&self, event: &Event<'_>, route: &mut Route) {
+    fn deliver(&self, event: Event, route: &mut Route) {
         (**self).deliver(event, route);
     }
 
     fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
         (**self).drain(drain);
+    }
+}
+
+impl<A: Sink, B: Sink> Sink for (A, B) {
+    fn enabled(&self, name: &str) -> bool {
+        self.0.enabled(name) || self.1.enabled(name)
+    }
+
+    fn emit(&self, event: Event) {
+        let mut route = Route::default();
+        if self.select(event.name, &mut route) {
+            self.deliver(event, &mut route);
+        }
+    }
+
+    fn select(&self, name: &str, route: &mut Route) -> bool {
+        route.select(&[&self.0 as &dyn Sink, &self.1], name)
+    }
+
+    fn deliver(&self, event: Event, route: &mut Route) {
+        route.deliver(&[&self.0 as &dyn Sink, &self.1], event);
+    }
+
+    fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
+        self.0.drain(drain);
+        self.1.drain(drain);
+    }
+}
+
+impl Sink for Vec<Box<dyn Sink>> {
+    fn enabled(&self, name: &str) -> bool {
+        self.iter().any(|sink| sink.enabled(name))
+    }
+
+    fn emit(&self, event: Event) {
+        let mut route = Route::default();
+        if self.select(event.name, &mut route) {
+            self.deliver(event, &mut route);
+        }
+    }
+
+    fn select(&self, name: &str, route: &mut Route) -> bool {
+        route.select(self, name)
+    }
+
+    fn deliver(&self, event: Event, route: &mut Route) {
+        route.deliver(self, event);
+    }
+
+    fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
+        for sink in self {
+            sink.drain(drain);
+        }
     }
 }

@@ -16,12 +16,11 @@ use std::borrow::Cow;
 use std::fmt;
 
 use baggage::Baggage;
-use scopes::Key;
 use scopes::ScopeGuard;
 use serde::Deserialize;
 use serde::Serialize;
 
-pub static CONTEXT: Key<Context> = Key::new();
+use crate::scope::CONTEXT;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(transparent)]

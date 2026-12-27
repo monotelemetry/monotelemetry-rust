@@ -15,9 +15,10 @@
 use std::io;
 
 use monotelemetry::Emitter;
-use monotelemetry::OwnedEvent;
+use monotelemetry::Timestamp;
 use monotelemetry_postgres::PostgresSink;
 use monotelemetry_postgres::sqlx;
+use serde_json::Value;
 use serde_json::json;
 use sqlx::AssertSqlSafe;
 use sqlx::PgPool;
@@ -86,16 +87,16 @@ async fn postgres_round_trip() {
         monotelemetry::event!("comment.posted", data = ["O'Brien 的评论", true, 42]);
     }
     sink.flush().await;
-    let Json(event): Json<OwnedEvent> =
-        sqlx::query_scalar("SELECT to_jsonb(e) FROM pg_temp.events e")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(event.name, "comment.posted");
-    assert_eq!(event.context.get("user_id"), Some("U7"));
-    assert_eq!(event.body["data"], json!(["O'Brien 的评论", true, 42]));
-    assert!(event.time.as_second() > 0);
-    assert_eq!(event.source["service"], "comments");
+    let Json(event): Json<Value> = sqlx::query_scalar("SELECT to_jsonb(e) FROM pg_temp.events e")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(event["name"], "comment.posted");
+    assert_eq!(event["context"]["user_id"], "U7");
+    assert_eq!(event["body"]["data"], json!(["O'Brien 的评论", true, 42]));
+    let time: Timestamp = event["time"].as_str().unwrap().parse().unwrap();
+    assert!(time.as_second() > 0);
+    assert_eq!(event["source"]["service"], "comments");
     {
         let _scope = scope.enter();
         for i in 0..300 {

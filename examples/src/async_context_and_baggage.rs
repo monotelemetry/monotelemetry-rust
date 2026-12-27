@@ -18,7 +18,7 @@ use monotelemetry::Emitter;
 use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
 use monotelemetry::TerminalSink;
-use monotelemetry_propagation::Propagator;
+use monotelemetry::propagation;
 use monotelemetry_test::Recorder;
 
 #[tokio::main(flavor = "current_thread")]
@@ -44,7 +44,7 @@ async fn main() {
     let events = output.take();
     assert_eq!(events.len(), 3);
     assert_eq!(events[0].name, "query.started");
-    assert_eq!(events[1].source["service"], "worker");
+    assert_eq!(events[1].source.get_str("service").unwrap(), "worker");
     assert_eq!(events[1].context.get("query_id"), Some("q42"));
     assert_eq!(events[1].context.get("partition_id"), Some("scan-7"));
     assert_eq!(events[1].context.get("session_id"), Some("s7"));
@@ -55,14 +55,13 @@ async fn main() {
 async fn execute(worker: Scope) {
     let start = Instant::now();
     monotelemetry::event!("query.started");
-    let propagation = Propagator::new();
-    let headers = propagation.inject(&Scope::current());
-    let remote = propagation.extract(
-        &worker,
-        headers.baggage.as_deref(),
-        headers.traceparent.as_deref(),
-        headers.tracestate.as_deref(),
-    );
+    let scope = Scope::current();
+    let outgoing = propagation::inject(&scope, |_| std::iter::empty());
+    let remote = propagation::extract(&worker, |name| {
+        outgoing
+            .iter()
+            .filter_map(move |(key, value, _)| (key == name).then_some(value.as_bytes()))
+    });
     let result = tokio::spawn(read_partition().in_scope(remote)).await;
     let outcome = if result.is_ok() { "ok" } else { "failed" };
     monotelemetry::event!(

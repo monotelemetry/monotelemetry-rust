@@ -18,9 +18,10 @@ use std::collections::BTreeMap;
 
 use log::Level;
 use log::kv;
-use monotelemetry::Fields;
-use monotelemetry::Scope;
-use monotelemetry::Value;
+use monotelemetry_core::__private::warn;
+use monotelemetry_core::Fields;
+use monotelemetry_core::Scope;
+use monotelemetry_core::Value;
 use serde_json::Value as JsonValue;
 
 #[derive(Clone, Copy, Default)]
@@ -55,7 +56,9 @@ impl log::Log for Translator {
         };
         let fields = Scope::suppress(|| {
             let mut entries = Entries::default();
-            let _ = record.key_values().visit(&mut entries);
+            if record.key_values().visit(&mut entries).is_err() {
+                warn("log", "could not capture all fields");
+            }
             entries.0
         });
         let mut body = Vec::with_capacity(fields.len() + 2);
@@ -91,9 +94,9 @@ impl log::Log for Translator {
             body.push(("message", value));
             None
         };
-        monotelemetry::__private::emit_record(
+        monotelemetry_core::__private::emit_record(
             pending,
-            monotelemetry::__private::Origin::Log {
+            monotelemetry_core::__private::Origin::Log {
                 level: record.level().as_str(),
                 explicit_level,
                 formatted_message,

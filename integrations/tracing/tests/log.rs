@@ -52,16 +52,19 @@ fn log_records_have_the_same_name_and_fields_through_either_route() {
     });
     let events = memory.take();
     assert_eq!(events.len(), 3);
-    assert_eq!(events[2].source["component"], "http");
+    assert_eq!(events[2].source.get_str("component").unwrap(), "http");
     assert_eq!(events[2].body["level"], "trace");
     assert_eq!(events[0].name, "log");
-    assert_eq!(events[0].source["component"], "sqlx::pool");
+    assert_eq!(events[0].source.get_str("component").unwrap(), "sqlx::pool");
     assert_eq!(events[1].name, events[0].name);
     assert_eq!(events[1].context.get("request"), Some("req-1"));
     assert_eq!(events[1].body, events[0].body);
     assert_eq!(events[1].body["message"], "connection lost");
     assert_eq!(events[1].source, events[0].source);
-    assert_eq!(events[1].source["code_location"], "pool.rs:27");
+    assert_eq!(
+        events[1].source.get_str("code_location").unwrap(),
+        "pool.rs:27"
+    );
 }
 
 #[test]
@@ -113,14 +116,13 @@ fn source_and_body_fields_are_independent_across_translators() {
     assert!(
         events[0]
             .source
-            .get("code_location")
-            .and_then(|v| v.as_str())
+            .get_str("code_location")
             .unwrap()
             .starts_with(concat!(file!(), ":"))
     );
     for event in events {
         assert_eq!(event.name, "log");
-        assert_eq!(event.source["component"], "db::pool");
+        assert_eq!(event.source.get_str("component").unwrap(), "db::pool");
         assert_eq!(event.body["target"], "orders");
         assert_eq!(event.body["source"], "customer");
         assert_eq!(event.body["component"], "cart");
@@ -188,7 +190,7 @@ fn a_custom_sink_reads_the_same_scalar_types_from_all_three_sources() {
     struct Check(Arc<AtomicUsize>);
 
     impl monotelemetry::Sink for Check {
-        fn emit(&self, event: &monotelemetry::Event<'_>) {
+        fn emit(&self, event: monotelemetry::Event) {
             assert_eq!(event.name, "log");
             let component = if self.0.load(Ordering::Relaxed) == 0 {
                 module_path!()

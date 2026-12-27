@@ -17,10 +17,12 @@
 use std::io;
 use std::time::Duration;
 
-use monotelemetry::Drain;
-use monotelemetry::Event;
-use monotelemetry::Sink;
 use monotelemetry_batch::Batch;
+pub use monotelemetry_batch::QueueConfig;
+use monotelemetry_batch::write_error;
+use monotelemetry_core::Drain;
+use monotelemetry_core::Event;
+use monotelemetry_core::Sink;
 use serde::Deserialize;
 use serde::Serialize;
 use tokio::runtime::Builder;
@@ -54,9 +56,13 @@ struct Response {
 
 impl BigQuerySink {
     pub fn new(table: &str) -> io::Result<Self> {
+        Self::with_queue(table, QueueConfig::default())
+    }
+
+    pub fn with_queue(table: &str, queue: QueueConfig) -> io::Result<Self> {
         let mut runtime = None;
         let mut provider = None;
-        Self::start("https://bigquery.googleapis.com", table, move || {
+        Self::start("https://bigquery.googleapis.com", table, queue, move || {
             let runtime = match &runtime {
                 Some(rt) => rt,
                 None => runtime.insert(Builder::new_current_thread().enable_all().build()?),
@@ -90,6 +96,7 @@ impl BigQuerySink {
     fn start(
         endpoint: &str,
         table: &str,
+        queue: QueueConfig,
         mut token: impl FnMut() -> io::Result<String> + Send + 'static,
     ) -> io::Result<Self> {
         let mut parts = table.split('.');
@@ -120,7 +127,7 @@ impl BigQuerySink {
             .timeout_global(Some(Duration::from_secs(15)))
             .build()
             .new_agent();
-        let batch = Batch::new("BigQuerySink", move |events| {
+        let batch = Batch::with_queue("BigQuerySink", queue, move |events| {
             let mut auth =
                 HeaderValue::from_str(&format!("Bearer {}", token()?)).map_err(|_| {
                     io::Error::new(io::ErrorKind::InvalidInput, "invalid BigQuery token")
@@ -131,7 +138,7 @@ impl BigQuerySink {
                 let row = serde_json::to_vec(&Row {
                     json: Fields {
                         time: format!("{:.6}", event.time),
-                        name: &event.name,
+                        name: event.name,
                         body: serde_json::to_string(&event.body)?,
                         source: serde_json::to_string(&event.source)?,
                         context: serde_json::to_string(&event.context)?,
@@ -177,22 +184,19 @@ fn send(agent: &Agent, url: &str, auth: &HeaderValue, payload: &mut Vec<u8>) -> 
         .content_type("application/json")
         .send(payload.as_slice())
         .map_err(|error| match error {
-            ureq::Error::Timeout(_) => io::Error::other("BigQuery request timed out"),
-            _ => io::Error::other("BigQuery request failed"),
+            ureq::Error::Timeout(_) => write_error("BigQuery request timed out"),
+            _ => write_error("BigQuery request failed"),
         })?;
     if !response.status().is_success() {
-        return Err(io::Error::other(format!(
+        return Err(write_error(format!(
             "BigQuery HTTP status {}",
             response.status()
         )));
     }
     let result: Response = serde_json::from_reader(response.body_mut().as_reader())
-        .map_err(|_| io::Error::other("invalid BigQuery response"))?;
+        .map_err(|_| write_error("invalid BigQuery response"))?;
     if !result.errors.is_empty() {
-        return Err(io::Error::other(format!(
-            "BigQuery rejected {} rows",
-            result.errors.len()
-        )));
+        return Err(write_error("BigQuery rejected one or more rows"));
     }
     Ok(())
 }
@@ -202,7 +206,7 @@ impl Sink for BigQuerySink {
         self.batch.drain(drain);
     }
 
-    fn emit(&self, event: &Event<'_>) {
+    fn emit(&self, event: Event) {
         self.batch.emit(event);
     }
 }
@@ -213,7 +217,7 @@ mod tests {
     use axum::body::Bytes;
     use axum::http::HeaderMap;
     use axum::routing::post;
-    use monotelemetry::Emitter;
+    use monotelemetry_core::Emitter;
     use serde_json::Value;
     use serde_json::json;
     use tokio::net::TcpListener;
@@ -245,8 +249,10 @@ mod tests {
             }),
         );
         tokio::spawn(async move { axum::serve(server, app).await.unwrap() });
-        let sink =
-            BigQuerySink::start(&url, "demo-project.app.events", || Ok("test".into())).unwrap();
+        let sink = BigQuerySink::start(&url, "demo-project.app.events", Default::default(), || {
+            Ok("test".into())
+        })
+        .unwrap();
         let scope = Emitter::builder()
             .sink(sink.clone())
             .build()
@@ -278,9 +284,12 @@ mod tests {
     #[ignore]
     async fn emulator() {
         let endpoint = std::env::var("MTEL_BIGQUERY_EMULATOR").unwrap();
-        let sink = BigQuerySink::start(&endpoint, "mtel-local.telemetry.events", || {
-            Ok("test".into())
-        })
+        let sink = BigQuerySink::start(
+            &endpoint,
+            "mtel-local.telemetry.events",
+            Default::default(),
+            || Ok("test".into()),
+        )
         .unwrap();
         let app = Emitter::builder()
             .source("service", "rust")
