@@ -200,7 +200,7 @@ impl Emitter {
     async fn finish(&self, shutdown: bool) {
         let mut drain = Drain::new(shutdown);
         for sink in &self.0.sinks {
-            sink.drain(&mut drain);
+            drain.collect(sink.as_ref());
         }
         drain.run().await
     }

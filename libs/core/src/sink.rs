@@ -17,9 +17,12 @@ use std::future::poll_fn;
 use std::io;
 use std::io::Write as _;
 use std::ops::Deref;
+use std::panic::AssertUnwindSafe;
+use std::panic::catch_unwind;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::task::Poll;
 use std::time::Instant;
 
 use smallvec::SmallVec;
@@ -51,14 +54,28 @@ pub fn warn_with_detail(sink: &str, message: impl Display, detail: impl Display)
     let _ = writeln!(io::stderr().lock(), "{line}{detail}");
 }
 
+fn isolate<T>(operation: &str, fallback: T, run: impl FnOnce() -> T) -> T {
+    match catch_unwind(AssertUnwindSafe(run)) {
+        Ok(value) => value,
+        Err(_) => {
+            warn("sink", format_args!("{operation} panicked"));
+            fallback
+        }
+    }
+}
+
 #[derive(Default)]
 #[doc(hidden)]
 pub struct Route(SmallVec<[usize; 4]>);
 
 impl Route {
+    fn accepts(&mut self, sink: &dyn Sink, name: &str) -> bool {
+        isolate("filter", false, || sink.select(name, self))
+    }
+
     pub(crate) fn select(&mut self, sinks: &[impl Deref<Target = dyn Sink>], name: &str) -> bool {
         for (index, sink) in sinks.iter().enumerate() {
-            if sink.select(name, self) {
+            if self.accepts(&**sink, name) {
                 self.0.push(index);
                 return true;
             }
@@ -72,13 +89,13 @@ impl Route {
         };
         for next in index + 1..sinks.len() {
             let mut route = Self::default();
-            if sinks[next].select(event.name, &mut route) {
-                sinks[index].deliver(event.clone(), self);
+            if route.accepts(&*sinks[next], event.name) {
+                isolate("delivery", (), || sinks[index].deliver(event.clone(), self));
                 *self = route;
                 index = next;
             }
         }
-        sinks[index].deliver(event, self);
+        isolate("delivery", (), || sinks[index].deliver(event, self));
     }
 }
 
@@ -115,9 +132,18 @@ impl<'a> Drain<'a> {
         }
     }
 
+    pub(crate) fn collect(&mut self, sink: &'a dyn Sink) {
+        isolate("drain", (), || Scope::suppress(|| sink.drain(self)));
+    }
+
     pub(crate) async fn run(self) {
         for (_, mut task) in self.pending {
-            poll_fn(|cx| Scope::suppress(|| task.as_mut().poll(cx))).await;
+            poll_fn(|cx| {
+                isolate("drain", Poll::Ready(()), || {
+                    Scope::suppress(|| task.as_mut().poll(cx))
+                })
+            })
+            .await;
         }
     }
 }
@@ -321,8 +347,8 @@ impl<A: Sink, B: Sink> Sink for (A, B) {
     }
 
     fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
-        self.0.drain(drain);
-        self.1.drain(drain);
+        drain.collect(&self.0);
+        drain.collect(&self.1);
     }
 }
 
@@ -348,7 +374,7 @@ impl Sink for Vec<Box<dyn Sink>> {
 
     fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
         for sink in self {
-            sink.drain(drain);
+            drain.collect(sink.as_ref());
         }
     }
 }

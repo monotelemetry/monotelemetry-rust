@@ -141,6 +141,10 @@ fn inject_baggage<'a>(
         }
         merged.push_str(str::from_utf8(field).ok()?);
     }
+    local.retain(|key, _| {
+        key.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+    });
     if merged.is_empty() {
         return if local.is_empty() {
             None
