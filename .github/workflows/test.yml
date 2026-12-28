@@ -1,0 +1,102 @@
+# Copyright 2026 MonoTelemetry Developers
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: SDK tests
+
+on:
+  workflow_call:
+    inputs:
+      runners:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
+jobs:
+  msrv:
+    name: Resolve MSRV
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      rust-versions: ${{ steps.metadata.outputs.rust-versions }}
+      postgres-msrv: ${{ steps.metadata.outputs.postgres-msrv }}
+      examples-msrv: ${{ steps.metadata.outputs.examples-msrv }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Read supported Rust versions
+        id: metadata
+        run: |
+          msrv=$(yq -er '.workspace.package.rust-version' Cargo.toml)
+          examples_msrv=$(yq -er '.package.rust-version' examples/Cargo.toml)
+          echo "examples-msrv=$examples_msrv" >> "$GITHUB_OUTPUT"
+          postgres_msrv=$(yq -er '.package.rust-version' integrations/postgres/Cargo.toml)
+          versions=$(jq -cn --arg msrv "$msrv" '[$msrv, "stable"]')
+          echo "rust-versions=$versions" >> "$GITHUB_OUTPUT"
+          echo "postgres-msrv=$postgres_msrv" >> "$GITHUB_OUTPUT"
+
+  test:
+    name: Run tests
+    needs: msrv
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.runners) }}
+        rust-version: ${{ fromJSON(needs.msrv.outputs.rust-versions) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: ${{ matrix.rust-version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install Rust ${{ matrix.rust-version }}
+        run: >-
+          rustup toolchain install ${{ matrix.rust-version }}
+          --profile minimal
+          --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          cache-bin: "false"
+      - name: Restore DuckDB import library
+        if: runner.os == 'Windows'
+        run: |
+          if [ -d target ]; then
+            cargo clean --locked -p libduckdb-sys
+          fi
+        shell: bash
+      - name: Test all packages on stable
+        if: matrix.rust-version == 'stable'
+        run: cargo x test --no-capture
+        shell: bash
+      - name: Test packages on their minimum Rust versions
+        if: matrix.rust-version != 'stable'
+        env:
+          EXAMPLES_MSRV: ${{ needs.msrv.outputs.examples-msrv }}
+          POSTGRES_MSRV: ${{ needs.msrv.outputs.postgres-msrv }}
+        shell: bash
+        run: |
+          cargo x test --no-capture --exclude monotelemetry-postgres --exclude monotelemetry-actix --exclude examples
+          rustup toolchain install "$EXAMPLES_MSRV" --profile minimal --no-self-update
+          cargo +"$EXAMPLES_MSRV" test --locked -p monotelemetry-actix -p examples --all-features -- --nocapture
+          rustup toolchain install "$POSTGRES_MSRV" --profile minimal --no-self-update
+          cargo +"$POSTGRES_MSRV" test --locked -p monotelemetry-postgres -- --nocapture

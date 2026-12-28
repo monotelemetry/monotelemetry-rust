@@ -89,8 +89,14 @@ jobs:
           checksum=$(sha256sum "target/package/$CRATE-$VERSION.crate")
           echo "checksum=${checksum%% *}" >> "$GITHUB_OUTPUT"
 
-  publish:
+  macos:
     needs: build
+    uses: ./.github/workflows/test.yml
+    with:
+      runners: '["macos-15"]'
+
+  publish:
+    needs: [build, macos]
     runs-on: ubuntu-24.04
     environment: release
     permissions:
