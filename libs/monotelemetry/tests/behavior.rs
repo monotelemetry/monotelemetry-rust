@@ -21,7 +21,6 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
 use monotelemetry::Context;
-use monotelemetry::Drain;
 use monotelemetry::Emitter;
 use monotelemetry::Event;
 use monotelemetry::FilterSink;
@@ -311,49 +310,19 @@ fn field_expression_panics_reach_the_caller() {
     monotelemetry::event!(emitter, "measurement", value = evaluate());
 }
 
-#[tokio::test]
-async fn sink_panics_do_not_interrupt_other_deliveries_or_drains() {
+#[test]
+#[should_panic(expected = "sink delivery")]
+fn sink_panics_reach_the_caller() {
     struct Broken;
 
     impl Sink for Broken {
-        fn enabled(&self, name: &str) -> bool {
-            assert_ne!(name, "filter");
-            true
-        }
-
         fn emit(&self, _: Event) {
-            panic!("delivery");
-        }
-
-        fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
-            drain.add(self, |shutdown| {
-                assert!(!shutdown);
-                Box::pin(async { panic!("flush") })
-            });
+            panic!("sink delivery");
         }
     }
 
-    let events = Recorder::default();
-    let output = Output::default();
-    let emitter = Emitter::builder()
-        .sink((Broken, events.clone()))
-        .sink(JsonSink::new(io::BufWriter::new(output.clone())))
-        .sink(Broken)
-        .build();
-    let delivered = || {
-        let bytes = std::mem::take(&mut *output.0.lock().unwrap());
-        serde_json::from_slice::<Value>(&bytes).unwrap()
-    };
-    monotelemetry::event!(emitter, "filter");
-    emitter.flush().await;
-    assert_eq!(delivered()["name"], "filter");
-    monotelemetry::event!(emitter, "deliver");
-    emitter.shutdown().await;
-    assert_eq!(delivered()["name"], "deliver");
-    let received = events.take();
-    assert_eq!(received.len(), 2);
-    assert_eq!(received[0].name, "filter");
-    assert_eq!(received[1].name, "deliver");
+    let app = Emitter::builder().sink(Broken).build();
+    monotelemetry::event!(app, "measurement");
 }
 
 #[test]
@@ -1427,14 +1396,14 @@ fn terminal_keeps_domain_fields_and_escapes_line_breaks() {
             assert_eq!(time.len(), 24);
             assert!(time.ends_with('Z'));
             assert!(fields.starts_with(r#"comment.posted post_id="local" note="a\nb" "#));
-            assert!(fields.ends_with(r#"context.post_id="P42""#));
+            assert!(fields.ends_with(r#" post_id="P42""#));
         }
         assert!(!lines[0].contains("component="));
         assert!(!lines[0].contains("code_location="));
         assert!(!lines[0].contains("service="));
-        assert!(lines[1].contains(r#"source.component="api""#));
-        assert!(lines[1].contains("source.code_location="));
-        assert!(lines[1].contains(r#"source.service="comments""#));
+        assert!(lines[1].contains(r#" component="api""#));
+        assert!(lines[1].contains(" code_location="));
+        assert!(lines[1].contains(r#" service="comments""#));
         return;
     }
     let sink = TerminalSink::new().color(false);

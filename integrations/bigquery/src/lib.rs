@@ -22,6 +22,7 @@ use std::time::Duration;
 use monotelemetry_batch::Batch;
 pub use monotelemetry_batch::QueueConfig;
 use monotelemetry_batch::write_error;
+use monotelemetry_core::__private::warn;
 use monotelemetry_core::Drain;
 use monotelemetry_core::Event;
 use monotelemetry_core::Sink;
@@ -187,7 +188,6 @@ impl BigQuerySink {
             Ok(Some(auth))
         };
         let batch = Batch::with_queue("BigQuerySink", queue, move |events| {
-            let auth = authenticate()?;
             let mut payload = Vec::new();
             for event in events {
                 let row = serde_json::to_vec(&Row {
@@ -201,13 +201,11 @@ impl BigQuerySink {
                 })?;
                 const LIMIT: usize = 9_500_000;
                 if row.len() + 11 > LIMIT {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "BigQuery row too large",
-                    ));
+                    warn("BigQuerySink", "dropped an oversized event (row limit)");
+                    continue;
                 }
                 if payload.len() + row.len() + 3 > LIMIT {
-                    send(&agent, &url, auth.as_ref(), &mut payload)?;
+                    send(&agent, &url, authenticate()?.as_ref(), &mut payload)?;
                     payload.clear();
                 }
                 if payload.is_empty() {
@@ -217,7 +215,10 @@ impl BigQuerySink {
                 }
                 payload.extend_from_slice(&row);
             }
-            send(&agent, &url, auth.as_ref(), &mut payload)
+            if !payload.is_empty() {
+                send(&agent, &url, authenticate()?.as_ref(), &mut payload)?;
+            }
+            Ok(())
         })?;
         Ok(Self { batch })
     }

@@ -47,7 +47,7 @@ Declare workspace and external crate dependencies in root `Cargo.toml` with thre
 
 ## Delivery Diagnostics
 
-Use `warn` or `warn_with_detail` from `monotelemetry_core::__private`.
+Never use `catch_unwind` in the Rust SDK. Let panics propagate, including panics in filters, sinks and drain futures. Handle expected I/O and encoding failures as errors and report them with `warn` or `warn_with_detail` from `monotelemetry_core::__private`.
 
 ## Documentation
 

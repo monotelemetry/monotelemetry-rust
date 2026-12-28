@@ -113,21 +113,24 @@ async fn round_trip(
     {
         let _scope = app.scope().with("request_id", &key).enter();
         monotelemetry::event!("comment.posted", data = ["中文", true, 42]);
+        monotelemetry::event!("oversized", payload = "x".repeat(10_000_000));
+        monotelemetry::event!("comment.indexed", data = ["中文", true, 42]);
     }
     app.shutdown().await;
 
     let query = format!(
-        "SELECT COUNT(*) FROM `{table}`
-         WHERE time IS NOT NULL AND name = 'comment.posted'
+        "SELECT name FROM `{table}`
+         WHERE time IS NOT NULL
          AND JSON_VALUE(source, '$.service') = 'rust'
          AND JSON_VALUE(context, '$.request_id') = '{key}'
-         AND JSON_VALUE(body, '$.data[0]') = '中文'"
+         AND JSON_VALUE(body, '$.data[0]') = '中文' ORDER BY name"
     );
     let payload = json!({"query": query, "useLegacySql": false});
     let mut response = request
         .content_type("application/json")
         .send(payload.to_string().as_str())?;
     let result: Value = serde_json::from_reader(response.body_mut().as_reader())?;
-    assert_eq!(result["rows"][0]["f"][0]["v"], "1");
+    assert_eq!(result["rows"][0]["f"][0]["v"], "comment.indexed");
+    assert_eq!(result["rows"][1]["f"][0]["v"], "comment.posted");
     Ok(())
 }
