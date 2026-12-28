@@ -1,9 +1,13 @@
-# monotelemetry-macros
+Record events with `event!` and bind context fields to a function with `#[scope]`. Both macros are available from [monotelemetry](https://docs.rs/monotelemetry).
 
-This crate parses fields for [`monotelemetry::event!`](https://docs.rs/monotelemetry/latest/monotelemetry/macro.event.html). Cargo installs it with the Rust SDK.
+```rust
+use monotelemetry::TerminalSink;
 
-```sh
-cargo add monotelemetry
+#[monotelemetry::scope(project_id, file_id = id)]
+fn index(project_id: &str, id: u64) {
+    monotelemetry::event!("file.indexed", page_count = 3);
+}
+
+monotelemetry::init("indexer", TerminalSink::new()).unwrap();
+index("P7", 42);
 ```
-
-Use [the SDK’s event macro](https://monotelemetry.io/docs/sdk/rust#recording-events) in applications. Its field syntax supports shorthand variables, nested objects and arrays.
