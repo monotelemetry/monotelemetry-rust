@@ -8,9 +8,9 @@ Keep documented workflows synchronized with structural changes, and run `cargo x
 
 | Directory            | Package(s)             | Purpose                                                                                              |
 | :------------------- | :--------------------- | :--------------------------------------------------------------------------------------------------- |
-| `libs/monotelemetry` | `monotelemetry`        | Application facade, built-in sinks, initialization and `event!`.                                     |
+| `libs/monotelemetry` | `monotelemetry`        | Application facade, built-in sinks, initialization and macro re-exports.                             |
 | `libs/core`          | `monotelemetry-core`   | Shared event model, emitter, process default, scope and sink contract.                               |
-| `libs/macros`        | `monotelemetry-macros` | Zero-dependency procedural macro field parser backing `monotelemetry::event!`.                       |
+| `libs/macros`        | `monotelemetry-macros` | Procedural macros for `event!` and `#[scope]`.                                                       |
 | `libs/batch`         | `monotelemetry-batch`  | Shared worker for batched database sinks.                                                            |
 | `integrations/*`     | `monotelemetry-*`      | Framework middleware, log and tracing bridges, database sinks and OpenTelemetry export.              |
 | `examples`           | `examples`             | Runnable end-to-end scenarios and HTTP, gRPC, Actix, and OTLP integration tests (`publish = false`). |

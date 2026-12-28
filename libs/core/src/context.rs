@@ -18,6 +18,7 @@ use std::fmt;
 use baggage::Baggage;
 use scopes::ScopeGuard;
 use serde::Deserialize;
+use serde::Deserializer;
 use serde::Serialize;
 
 use crate::scope::CONTEXT;
@@ -32,7 +33,7 @@ use crate::scope::CONTEXT;
 /// assert_eq!(file.get("project_id"), Some("P7"));
 /// assert_eq!(project.get("file_id"), None);
 /// ```
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize)]
 #[serde(transparent)]
 #[must_use = "Bind the returned context to a scope."]
 pub struct Context(Baggage);
@@ -153,7 +154,8 @@ impl PartialEq for Context {
 impl Eq for Context {}
 
 impl From<Baggage> for Context {
-    fn from(value: Baggage) -> Self {
+    fn from(mut value: Baggage) -> Self {
+        value.remove("");
         Self(value)
     }
 }
@@ -170,7 +172,13 @@ where
     V: Into<Cow<'static, str>>,
 {
     fn from_iter<I: IntoIterator<Item = (K, V)>>(pairs: I) -> Self {
-        Self(pairs.into_iter().collect())
+        Self::from(Baggage::from_iter(pairs))
+    }
+}
+
+impl<'de> Deserialize<'de> for Context {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Baggage::deserialize(deserializer).map(Self::from)
     }
 }
 

@@ -16,13 +16,16 @@ use std::cell::Cell;
 use std::io;
 use std::io::IsTerminal as _;
 use std::io::Write as _;
+use std::sync::Mutex;
+use std::sync::PoisonError;
 
-use crate::__private::Origin;
 use crate::__private::Route;
-use crate::__private::origin;
+use crate::__private::warn;
+use crate::__private::warn_with_detail;
 use crate::__private::write_value;
 use crate::Drain;
 use crate::Event;
+use crate::Scope;
 use crate::Sink;
 
 thread_local! {
@@ -197,7 +200,78 @@ impl<S: Sink, F: Fn(Event) -> Event + Send + Sync + 'static> Sink for MapSink<S,
     }
 }
 
-/// Writes one human-readable line per event to standard error, including body and context fields.
+/// Writes one complete event per line as JSON. The default writer is standard output.
+///
+/// ```rust
+/// use monotelemetry::JsonSink;
+/// monotelemetry::init("uploads", JsonSink::default()).unwrap();
+/// monotelemetry::event!("file.uploaded", size_bytes = 4096);
+/// ```
+pub struct JsonSink<W = io::Stdout> {
+    writer: Mutex<W>,
+}
+
+impl Default for JsonSink {
+    fn default() -> Self {
+        Self::new(io::stdout())
+    }
+}
+
+impl<W: io::Write + Send + 'static> JsonSink<W> {
+    /// Takes ownership of the writer. Writes are synchronous. Flushing or shutting down
+    /// the emitter flushes the writer, which is dropped with the sink.
+    ///
+    /// ```rust
+    /// use monotelemetry::JsonSink;
+    /// let sink = JsonSink::new(std::io::stdout());
+    /// let app = monotelemetry::init("uploads", sink).unwrap();
+    /// monotelemetry::event!(app, "file.uploaded", size_bytes = 4096);
+    /// ```
+    pub fn new(writer: W) -> Self {
+        Self {
+            writer: Mutex::new(writer),
+        }
+    }
+}
+
+impl<W: io::Write + Send + 'static> Sink for JsonSink<W> {
+    fn emit(&self, event: Event) {
+        with_buffer(|line| {
+            if serde_json::to_writer(&mut *line, &event).is_err() {
+                warn("JsonSink", "dropped an event because JSON encoding failed");
+                return;
+            }
+            line.push(b'\n');
+            Scope::suppress(|| {
+                let mut writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Err(error) = writer.write_all(line) {
+                    warn_with_detail(
+                        "JsonSink",
+                        "write failed",
+                        format_args!(" ({})", error.kind()),
+                    );
+                }
+            });
+        });
+    }
+
+    fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
+        drain.add(self, |_| {
+            Box::pin(async {
+                let mut writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Err(error) = writer.flush() {
+                    warn_with_detail(
+                        "JsonSink",
+                        "flush failed",
+                        format_args!(" ({})", error.kind()),
+                    );
+                }
+            })
+        });
+    }
+}
+
+/// Writes UTC time, event name, body and `context.*` fields to standard error.
 ///
 /// ```rust
 /// use monotelemetry::TerminalSink;
@@ -217,8 +291,7 @@ impl Default for TerminalSink {
 }
 
 impl TerminalSink {
-    /// Uses color when standard error is a terminal and `NO_COLOR` is unset. Shows the component
-    /// and code location by default.
+    /// Hides source fields. Uses color on terminals unless `NO_COLOR` is set.
     ///
     /// ```rust
     /// use monotelemetry::TerminalSink;
@@ -242,7 +315,7 @@ impl TerminalSink {
         self
     }
 
-    /// Includes all source fields, such as the configured service name, when enabled.
+    /// Includes all `source.*` fields, such as the service and code location, when enabled.
     ///
     /// ```rust
     /// let output = monotelemetry::TerminalSink::new().show_source(true);
@@ -255,54 +328,40 @@ impl TerminalSink {
     }
 
     fn write_line(&self, line: &mut Vec<u8>, event: &Event) {
-        let (label, skip_level) = match origin() {
-            Origin::Log {
-                level,
-                explicit_level,
-                ..
-            } => (level, !explicit_level),
-            Origin::Event => ("EVENT", false),
-        };
-        let color = match label {
-            "ERROR" => 31,
-            "WARN" => 33,
-            "INFO" => 32,
-            "DEBUG" => 35,
-            "TRACE" => 90,
-            _ => 36,
-        };
-        let _ = write!(line, "{} ", event.time);
-        if self.color {
-            let _ = write!(line, "\x1b[{color}m{label:5}\x1b[0m");
+        let (dim, accent, reset) = if self.color {
+            ("\x1b[2m", "\x1b[1;32m", "\x1b[0m")
         } else {
-            let _ = write!(line, "{label:5}");
-        }
+            ("", "", "")
+        };
+        let _ = write!(line, "{dim}{:.3}{reset} {accent}", event.time);
         write_label(line, event.name);
-        for (key, value) in event.body.iter() {
-            if key == "level" && skip_level {
-                continue;
-            }
-            write_label(line, key);
+        line.extend_from_slice(reset.as_bytes());
+
+        let write_key = |line: &mut Vec<u8>, prefix: &str, name: &str| {
+            let _ = write!(line, " {dim}{prefix}");
+            write_label(line, name);
             line.push(b'=');
+            line.extend_from_slice(reset.as_bytes());
+        };
+        for (key, value) in event.body.iter() {
+            write_key(line, "", key);
             write_value(line, value.into());
         }
-        for (key, value) in event.source.iter() {
-            if self.show_source || matches!(key, "component" | "code_location") {
-                write_label(line, key);
-                line.push(b'=');
+        if self.show_source {
+            for (key, value) in event.source.iter() {
+                write_key(line, "source.", key);
                 write_value(line, value);
             }
         }
         for (key, value) in event.context.iter() {
-            write_label(line, key);
-            let _ = write!(line, "={value:?}");
+            write_key(line, "context.", key);
+            let _ = write!(line, "{value:?}");
         }
         line.push(b'\n');
     }
 }
 
 fn write_label(line: &mut Vec<u8>, label: &str) {
-    line.push(b' ');
     let mut start = 0;
     for (index, ch) in label.char_indices() {
         if ch.is_control() {

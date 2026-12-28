@@ -32,7 +32,7 @@ cargo add monotelemetry
 use monotelemetry::{Scope, TerminalSink};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    monotelemetry::init("uploads", TerminalSink::new().show_source(true))?;
+    monotelemetry::init("uploads", TerminalSink::new())?;
     let _file = Scope::current()
         .with("project_id", "P7")
         .with("file_id", "F42")
@@ -44,10 +44,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Run `cargo run`. Both lines in the terminal should include `service="uploads"`, `project_id="P7"` and `file_id="F42"`.
+Run `cargo run`. Both lines in the terminal should include `context.project_id="P7"` and `context.file_id="F42"`.
 
 - **Body** describes one occurrence. Only the upload records `size_bytes`.
-- **Source** describes where the event came from. The emitter supplies `service`.
+- **Source** describes where the event came from. The emitter supplies `service`. The terminal hides source fields by default.
 - **Context** carries the IDs shared by both events. The guard keeps them active until it drops.
 
 ## Carry IDs into a task
@@ -87,7 +87,9 @@ Run `cargo run` again. Both events should carry the same project and file IDs, e
 
 ## Choose a destination
 
-The sink passed to `init` determines where events go. `TerminalSink` writes to standard error. To store events, choose a database sink below and create its table first.
+The sink passed to `init` determines where events go. `TerminalSink` writes a summary to standard error. Use `monotelemetry::JsonSink::default()` for [JSON Lines](https://monotelemetry.io/docs/sdk/rust#json-lines) on standard output.
+
+To store events, choose a database sink below and create its table first.
 
 For a buffered sink, save the emitter with `let app = monotelemetry::init("uploads", sink)?;`. Finish active tasks and call `app.shutdown().await` before closing database connections. Use `app.flush().await` when you need to wait for pending writes and continue recording. Delivery failures are reported on standard error.
 

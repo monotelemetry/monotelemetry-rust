@@ -14,6 +14,7 @@
 
 use std::cell::Cell;
 use std::future::pending;
+use std::io;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicUsize;
@@ -23,6 +24,7 @@ use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::Event;
 use monotelemetry::FilterSink;
+use monotelemetry::JsonSink;
 use monotelemetry::MapSink;
 use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
@@ -50,7 +52,7 @@ fn typed_domain_fields_serialize_without_a_severity() {
     let output = Output::default();
     let emitter = Emitter::builder()
         .sink(memory.clone())
-        .sink(output.clone())
+        .sink(JsonSink::new(output.clone()))
         .build();
     let stage = 42;
     {
@@ -776,12 +778,87 @@ fn nested_scopes_restore_context_and_suppress_sink_reentry() {
 #[derive(Default, Clone)]
 struct Output(Arc<Mutex<Vec<u8>>>);
 
-impl Sink for Output {
-    fn emit(&self, event: Event) {
-        let mut bytes = self.0.lock().unwrap();
-        serde_json::to_writer(&mut *bytes, &event).unwrap();
-        bytes.push(b'\n');
+impl io::Write for Output {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
     }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn json_sink_drains_a_buffered_writer_and_keeps_the_context_of_each_event() {
+    let output = Output::default();
+    let app = Emitter::builder()
+        .sink(JsonSink::new(io::BufWriter::new(output.clone())))
+        .build();
+    {
+        let _guard = app.scope().with("file_id", "F42").enter();
+        monotelemetry::event!("file.uploaded", label = "a\nb");
+    }
+    app.flush().await;
+    let first = output.0.lock().unwrap().clone();
+    assert!(first.ends_with(b"\n"));
+    let event: Value = serde_json::from_slice(&first).unwrap();
+    assert_eq!(event["context"]["file_id"], "F42");
+    assert_eq!(event["body"]["label"], "a\nb");
+
+    monotelemetry::event!(app, "file.indexed");
+    app.shutdown().await;
+    let bytes = output.0.lock().unwrap();
+    assert_eq!(bytes.iter().filter(|&&b| b == b'\n').count(), 2);
+    let next: Value = serde_json::from_slice(&bytes[first.len()..]).unwrap();
+    assert_eq!(next["name"], "file.indexed");
+    assert_eq!(next["context"], serde_json::json!({}));
+    assert_eq!(next["body"], serde_json::json!({}));
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn json_write_failure_is_isolated_and_recoverable() {
+    if std::env::var_os("MTEL_JSON_CHILD").is_none() {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "json_write_failure_is_isolated_and_recoverable"])
+            .env("MTEL_JSON_CHILD", "1")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8(child.stderr).unwrap();
+        assert!(child.status.success(), "{stderr}");
+        assert_eq!(stderr.matches("JsonSink write failed").count(), 1);
+        assert!(!stderr.contains("private"));
+        return;
+    }
+    struct RecoveringWriter(usize, Output);
+    impl io::Write for RecoveringWriter {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            monotelemetry::event!("recursive.write");
+            self.0 += 1;
+            if self.0 < 3 {
+                return Err(io::Error::other("private error"));
+            }
+            self.1.write(bytes)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let memory = Recorder::default();
+    let output = Output::default();
+    let app = Emitter::builder()
+        .sink(JsonSink::new(RecoveringWriter(0, output.clone())))
+        .sink(memory.clone())
+        .build();
+    let _guard = app.bind();
+    for index in 0..3 {
+        monotelemetry::event!("file.uploaded", index, label = "private field");
+    }
+    assert_eq!(memory.take().len(), 3);
+    let event: Value = serde_json::from_slice(&output.0.lock().unwrap()).unwrap();
+    assert_eq!(event["body"]["index"], 2);
 }
 
 #[test]
@@ -806,7 +883,7 @@ fn serialized_and_owned_events_preserve_the_same_types() {
     let output = Output::default();
     let emitter = Emitter::builder()
         .source("service", "local")
-        .sink(output.clone())
+        .sink(JsonSink::new(output.clone()))
         .sink(memory.clone())
         .build();
     {
@@ -992,7 +1069,10 @@ fn bad_fields_do_not_restart_the_record_or_damage_adjacent_values() {
     let output = Output::default();
     let n = Cell::new(0);
     {
-        let _emitter = Emitter::builder().sink(output.clone()).build().bind();
+        let _emitter = Emitter::builder()
+            .sink(JsonSink::new(output.clone()))
+            .build()
+            .bind();
         monotelemetry::event!("bad.field", before = Count(&n), bad = monotelemetry::display(&Broken),
             complex = { empty: {}, array: [1, [], { quote: "\"\\\n" }] },
             too_wide = vec![false; 5000], after = u128::MAX);
@@ -1030,7 +1110,7 @@ fn nested_and_duplicate_fields_have_one_json_representation() {
         context: attrs,
         body: Fields(&fields).into(),
     };
-    (output.clone(), memory.clone()).emit(event);
+    (JsonSink::new(output.clone()), memory.clone()).emit(event);
     let bytes = output.0.lock().unwrap();
     let record = memory.take().pop().unwrap();
     assert_eq!(
@@ -1083,7 +1163,7 @@ fn bounded_traversal_preserves_the_rest_of_the_event() {
     let mem = Recorder::default();
     let out = Output::default();
     let ctx = Emitter::builder()
-        .sink(out.clone())
+        .sink(JsonSink::new(out.clone()))
         .sink(mem.clone())
         .build()
         .scope();
@@ -1144,7 +1224,7 @@ fn json_envelope_uses_canonical_field_order() {
     let memory = Recorder::default();
     let app = Emitter::builder()
         .source("service", "checkout")
-        .sink(raw.clone())
+        .sink(JsonSink::new(raw.clone()))
         .sink(memory.clone())
         .build();
     {
@@ -1284,12 +1364,19 @@ fn terminal_keeps_domain_fields_and_escapes_line_breaks() {
         let lines: Vec<_> = output.lines().collect();
         assert_eq!(lines.len(), 2);
         for line in &lines {
-            assert!(line.contains(r#" EVENT comment.posted level="user" note="a\nb" "#));
-            assert!(line.contains(r#"component="api""#));
-            assert!(line.ends_with(r#"post_id="P42""#));
+            let (time, fields) = line.split_once(' ').unwrap();
+            assert!(time.parse::<monotelemetry::Timestamp>().is_ok());
+            assert_eq!(time.len(), 24);
+            assert!(time.ends_with('Z'));
+            assert!(fields.starts_with(r#"comment.posted post_id="local" note="a\nb" "#));
+            assert!(fields.ends_with(r#"context.post_id="P42""#));
         }
+        assert!(!lines[0].contains("component="));
+        assert!(!lines[0].contains("code_location="));
         assert!(!lines[0].contains("service="));
-        assert!(lines[1].contains(r#"service="comments""#));
+        assert!(lines[1].contains(r#"source.component="api""#));
+        assert!(lines[1].contains("source.code_location="));
+        assert!(lines[1].contains(r#"source.service="comments""#));
         return;
     }
     let sink = TerminalSink::new().color(false);
@@ -1300,5 +1387,5 @@ fn terminal_keeps_domain_fields_and_escapes_line_breaks() {
         .sink(sink.show_source(true))
         .build();
     let _guard = app.scope().with("post_id", "P42").enter();
-    monotelemetry::event!("comment.posted", level = "user", note = "a\nb");
+    monotelemetry::event!("comment.posted", post_id = "local", note = "a\nb");
 }

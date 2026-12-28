@@ -41,19 +41,14 @@
 //! database sinks and OpenTelemetry export.
 
 pub use monotelemetry_core::*;
-
-#[doc(hidden)]
-pub mod __private {
-    pub use monotelemetry_core::__private::*;
-    pub use monotelemetry_macros::__fields;
-}
+pub use monotelemetry_macros::event;
+pub use monotelemetry_macros::scope;
 
 mod builtin;
 pub use self::builtin::FilterSink;
+pub use self::builtin::JsonSink;
 pub use self::builtin::MapSink;
 pub use self::builtin::TerminalSink;
-
-mod macros;
 
 /// Installs the process default and sets `source.service`. Keep the returned
 /// emitter to finish buffered writes at shutdown. For additional source fields

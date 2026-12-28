@@ -15,6 +15,7 @@
 use baggage::Baggage;
 use baggage::HEADER_NAME;
 use baggage::Property;
+use monotelemetry_core::Context;
 use monotelemetry_core::Scope;
 use monotelemetry_core::propagation;
 
@@ -35,6 +36,21 @@ fn inject<const N: usize>(local: &Baggage, fields: [&[u8]; N]) -> Option<String>
         .iter()
         .find(|(name, _, _)| *name == HEADER_NAME)
         .map(|(_, value, _)| value.to_owned())
+}
+
+#[test]
+fn context_ignores_empty_keys_and_preserves_empty_values_and_properties() {
+    let expected = Context::new().with("region", "");
+    let collected: Context = [("", "ignored"), ("region", "")].into_iter().collect();
+    let decoded: Context = serde_json::from_str(r#"{"":"ignored","region":""}"#).unwrap();
+    assert_eq!(expected.clone().with("", "ignored"), expected);
+    assert_eq!(collected, expected);
+    assert_eq!(decoded, expected);
+
+    let baggage = Baggage::from_header("region=;local").unwrap();
+    let context = Context::from(baggage.clone().with("", "ignored"));
+    assert_eq!(context, expected);
+    assert_eq!(Baggage::from(context), baggage);
 }
 
 #[test]

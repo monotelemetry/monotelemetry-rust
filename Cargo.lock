@@ -2407,6 +2407,7 @@ dependencies = [
 name = "monotelemetry"
 version = "0.0.1"
 dependencies = [
+ "async-trait",
  "baggage",
  "monotelemetry-core",
  "monotelemetry-macros",
@@ -2415,6 +2416,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-stream",
+ "tracing",
 ]
 
 [[package]]
@@ -2508,6 +2510,13 @@ dependencies = [
 [[package]]
 name = "monotelemetry-macros"
 version = "0.0.1"
+dependencies = [
+ "monotelemetry",
+ "proc-macro-crate",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
 
 [[package]]
 name = "monotelemetry-opentelemetry"
