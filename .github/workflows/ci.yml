@@ -70,76 +70,10 @@ jobs:
       - name: Check feature matrix
         run: cargo x check
 
-  msrv:
-    name: Resolve MSRV
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    outputs:
-      rust-versions: ${{ steps.metadata.outputs.rust-versions }}
-      postgres-msrv: ${{ steps.metadata.outputs.postgres-msrv }}
-      examples-msrv: ${{ steps.metadata.outputs.examples-msrv }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Read supported Rust versions
-        id: metadata
-        run: |
-          msrv=$(yq -er '.workspace.package.rust-version' Cargo.toml)
-          examples_msrv=$(yq -er '.package.rust-version' examples/Cargo.toml)
-          echo "examples-msrv=$examples_msrv" >> "$GITHUB_OUTPUT"
-          postgres_msrv=$(yq -er '.package.rust-version' integrations/postgres/Cargo.toml)
-          versions=$(jq -cn --arg msrv "$msrv" '[$msrv, "stable"]')
-          echo "rust-versions=$versions" >> "$GITHUB_OUTPUT"
-          echo "postgres-msrv=$postgres_msrv" >> "$GITHUB_OUTPUT"
-
   test:
-    name: Run tests
-    needs: msrv
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-15, windows-2022]
-        rust-version: ${{ fromJSON(needs.msrv.outputs.rust-versions) }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    env:
-      RUSTUP_TOOLCHAIN: ${{ matrix.rust-version }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Install Rust ${{ matrix.rust-version }}
-        run: >-
-          rustup toolchain install ${{ matrix.rust-version }}
-          --profile minimal
-          --no-self-update
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-        with:
-          cache-bin: "false"
-      - name: Restore DuckDB import library
-        if: runner.os == 'Windows'
-        run: |
-          if [ -d target ]; then
-            cargo clean --locked -p libduckdb-sys
-          fi
-        shell: bash
-      - name: Test all packages on stable
-        if: matrix.rust-version == 'stable'
-        run: cargo x test --no-capture
-        shell: bash
-      - name: Test packages on their minimum Rust versions
-        if: matrix.rust-version != 'stable'
-        env:
-          EXAMPLES_MSRV: ${{ needs.msrv.outputs.examples-msrv }}
-          POSTGRES_MSRV: ${{ needs.msrv.outputs.postgres-msrv }}
-        shell: bash
-        run: |
-          cargo x test --no-capture --exclude monotelemetry-postgres --exclude monotelemetry-actix --exclude examples
-          rustup toolchain install "$EXAMPLES_MSRV" --profile minimal --no-self-update
-          cargo +"$EXAMPLES_MSRV" test --locked -p monotelemetry-actix -p examples --all-features -- --nocapture
-          rustup toolchain install "$POSTGRES_MSRV" --profile minimal --no-self-update
-          cargo +"$POSTGRES_MSRV" test --locked -p monotelemetry-postgres -- --nocapture
+    uses: ./.github/workflows/test.yml
+    with:
+      runners: '["ubuntu-24.04", "windows-2022"]'
 
   miri:
     name: Run Miri
@@ -173,7 +107,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     if: ${{ always() }}
-    needs: [check, msrv, test, miri]
+    needs: [check, test, miri]
     steps:
       - name: Check job results
         env:

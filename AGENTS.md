@@ -28,7 +28,7 @@ cargo x lint               # Run nightly clippy, rustfmt, taplo, typos, hawkeye,
 cargo x lint --fix         # Automatically apply clippy, rustfmt, taplo, and hawkeye fixes
 ```
 
-`cargo x lint` and `cargo x check` require a `nightly` toolchain with `rustfmt` and `clippy`. CI also runs tests on both `stable` and the workspace MSRV (`rust-version` in `Cargo.toml`) across Linux, macOS, and Windows, with PostgreSQL, Actix and the framework examples tested at their own MSRVs. CI runs Miri on `monotelemetry` and `monotelemetry-core`.
+`cargo x lint` and `cargo x check` require a `nightly` toolchain with `rustfmt` and `clippy`. CI tests Linux and Windows on both `stable` and the workspace MSRV (`rust-version` in `Cargo.toml`). The release workflow runs the same tests on macOS before publishing. PostgreSQL, Actix and the framework examples use their own MSRVs. CI runs Miri on `monotelemetry` and `monotelemetry-core`.
 
 ```shell
 MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test --locked -p monotelemetry --all-features
