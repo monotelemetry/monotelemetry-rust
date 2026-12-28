@@ -30,10 +30,9 @@ fn main() {
     Emitter::builder()
         .source("service", "query")
         .source("service_instance_id", "api-0")
-        .sink(FilterSink::by_name(
-            TerminalSink::new().show_source(true),
-            |name| name != "query.plan",
-        ))
+        .sink(FilterSink::by_name(TerminalSink::new(), |name| {
+            name != "query.plan"
+        }))
         .build()
         .install()
         .unwrap();

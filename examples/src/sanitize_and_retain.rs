@@ -16,6 +16,7 @@ use monotelemetry::Drain;
 use monotelemetry::Emitter;
 use monotelemetry::Event;
 use monotelemetry::FilterSink;
+use monotelemetry::JsonSink;
 use monotelemetry::Scope;
 use monotelemetry::Sink;
 use monotelemetry_test::Recorder;
@@ -44,7 +45,7 @@ fn main() {
     let audit = Recorder::default();
     let emitter = Emitter::builder()
         .source("service", "billing")
-        .sink(Redact(all.clone()))
+        .sink(Redact((all.clone(), JsonSink::default())))
         .sink(Redact(FilterSink::by_name(audit.clone(), |name| {
             name == "payment.finished"
         })))
@@ -63,7 +64,4 @@ fn main() {
     assert_eq!(events.len(), 2);
     assert_eq!(events[1].body["authorization"], "[REDACTED]");
     assert_eq!(audit.take(), events[1..]);
-    for event in events {
-        println!("{}", serde_json::to_string(&event).unwrap());
-    }
 }

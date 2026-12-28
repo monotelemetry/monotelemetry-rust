@@ -46,6 +46,7 @@ pub use monotelemetry_macros::scope;
 
 mod builtin;
 pub use self::builtin::FilterSink;
+pub use self::builtin::JsonSink;
 pub use self::builtin::MapSink;
 pub use self::builtin::TerminalSink;
 
