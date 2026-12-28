@@ -35,7 +35,7 @@ MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test --locked -p monote
 MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test --locked -p monotelemetry-core --all-features
 ```
 
-Declare workspace and external crate dependencies in root `Cargo.toml` with three-component caret requirements (`"X.Y.Z"`, avoiding two-component shorthands or exact `=` pins). Raise external dependency floors in `[workspace.dependencies]` only when a crate requires a new upstream API, bug fix, or security fix; routine updates refresh `Cargo.lock` only (`.github/dependabot.yml` sets `versioning-strategy: increase-if-necessary`).
+Declare workspace and external crate dependencies in root `Cargo.toml` with three-component caret requirements (`"X.Y.Z"`, avoiding two-component shorthands or exact `=` pins). Raise external dependency floors in `[workspace.dependencies]` only when a crate requires a new upstream API, bug fix, or security fix; routine updates refresh `Cargo.lock` only (`.github/dependabot.yml` sets `versioning-strategy: lockfile-only`).
 
 ## Rust Style
 
