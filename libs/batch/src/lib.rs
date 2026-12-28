@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#![deny(missing_docs)]
 #![forbid(unsafe_code)]
+#![doc = include_str!("../README.md")]
 
 use std::fmt;
 use std::io;
@@ -35,12 +37,34 @@ use monotelemetry_core::Sink;
 use tokio::sync::oneshot;
 use tokio::sync::watch;
 
+/// A bounded background writer. Clones share the queue and its lifecycle.
+///
+/// ```rust
+/// use monotelemetry_batch::Batch;
+/// let writer = Batch::new("Count", |events| {
+///     println!("{}", events.len());
+///     Ok(())
+/// })?;
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[derive(Clone)]
 pub struct Batch(Arc<State>);
 
+/// Limits a sink by event count and estimated bytes. Both limits must be positive.
+///
+/// ```rust
+/// use monotelemetry_batch::QueueConfig;
+/// let limits = QueueConfig {
+///     max_queue_size: 1024,
+///     ..QueueConfig::default()
+/// };
+/// assert_eq!(limits.max_buffered_bytes, 16 * 1024 * 1024);
+/// ```
 #[derive(Clone, Copy, Debug)]
 pub struct QueueConfig {
+    /// Maximum number of entries waiting in the queue. Defaults to 8,192.
     pub max_queue_size: usize,
+    /// Estimated byte budget for buffered events. Defaults to 16 MiB.
     pub max_buffered_bytes: usize,
 }
 
@@ -64,6 +88,14 @@ impl fmt::Display for Diagnostic {
 
 impl std::error::Error for Diagnostic {}
 
+/// Creates a write failure whose reason can appear verbatim on standard error. Supply a safe
+/// description without event data, credentials or driver messages.
+///
+/// ```rust
+/// use monotelemetry_batch::write_error;
+/// let error = write_error("table does not exist");
+/// assert_eq!(error.kind(), std::io::ErrorKind::Other);
+/// ```
 pub fn write_error(reason: impl Into<String>) -> io::Error {
     io::Error::other(Diagnostic(reason.into()))
 }
@@ -90,6 +122,19 @@ enum Message {
 }
 
 impl Batch {
+    /// Starts a worker with the default [`QueueConfig`]. The writer runs synchronously on that
+    /// worker. Returns an error if the worker cannot start.
+    ///
+    /// ```rust
+    /// use monotelemetry_batch::Batch;
+    /// let output = Batch::new("Names", |events| {
+    ///     for event in events {
+    ///         println!("{}", event.name);
+    ///     }
+    ///     Ok(())
+    /// })?;
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn new(
         name: &'static str,
         write: impl FnMut(&[Event]) -> io::Result<()> + Send + 'static,
@@ -97,6 +142,22 @@ impl Batch {
         Self::with_queue(name, QueueConfig::default(), write)
     }
 
+    /// Starts a worker with explicit limits. Zero limits fail at setup. Oversized events and events
+    /// that cannot fit are dropped with a diagnostic.
+    ///
+    /// ```rust
+    /// use monotelemetry_batch::Batch;
+    /// use monotelemetry_batch::QueueConfig;
+    /// let queue = QueueConfig {
+    ///     max_queue_size: 512,
+    ///     max_buffered_bytes: 1_048_576,
+    /// };
+    /// let output = Batch::with_queue("Console", queue, |events| {
+    ///     println!("{} events", events.len());
+    ///     Ok(())
+    /// })?;
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
     pub fn with_queue(
         name: &'static str,
         config: QueueConfig,
@@ -129,6 +190,13 @@ impl Batch {
         Ok(Self(state))
     }
 
+    /// Waits for previously queued batches to finish their write attempts. The queue stays open.
+    ///
+    /// ```rust
+    /// async fn checkpoint(output: &monotelemetry_batch::Batch) {
+    ///     output.flush().await;
+    /// }
+    /// ```
     pub async fn flush(&self) {
         let queue = self.0.queue.lock().unwrap().sender.clone();
         let Some(queue) = queue else { return };
@@ -141,6 +209,13 @@ impl Batch {
         }
     }
 
+    /// Closes the queue for all clones and waits for pending writes. No prior flush is needed.
+    ///
+    /// ```rust
+    /// async fn finish(output: &monotelemetry_batch::Batch) {
+    ///     output.shutdown().await;
+    /// }
+    /// ```
     pub async fn shutdown(&self) {
         self.0.queue.lock().unwrap().sender.take();
         let _ = self.0.finished.clone().changed().await;

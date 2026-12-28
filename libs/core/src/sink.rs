@@ -27,10 +27,12 @@ use smallvec::SmallVec;
 use crate::Event;
 use crate::Scope;
 
+#[doc(hidden)]
 pub fn warn(sink: &str, message: impl Display) {
     warn_with_detail(sink, message, "");
 }
 
+#[doc(hidden)]
 pub fn warn_with_detail(sink: &str, message: impl Display, detail: impl Display) {
     static RECENT: Mutex<Vec<(String, Instant)>> = Mutex::new(Vec::new());
     let line = format!("MonoTelemetry: {sink} {message}");
@@ -50,6 +52,7 @@ pub fn warn_with_detail(sink: &str, message: impl Display, detail: impl Display)
 }
 
 #[derive(Default)]
+#[doc(hidden)]
 pub struct Route(SmallVec<[usize; 4]>);
 
 impl Route {
@@ -81,6 +84,16 @@ impl Route {
 
 type Delivery<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
 
+/// A flush or shutdown operation. Sink wrappers pass the same operation to each inner sink.
+///
+/// ```rust
+/// # use monotelemetry_core::{Drain, Sink};
+/// fn forward<'a>(outputs: &'a [Box<dyn Sink>], op: &mut Drain<'a>) {
+///     for output in outputs {
+///         output.drain(op);
+///     }
+/// }
+/// ```
 pub struct Drain<'a> {
     shutdown: bool,
     pending: Vec<(usize, Delivery<'a>)>,
@@ -109,11 +122,50 @@ impl<'a> Drain<'a> {
     }
 }
 
+/// Receives owned events on the emitting thread. Keep this path short. Use a bounded queue for slow
+/// I/O and isolate delivery failures from application code.
+///
+/// ```rust
+/// use std::sync::mpsc::SyncSender;
+///
+/// use monotelemetry_core::Event;
+/// use monotelemetry_core::Sink;
+///
+/// struct Output(SyncSender<Event>);
+///
+/// impl Sink for Output {
+///     fn emit(&self, event: Event) {
+///         if self.0.try_send(event).is_err() {
+///             eprintln!("Event queue unavailable");
+///         }
+///     }
+/// }
+/// ```
 pub trait Sink: Send + Sync + 'static {
+    /// Checks a name before building the event. When all sinks decline it, `event!` skips
+    /// evaluation of body fields. The default accepts all names.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::Sink;
+    /// fn accepts_uploads(output: &impl Sink) -> bool {
+    ///     output.enabled("file.uploaded")
+    /// }
+    /// ```
     fn enabled(&self, _name: &str) -> bool {
         true
     }
 
+    /// Delivers one event. When forwarding an event directly, check the destination’s name filter
+    /// first.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::{Sink, Event};
+    /// fn forward(output: &impl Sink, event: Event) {
+    ///     if output.enabled(event.name) {
+    ///         output.emit(event);
+    ///     }
+    /// }
+    /// ```
     fn emit(&self, event: Event);
 
     #[doc(hidden)]
@@ -126,13 +178,49 @@ pub trait Sink: Send + Sync + 'static {
         self.emit(event);
     }
 
+    /// Participates in flushing and shutdown. Synchronous sinks have nothing to drain by default.
+    /// Wrappers should forward the operation.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::{Drain, Event, Sink};
+    /// struct Uploads<S>(S);
+    ///
+    /// impl<S: Sink> Sink for Uploads<S> {
+    ///     fn emit(&self, event: Event) {
+    ///         if event.name == "file.uploaded" {
+    ///             self.0.emit(event);
+    ///         }
+    ///     }
+    ///
+    ///     fn drain<'a>(&'a self, op: &mut Drain<'a>) {
+    ///         self.0.drain(op);
+    ///     }
+    /// }
+    /// ```
     fn drain<'a>(&'a self, _drain: &mut Drain<'a>) {}
 }
 
+/// Adds the incoming W3C trace ID to this output’s `context.trace_id` when the field is missing.
+/// Other outputs keep the original event.
+///
+/// ```rust
+/// # use monotelemetry_core::{Sink, TraceIdSink};
+/// fn routes(local: impl Sink, remote: impl Sink) -> impl Sink {
+///     (local, TraceIdSink::new(remote))
+/// }
+/// ```
 #[derive(Clone, Debug)]
 pub struct TraceIdSink<S>(S);
 
 impl<S: Sink> TraceIdSink<S> {
+    /// Wraps a sink. Without incoming Trace Context the event passes through unchanged.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::{Sink, TraceIdSink};
+    /// fn with_trace(output: impl Sink) -> impl Sink {
+    ///     TraceIdSink::new(output)
+    /// }
+    /// ```
     pub fn new(sink: S) -> Self {
         Self(sink)
     }

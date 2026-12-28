@@ -89,7 +89,10 @@ fn make_hawkeye_cmd(fix: bool) -> process::Command {
 
 fn make_doc_cmd() -> process::Command {
     let mut cmd = cargo();
-    cmd.env("RUSTDOCFLAGS", "-D warnings --cfg docsrs");
+    cmd.env(
+        "RUSTDOCFLAGS",
+        "-D warnings --cfg docsrs -Zcrate-attr=feature(rustdoc_missing_doc_code_examples) -D rustdoc::missing_doc_code_examples",
+    );
     cmd.args([
         "+nightly",
         "doc",

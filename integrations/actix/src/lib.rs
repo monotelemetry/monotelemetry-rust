@@ -15,10 +15,11 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![deny(missing_docs)]
 #![forbid(unsafe_code)]
-
-//! Request scope propagation for Actix Web and the optional `awc` client.
-//!
-//! Install this middleware only on trusted routes or clients.
+#![cfg_attr(feature = "actix-web", doc = include_str!("../README.md"))]
+#![cfg_attr(
+    not(feature = "actix-web"),
+    doc = "W3C propagation for trusted Actix services. Enable `awc` for clients or `actix-web` for servers."
+)]
 
 #[cfg(feature = "actix-web")]
 use monotelemetry_core::Scope;
@@ -36,11 +37,22 @@ pub use self::server::ScopedBody;
 mod client;
 
 /// Returns a configuration that propagates W3C Baggage and Trace Context.
+///
+/// ```rust
+/// let middleware = monotelemetry_actix::propagate();
+/// ```
 pub fn propagate() -> Propagator {
     Propagator::default()
 }
 
-/// Scope propagation settings.
+/// Actix middleware for trusted routes and, with the `awc` feature, a client factory.
+///
+/// ```rust
+/// use monotelemetry_actix::Propagator;
+/// use monotelemetry_actix::propagate;
+///
+/// let middleware: Propagator = propagate();
+/// ```
 #[derive(Clone, Default)]
 pub struct Propagator {
     #[cfg(feature = "actix-web")]
@@ -48,14 +60,30 @@ pub struct Propagator {
 }
 
 impl Propagator {
+    /// Sets the base scope for inbound requests. The default is empty. Its local context values
+    /// take precedence over incoming fields.
+    ///
+    /// ```rust
+    /// use monotelemetry_core::Scope;
+    ///
+    /// let base = Scope::default().with("region", "eu");
+    /// let middleware = monotelemetry_actix::propagate().with_scope(base);
+    /// ```
     #[cfg(feature = "actix-web")]
-    /// Sets the base scope for each inbound request. The default is an empty scope.
     pub fn with_scope(mut self, scope: Scope) -> Self {
         self.local = scope;
         self
     }
 
-    /// Builds an awc client with automatic redirects disabled.
+    /// Builds an awc client with automatic redirects disabled. Call this inside the Actix worker
+    /// that will use the client.
+    ///
+    /// ```rust
+    /// async fn fetch() {
+    ///     let client = monotelemetry_actix::propagate().client();
+    ///     let request = client.get("https://files.internal/uploads");
+    /// }
+    /// ```
     #[cfg(feature = "awc")]
     pub fn client(&self) -> awc::Client {
         client::build()

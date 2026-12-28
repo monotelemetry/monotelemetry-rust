@@ -30,6 +30,13 @@ struct Capture {
 }
 
 impl Value<'_> {
+    /// Captures a JSON value. Serialization failures produce a diagnostic and JSON null.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::Value;
+    /// let value = Value::Array(&[Value::Uint(1), Value::Null]);
+    /// assert_eq!(value.to_owned_value(), serde_json::json!([1, null]));
+    /// ```
     pub fn to_owned_value(self) -> Json {
         let mut capture = Capture::default();
         match self.visit(&mut capture) {
@@ -198,6 +205,7 @@ impl ValueVisitor for Writer<'_> {
     }
 }
 
+#[doc(hidden)]
 pub fn write_value(buf: &mut Vec<u8>, value: Value<'_>) {
     let start = buf.len();
     if value.visit(&mut Writer { buf, comma: false }).is_err() {

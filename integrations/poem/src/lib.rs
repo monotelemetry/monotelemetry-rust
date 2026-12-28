@@ -15,10 +15,7 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![deny(missing_docs)]
 #![forbid(unsafe_code)]
-
-//! Request scope propagation for Poem endpoints.
-//!
-//! Install this middleware only on trusted routes or clients.
+#![doc = include_str!("../README.md")]
 
 use http::HeaderValue;
 use monotelemetry_core::Scope;
@@ -36,18 +33,39 @@ use crate::body::ScopedBody;
 mod body;
 
 /// Returns a configuration that propagates W3C Baggage and Trace Context.
+///
+/// ```rust
+/// use poem::EndpointExt;
+/// use poem::Route;
+///
+/// let internal = Route::new().with(monotelemetry_poem::propagate());
+/// ```
 pub fn propagate() -> Propagator {
     Propagator::default()
 }
 
-/// Scope propagation settings.
+/// Poem middleware that extracts incoming context for each request.
+///
+/// ```rust
+/// use monotelemetry_poem::Propagator;
+/// use monotelemetry_poem::propagate;
+/// let middleware: Propagator = propagate();
+/// ```
 #[derive(Clone, Default)]
 pub struct Propagator {
     local: Scope,
 }
 
 impl Propagator {
-    /// Sets the base scope for each inbound request. The default is an empty scope.
+    /// Sets the base scope for inbound requests. The default is empty. Its local context values
+    /// take precedence over incoming fields.
+    ///
+    /// ```rust
+    /// use monotelemetry_core::Scope;
+    ///
+    /// let base = Scope::default().with("region", "eu");
+    /// let middleware = monotelemetry_poem::propagate().with_scope(base);
+    /// ```
     pub fn with_scope(mut self, scope: Scope) -> Self {
         self.local = scope;
         self
@@ -55,6 +73,15 @@ impl Propagator {
 }
 
 /// An endpoint wrapped by [`Propagator`].
+///
+/// ```rust
+/// use monotelemetry_poem::ScopedEndpoint;
+/// use monotelemetry_poem::propagate;
+/// use poem::Middleware;
+/// use poem::Route;
+///
+/// let endpoint: ScopedEndpoint<_> = propagate().transform(Route::new());
+/// ```
 #[derive(Clone)]
 pub struct ScopedEndpoint<E> {
     inner: E,

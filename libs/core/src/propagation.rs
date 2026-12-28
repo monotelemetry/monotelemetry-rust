@@ -24,7 +24,21 @@ use tracecontext::TRACESTATE;
 use crate::Scope;
 use crate::TraceContext;
 
-/// Derives a request scope from local bindings and all values of each incoming header.
+/// Derives a request scope from local bindings and incoming headers. Return all values for each
+/// requested header name, compared case-insensitively. Local context keys win. Only accept headers
+/// from trusted peers.
+///
+/// ```rust
+/// # use monotelemetry_core::{Scope, propagation::extract};
+/// let base = Scope::default().with("project_id", "P7");
+/// let request = extract(&base, |name| {
+///     (name == "baggage")
+///         .then_some(b"project_id=P8,file_id=F42".as_slice())
+///         .into_iter()
+/// });
+/// assert_eq!(request.get("project_id"), Some("P7"));
+/// assert_eq!(request.get("file_id"), Some("F42"));
+/// ```
 pub fn extract<'a, I>(local: &Scope, values: impl Fn(&'static str) -> I) -> Scope
 where
     I: Iterator<Item = &'a [u8]>,
@@ -43,7 +57,14 @@ where
     scope.with_context(local.into())
 }
 
-/// Changes to apply to an outgoing request, independent of its header collection.
+/// Changes to apply to an outgoing request. Leave fields absent from this iterator untouched.
+///
+/// ```rust
+/// # use monotelemetry_core::{Scope, propagation::inject};
+/// let empty = Scope::default();
+/// let headers = inject(&empty, |_| std::iter::empty());
+/// assert_eq!(headers.iter().count(), 0);
+/// ```
 pub struct Headers<'a> {
     baggage: Option<String>,
     trace: Option<&'a TraceContext>,
@@ -51,6 +72,16 @@ pub struct Headers<'a> {
 
 impl Headers<'_> {
     /// Yields header names, replacement values and whether to mark the field sensitive.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::{Scope, propagation::inject};
+    /// let file = Scope::default().with("file_id", "F42");
+    /// let headers = inject(&file, |_| std::iter::empty());
+    /// assert_eq!(
+    ///     headers.iter().next(),
+    ///     Some(("baggage", "file_id=F42", true))
+    /// );
+    /// ```
     pub fn iter(&self) -> impl Iterator<Item = (&'static str, &str, bool)> {
         [
             self.baggage
@@ -67,8 +98,20 @@ impl Headers<'_> {
     }
 }
 
-/// Merges missing Baggage members and forwards a trace only when both trace headers are absent.
-/// If the merged Baggage cannot be encoded, the original fields are left untouched.
+/// Merges missing Baggage members and forwards a trace only when both trace headers are absent. If
+/// the merged Baggage cannot be encoded, leave the original fields untouched. Only inject on
+/// trusted calls.
+///
+/// ```rust
+/// # use monotelemetry_core::{Scope, propagation::inject};
+/// let file = Scope::default().with("file_id", "F42");
+/// let headers = inject(&file, |name| {
+///     (name == "baggage")
+///         .then_some(b"file_id=F43".as_slice())
+///         .into_iter()
+/// });
+/// assert!(headers.iter().next().is_none());
+/// ```
 pub fn inject<'s, 'a, I>(scope: &'s Scope, values: impl Fn(&'static str) -> I) -> Headers<'s>
 where
     I: Iterator<Item = &'a [u8]>,

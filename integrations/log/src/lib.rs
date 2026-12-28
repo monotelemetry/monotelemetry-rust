@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#![deny(missing_docs)]
 #![forbid(unsafe_code)]
+#![doc = include_str!("../README.md")]
 
 use std::collections::BTreeMap;
 
@@ -24,14 +26,38 @@ use monotelemetry_core::Scope;
 use monotelemetry_core::Value;
 use serde_json::Value as JsonValue;
 
+/// Route records from libraries using `log` through the active MonoTelemetry emitter. Each record
+/// becomes a `log` event with a message, severity and any structured fields.
+///
+/// ```rust
+/// use monotelemetry_log::Translator;
+///
+/// monotelemetry::init("uploads", monotelemetry::TerminalSink::new()).unwrap();
+/// Translator::new().install().unwrap();
+/// log::info!("upload accepted");
+/// ```
 #[derive(Clone, Copy, Default)]
 pub struct Translator;
 
 impl Translator {
+    /// Creates a logger without changing the process default.
+    ///
+    /// ```rust
+    /// let translator = monotelemetry_log::Translator::new();
+    /// let logger: &dyn log::Log = &translator;
+    /// ```
     pub const fn new() -> Self {
         Self
     }
 
+    /// Installs the global logger and sets the runtime level filter to `Trace`. Returns an error if
+    /// a logger is already installed.
+    ///
+    /// ```rust
+    /// monotelemetry::init("uploads", monotelemetry::TerminalSink::new()).unwrap();
+    /// monotelemetry_log::Translator::new().install().unwrap();
+    /// log::warn!("retrying upload");
+    /// ```
     pub fn install(self) -> Result<(), log::SetLoggerError> {
         log::set_boxed_logger(Box::new(self))?;
         log::set_max_level(log::LevelFilter::Trace);

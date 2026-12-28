@@ -24,7 +24,7 @@ categories.workspace = true
 edition.workspace = true
 homepage.workspace = true
 license.workspace = true
-readme.workspace = true
+readme = "README.md"
 repository.workspace = true
 rust-version.workspace = true
 
@@ -42,7 +42,6 @@ tokio = { workspace = true, features = ["rt", "time", "net"] }
 ureq = { workspace = true }
 
 [dev-dependencies]
-axum = { workspace = true, features = ["http1", "tokio"] }
 monotelemetry = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt"] }
 

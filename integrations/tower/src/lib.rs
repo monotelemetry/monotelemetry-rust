@@ -15,10 +15,7 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![deny(missing_docs)]
 #![forbid(unsafe_code)]
-
-//! Request scope propagation for Tower services and clients, including Axum and Tonic.
-//!
-//! Install this middleware only on trusted routes or clients.
+#![doc = include_str!("../README.md")]
 
 use std::future::Future;
 use std::pin::Pin;
@@ -42,24 +39,50 @@ mod body;
 pub use self::body::ScopedBody;
 
 /// Returns a configuration that propagates W3C Baggage and Trace Context.
+///
+/// ```rust
+/// let middleware = monotelemetry_tower::propagate();
+/// let incoming = middleware.server_layer();
+/// let outgoing = middleware.client_layer();
+/// ```
 pub fn propagate() -> Propagator {
     Propagator::default()
 }
 
-/// Scope propagation settings.
+/// Creates inbound or outbound middleware for trusted services.
+///
+/// ```rust
+/// let layer = monotelemetry_tower::propagate().client_layer();
+/// ```
 #[derive(Clone, Default)]
 pub struct Propagator {
     local: Scope,
 }
 
 impl Propagator {
-    /// Sets the base scope for each inbound request. The default is an empty scope.
+    /// Sets the base scope for inbound requests. The default is empty. Its local context values
+    /// take precedence over incoming fields.
+    ///
+    /// ```rust
+    /// use monotelemetry_core::Scope;
+    ///
+    /// let base = Scope::default().with("region", "eu");
+    /// let middleware = monotelemetry_tower::propagate().with_scope(base);
+    /// ```
     pub fn with_scope(mut self, scope: Scope) -> Self {
         self.local = scope;
         self
     }
 
-    /// Extracts Baggage and Trace Context into a fresh scope for each inbound request.
+    /// Extracts Baggage and Trace Context into a fresh scope for each inbound request. Local fields
+    /// take precedence.
+    ///
+    /// ```rust
+    /// use monotelemetry_tower::propagate;
+    /// use tower::ServiceBuilder;
+    ///
+    /// let services = ServiceBuilder::new().layer(propagate().server_layer());
+    /// ```
     pub fn server_layer(&self) -> PropagationLayer {
         PropagationLayer {
             propagator: self.clone(),
@@ -67,9 +90,15 @@ impl Propagator {
         }
     }
 
-    /// Injects Baggage and Trace Context from the calling scope before dispatch.
+    /// Injects missing headers from the calling scope. Install this layer before buffering or
+    /// moving requests to another task.
     ///
-    /// Install this layer before buffering or moving requests to another task.
+    /// ```rust
+    /// use monotelemetry_tower::propagate;
+    /// use tower::ServiceBuilder;
+    ///
+    /// let services = ServiceBuilder::new().layer(propagate().client_layer());
+    /// ```
     pub fn client_layer(&self) -> PropagationLayer {
         PropagationLayer {
             propagator: Self::default(),
@@ -77,7 +106,17 @@ impl Propagator {
         }
     }
 
-    /// Adds missing headers from the current scope, preserving explicit request headers.
+    /// Merges missing Baggage fields into an outgoing request and preserves explicit trace headers.
+    ///
+    /// ```rust
+    /// use http::Request;
+    /// use monotelemetry_core::Scope;
+    ///
+    /// let _file = Scope::current().with("file_id", "F42").enter();
+    /// let mut request = Request::new(());
+    /// monotelemetry_tower::propagate().inject_request(&mut request);
+    /// assert_eq!(request.headers()["baggage"], "file_id=F42");
+    /// ```
     pub fn inject_request<B>(&self, request: &mut Request<B>) {
         self.inject(request.headers_mut(), &Scope::current());
     }
@@ -101,6 +140,13 @@ impl Propagator {
 }
 
 /// A server or client layer.
+///
+/// ```rust
+/// use monotelemetry_tower::PropagationLayer;
+/// use monotelemetry_tower::propagate;
+///
+/// let incoming: PropagationLayer = propagate().server_layer();
+/// ```
 #[derive(Clone)]
 pub struct PropagationLayer {
     propagator: Propagator,
@@ -119,6 +165,16 @@ impl<S> Layer<S> for PropagationLayer {
 }
 
 /// A Tower service wrapped by a [`PropagationLayer`].
+///
+/// ```rust
+/// use monotelemetry_tower::PropagationService;
+/// use monotelemetry_tower::propagate;
+/// use tower::Layer;
+///
+/// fn wrap<S>(service: S) -> PropagationService<S> {
+///     propagate().client_layer().layer(service)
+/// }
+/// ```
 #[derive(Clone)]
 pub struct PropagationService<S> {
     inner: S,
@@ -157,6 +213,17 @@ where
 
 pin_project_lite::pin_project! {
     /// A response future bound to a request scope.
+    ///
+    /// ```rust
+    /// use monotelemetry_tower::ResponseFuture;
+    ///
+    /// async fn response<F, T>(pending: ResponseFuture<F>) -> T
+    /// where
+    ///     ResponseFuture<F>: Future<Output = T>,
+    /// {
+    ///     pending.await
+    /// }
+    /// ```
     pub struct ResponseFuture<F> {
         #[pin]
         inner: Scoped<F>,

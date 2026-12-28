@@ -12,7 +12,33 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#![deny(missing_docs)]
 #![forbid(unsafe_code)]
+
+//! Record events and carry shared IDs through related work.
+//!
+//! An [`Emitter`] supplies the source fields and delivers events to one or more
+//! [sinks](Sink). A [`Scope`] keeps the active [`Context`] and can select a local
+//! emitter. The fields passed to [`event!`] describe just that occurrence.
+//!
+//! ```rust
+//! use monotelemetry::Scope;
+//! use monotelemetry::TerminalSink;
+//!
+//! monotelemetry::init("uploads", TerminalSink::new())?;
+//! let _file = Scope::current().with("file_id", "F42").enter();
+//! monotelemetry::event!("file.uploaded", size_bytes = 4096);
+//! monotelemetry::event!("file.indexed", page_count = 3);
+//! # Ok::<(), monotelemetry::SetGlobalEmitterError>(())
+//! ```
+//!
+//! Use [`ScopedExt`] to carry a scope into a new task. For a buffered destination,
+//! keep the emitter returned by [`init`] and call [`Emitter::shutdown`] after the
+//! last producer finishes. The `blocking` feature also provides synchronous
+//! flush and shutdown methods.
+//!
+//! The [Rust guide](https://monotelemetry.io/docs/sdk/rust) covers middleware,
+//! database sinks and OpenTelemetry export.
 
 pub use monotelemetry_core::*;
 
@@ -29,6 +55,21 @@ pub use self::builtin::TerminalSink;
 
 mod macros;
 
+/// Installs the process default and sets `source.service`. Keep the returned
+/// emitter to finish buffered writes at shutdown. For additional source fields
+/// or local routing use [`Emitter::builder`].
+///
+/// # Errors
+///
+/// Returns [`SetGlobalEmitterError`] if a default is already installed.
+///
+/// ```rust
+/// use monotelemetry::TerminalSink;
+///
+/// monotelemetry::init("uploads", TerminalSink::new())?;
+/// monotelemetry::event!("file.uploaded", size_bytes = 4096);
+/// # Ok::<(), monotelemetry::SetGlobalEmitterError>(())
+/// ```
 pub fn init(service: &str, sink: impl Sink) -> Result<Emitter, SetGlobalEmitterError> {
     let emitter = Emitter::builder()
         .source("service", service)

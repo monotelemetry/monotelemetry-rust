@@ -35,6 +35,13 @@ use monotelemetry_core::propagation;
 use crate::Propagator;
 
 /// An Actix service wrapped by [`Propagator`].
+///
+/// ```rust
+/// use actix_web::App;
+/// use monotelemetry_actix::propagate;
+///
+/// let service = App::new().wrap(propagate());
+/// ```
 #[derive(Clone)]
 pub struct Actix<S> {
     inner: S,
@@ -86,6 +93,17 @@ where
 
 pin_project_lite::pin_project! {
     /// A response future bound to a request scope.
+    ///
+    /// ```rust
+    /// use monotelemetry_actix::ActixResponseFuture;
+    ///
+    /// async fn response<F, T>(pending: ActixResponseFuture<F>) -> T
+    /// where
+    ///     ActixResponseFuture<F>: Future<Output = T>,
+    /// {
+    ///     pending.await
+    /// }
+    /// ```
     pub struct ActixResponseFuture<F> {
         #[pin]
         inner: Scoped<F>,
@@ -111,6 +129,15 @@ where
 
 pin_project_lite::pin_project! {
     /// A response body polled and dropped in its request scope.
+    ///
+    /// ```rust
+    /// use actix_web::body::{BodySize, MessageBody};
+    /// use monotelemetry_actix::ScopedBody;
+    ///
+    /// fn size<B: MessageBody>(body: &ScopedBody<B>) -> BodySize {
+    ///     body.size()
+    /// }
+    /// ```
     pub struct ScopedBody<B> {
         scope: Scope,
         #[pin]

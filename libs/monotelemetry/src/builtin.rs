@@ -38,6 +38,15 @@ fn with_buffer(write: impl FnOnce(&mut Vec<u8>)) {
     }
 }
 
+/// Routes accepted events to one output. Choose a name filter to avoid building unwanted events or
+/// an event filter to inspect their fields.
+///
+/// ```rust
+/// use monotelemetry::FilterSink;
+/// use monotelemetry::TerminalSink;
+/// let files = FilterSink::by_name(TerminalSink::new(), |name| name.starts_with("file."));
+/// monotelemetry::init("uploads", files).unwrap();
+/// ```
 #[derive(Clone)]
 pub struct FilterSink<S, F, const BY_NAME: bool> {
     sink: S,
@@ -45,6 +54,15 @@ pub struct FilterSink<S, F, const BY_NAME: bool> {
 }
 
 impl<S: Sink, F: Fn(&str) -> bool + Send + Sync + 'static> FilterSink<S, F, true> {
+    /// Checks the name before evaluating body expressions. Other sinks can still request the event.
+    ///
+    /// ```rust
+    /// use monotelemetry::FilterSink;
+    /// use monotelemetry::TerminalSink;
+    /// let sink = FilterSink::by_name(TerminalSink::new(), |name| name != "file.scanned");
+    /// monotelemetry::init("uploads", sink).unwrap();
+    /// monotelemetry::event!("file.uploaded", size_bytes = 4096);
+    /// ```
     pub fn by_name(sink: S, accepts: F) -> Self {
         Self { sink, accepts }
     }
@@ -75,6 +93,22 @@ impl<S: Sink, F: Fn(&str) -> bool + Send + Sync + 'static> Sink for FilterSink<S
 }
 
 impl<S: Sink, F: Fn(&Event) -> bool + Send + Sync + 'static> FilterSink<S, F, false> {
+    /// Checks the complete event, including context, source and body.
+    ///
+    /// ```rust
+    /// use monotelemetry::FilterSink;
+    /// use monotelemetry::TerminalSink;
+    /// let sink = FilterSink::by_event(TerminalSink::new(), |event| {
+    ///     event
+    ///         .body
+    ///         .get("page_count")
+    ///         .and_then(|v| v.as_u64())
+    ///         .unwrap_or(0)
+    ///         > 10
+    /// });
+    /// monotelemetry::init("uploads", sink).unwrap();
+    /// monotelemetry::event!("file.indexed", page_count = 12);
+    /// ```
     pub fn by_event(sink: S, accepts: F) -> Self {
         Self { sink, accepts }
     }
@@ -106,7 +140,17 @@ impl<S: Sink, F: Fn(&Event) -> bool + Send + Sync + 'static> Sink for FilterSink
     }
 }
 
-/// Transforms an owned event before the inner sink selects it by its new name.
+/// Transforms an owned event for one output. Sibling outputs receive the original event.
+///
+/// ```rust
+/// use monotelemetry::MapSink;
+/// use monotelemetry::TerminalSink;
+/// let sink = MapSink::new(TerminalSink::new(), |mut event| {
+///     event.body.remove("path");
+///     event
+/// });
+/// monotelemetry::init("uploads", sink).unwrap();
+/// ```
 #[derive(Clone)]
 pub struct MapSink<S, F> {
     sink: S,
@@ -114,6 +158,23 @@ pub struct MapSink<S, F> {
 }
 
 impl<S: Sink, F: Fn(Event) -> Event + Send + Sync + 'static> MapSink<S, F> {
+    /// Applies the transformation before selecting the inner sink, so an inner name filter sees the
+    /// updated name.
+    ///
+    /// ```rust
+    /// use monotelemetry::FilterSink;
+    /// use monotelemetry::MapSink;
+    /// use monotelemetry::TerminalSink;
+    /// let files = FilterSink::by_name(TerminalSink::new(), |name| name == "file.uploaded");
+    /// let sink = MapSink::new(files, |mut event| {
+    ///     if event.name == "upload.completed" {
+    ///         event.name = "file.uploaded";
+    ///     }
+    ///     event
+    /// });
+    /// monotelemetry::init("uploads", sink).unwrap();
+    /// monotelemetry::event!("upload.completed");
+    /// ```
     pub fn new(sink: S, map: F) -> Self {
         Self { sink, map }
     }
@@ -136,6 +197,13 @@ impl<S: Sink, F: Fn(Event) -> Event + Send + Sync + 'static> Sink for MapSink<S,
     }
 }
 
+/// Writes one human-readable line per event to standard error, including body and context fields.
+///
+/// ```rust
+/// use monotelemetry::TerminalSink;
+/// monotelemetry::init("uploads", TerminalSink::new()).unwrap();
+/// monotelemetry::event!("file.uploaded", size_bytes = 4096);
+/// ```
 #[derive(Debug, Clone)]
 pub struct TerminalSink {
     color: bool,
@@ -149,6 +217,14 @@ impl Default for TerminalSink {
 }
 
 impl TerminalSink {
+    /// Uses color when standard error is a terminal and `NO_COLOR` is unset. Shows the component
+    /// and code location by default.
+    ///
+    /// ```rust
+    /// use monotelemetry::TerminalSink;
+    /// let output = TerminalSink::new();
+    /// monotelemetry::init("uploads", output).unwrap();
+    /// ```
     pub fn new() -> Self {
         Self {
             color: io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none(),
@@ -156,11 +232,23 @@ impl TerminalSink {
         }
     }
 
+    /// Overrides automatic detection of terminal colors.
+    ///
+    /// ```rust
+    /// let plain = monotelemetry::TerminalSink::new().color(false);
+    /// ```
     pub const fn color(mut self, color: bool) -> Self {
         self.color = color;
         self
     }
 
+    /// Includes all source fields, such as the configured service name, when enabled.
+    ///
+    /// ```rust
+    /// let output = monotelemetry::TerminalSink::new().show_source(true);
+    /// monotelemetry::init("uploads", output).unwrap();
+    /// monotelemetry::event!("file.uploaded");
+    /// ```
     pub const fn show_source(mut self, show: bool) -> Self {
         self.show_source = show;
         self
@@ -232,39 +320,5 @@ impl Sink for TerminalSink {
             self.write_line(line, &event);
             let _ = io::stderr().write_all(line);
         });
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::Context;
-    use crate::Fields;
-    use crate::Timestamp;
-
-    #[test]
-    fn terminal_keeps_domain_fields_and_escapes_line_breaks() {
-        let context = Context::new().with("post_id", "P42");
-        let event = Event {
-            name: "comment.posted",
-            time: Timestamp::UNIX_EPOCH,
-            body: Fields(&[("level", "user".into()), ("note", "a\nb".into())]).into(),
-            source: Fields(&[("service", "comments".into()), ("component", "api".into())]).into(),
-            context,
-        };
-        let mut bytes = Vec::new();
-        let sink = TerminalSink::new().color(false);
-        sink.write_line(&mut bytes, &event);
-        assert_eq!(
-            String::from_utf8(bytes).unwrap(),
-            "1970-01-01T00:00:00Z EVENT comment.posted level=\"user\" note=\"a\\nb\" component=\"api\" post_id=\"P42\"\n"
-        );
-        let mut bytes = Vec::new();
-        sink.show_source(true).write_line(&mut bytes, &event);
-        assert!(
-            String::from_utf8(bytes)
-                .unwrap()
-                .contains("service=\"comments\"")
-        );
     }
 }

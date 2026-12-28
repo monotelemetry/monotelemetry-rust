@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#![deny(missing_docs)]
 #![forbid(unsafe_code)]
+#![doc = include_str!("../README.md")]
 
 use std::io;
 use std::sync::mpsc;
@@ -34,6 +36,18 @@ use scopedb_client::Table;
 use serde_json::Value as Json;
 use tokio::runtime::Builder;
 
+/// Appends events to a ScopeDB table through a buffered stream. Clones share one writer. Delivery
+/// failures are reported on standard error.
+///
+/// ```rust
+/// use monotelemetry_scopedb::ScopeDBSink;
+///
+/// async fn record(output: ScopeDBSink) {
+///     let app = monotelemetry::Emitter::builder().sink(output).build();
+///     monotelemetry::event!(app, "file.uploaded", size_bytes = 4096);
+///     app.shutdown().await;
+/// }
+/// ```
 #[derive(Clone)]
 pub struct ScopeDBSink {
     stream: AppendStream,
@@ -41,10 +55,36 @@ pub struct ScopeDBSink {
 }
 
 impl ScopeDBSink {
+    /// Opens an append stream for the selected table. Stream setup errors are returned to the caller. See the [table setup](https://monotelemetry.io/docs/scopedb).
+    ///
+    /// ```rust
+    /// use monotelemetry_scopedb::ScopeDBSink;
+    /// use monotelemetry_scopedb::scopedb_client::Client;
+    ///
+    /// fn output(client: &Client) -> std::io::Result<ScopeDBSink> {
+    ///     ScopeDBSink::new(client.table("events"))
+    /// }
+    /// ```
     pub fn new(table: Table) -> io::Result<Self> {
         Self::with_queue(table, QueueConfig::default())
     }
 
+    /// Sets explicit event and byte limits. Use positive values. Events that exceed the available
+    /// capacity are dropped with a diagnostic.
+    ///
+    /// ```rust
+    /// use monotelemetry_scopedb::QueueConfig;
+    /// use monotelemetry_scopedb::ScopeDBSink;
+    /// use monotelemetry_scopedb::scopedb_client::Client;
+    ///
+    /// fn output(client: &Client) -> std::io::Result<ScopeDBSink> {
+    ///     let limits = QueueConfig {
+    ///         max_queue_size: 1024,
+    ///         ..QueueConfig::default()
+    ///     };
+    ///     ScopeDBSink::with_queue(client.table("events"), limits)
+    /// }
+    /// ```
     pub fn with_queue(table: Table, queue: QueueConfig) -> io::Result<Self> {
         let builder = table
             .append_stream()
@@ -99,12 +139,28 @@ impl ScopeDBSink {
         Ok(Self { stream, stop })
     }
 
+    /// Waits for earlier write attempts and keeps the sink open. A completed flush does not confirm
+    /// delivery.
+    ///
+    /// ```rust
+    /// async fn checkpoint(output: &monotelemetry_scopedb::ScopeDBSink) {
+    ///     output.flush().await;
+    /// }
+    /// ```
     pub async fn flush(&self) {
         if self.stream.flush().await.is_err() {
             warn("ScopeDB", "flush failed");
         }
     }
 
+    /// Stops accepting events through any clone and waits for pending writes. A separate flush is
+    /// unnecessary.
+    ///
+    /// ```rust
+    /// async fn finish(output: &monotelemetry_scopedb::ScopeDBSink) {
+    ///     output.shutdown().await;
+    /// }
+    /// ```
     pub async fn shutdown(&self) {
         let _ = self.stop.try_send(());
         self.stop.closed().await;

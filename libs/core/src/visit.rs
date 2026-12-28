@@ -52,26 +52,155 @@ impl Serialize for Value<'_> {
     }
 }
 
+/// Consumes a value one component at a time. A sequence or map begins with a start callback and
+/// finishes with the corresponding saved state. Callback errors stop traversal.
+///
+/// ```rust
+/// # use monotelemetry_core::ValueVisitor;
+/// fn write_size<V: ValueVisitor>(out: &mut V, bytes: u64) -> Result<(), V::Error> {
+///     let state = out.visit_map_start(Some(1))?;
+///     out.visit_map_key("size_bytes")?;
+///     out.visit_u64(bytes)?;
+///     out.visit_map_end(state)
+/// }
+/// ```
 pub trait ValueVisitor {
+    /// Error returned by a failed callback or invalid input.
     type Error: ser::Error;
+    /// State saved at the start of each container and returned to its end callback.
     type State;
 
+    /// Receives a null value, including a non-finite float.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::ValueVisitor;
+    /// fn write_null<V: ValueVisitor>(out: &mut V) -> Result<(), V::Error> {
+    ///     out.visit_null()
+    /// }
+    /// ```
     fn visit_null(&mut self) -> Result<(), Self::Error>;
+    /// Receives a boolean.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::ValueVisitor;
+    /// fn write_bool<V: ValueVisitor>(out: &mut V) -> Result<(), V::Error> {
+    ///     out.visit_bool(true)
+    /// }
+    /// ```
     fn visit_bool(&mut self, value: bool) -> Result<(), Self::Error>;
+    /// Receives a signed integer.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::ValueVisitor;
+    /// fn write_i64<V: ValueVisitor>(out: &mut V) -> Result<(), V::Error> {
+    ///     out.visit_i64(-1)
+    /// }
+    /// ```
     fn visit_i64(&mut self, value: i64) -> Result<(), Self::Error>;
+    /// Receives an unsigned integer.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::ValueVisitor;
+    /// fn write_u64<V: ValueVisitor>(out: &mut V) -> Result<(), V::Error> {
+    ///     out.visit_u64(4096)
+    /// }
+    /// ```
     fn visit_u64(&mut self, value: u64) -> Result<(), Self::Error>;
+    /// Receives a finite floating-point number.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::ValueVisitor;
+    /// fn write_f64<V: ValueVisitor>(out: &mut V) -> Result<(), V::Error> {
+    ///     out.visit_f64(0.75)
+    /// }
+    /// ```
     fn visit_f64(&mut self, value: f64) -> Result<(), Self::Error>;
+    /// Receives a text value. Copy it if the visitor needs to keep it.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::ValueVisitor;
+    /// fn write_str<V: ValueVisitor>(out: &mut V) -> Result<(), V::Error> {
+    ///     out.visit_str("application/pdf")
+    /// }
+    /// ```
     fn visit_str(&mut self, value: &str) -> Result<(), Self::Error>;
+    /// Opens a sequence with a length hint when available. Save the returned state until the
+    /// matching end.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::ValueVisitor;
+    /// fn write_seq_start<V: ValueVisitor>(out: &mut V) -> Result<(), V::Error> {
+    ///     let state = out.visit_seq_start(Some(1))?;
+    ///     out.visit_str("pdf")?;
+    ///     out.visit_seq_end(state)
+    /// }
+    /// ```
     fn visit_seq_start(&mut self, len: Option<usize>) -> Result<Self::State, Self::Error>;
+    /// Closes the sequence associated with this state.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::ValueVisitor;
+    /// fn write_seq_end<V: ValueVisitor>(out: &mut V) -> Result<(), V::Error> {
+    ///     let state = out.visit_seq_start(None)?;
+    ///     out.visit_seq_end(state)
+    /// }
+    /// ```
     fn visit_seq_end(&mut self, state: Self::State) -> Result<(), Self::Error>;
+    /// Opens an object with a field count hint when available.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::ValueVisitor;
+    /// fn write_map_start<V: ValueVisitor>(out: &mut V) -> Result<(), V::Error> {
+    ///     let state = out.visit_map_start(Some(1))?;
+    ///     out.visit_map_key("cached")?;
+    ///     out.visit_bool(true)?;
+    ///     out.visit_map_end(state)
+    /// }
+    /// ```
     fn visit_map_start(&mut self, len: Option<usize>) -> Result<Self::State, Self::Error>;
+    /// Supplies the key for the value that follows.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::ValueVisitor;
+    /// fn write_map_key<V: ValueVisitor>(out: &mut V) -> Result<(), V::Error> {
+    ///     let state = out.visit_map_start(None)?;
+    ///     out.visit_map_key("size_bytes")?;
+    ///     out.visit_u64(4096)?;
+    ///     out.visit_map_end(state)
+    /// }
+    /// ```
     fn visit_map_key(&mut self, key: &str) -> Result<(), Self::Error>;
+    /// Closes the object associated with this state.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::ValueVisitor;
+    /// fn write_map_end<V: ValueVisitor>(out: &mut V) -> Result<(), V::Error> {
+    ///     let state = out.visit_map_start(Some(0))?;
+    ///     out.visit_map_end(state)
+    /// }
+    /// ```
     fn visit_map_end(&mut self, state: Self::State) -> Result<(), Self::Error>;
 
+    /// Limits nesting during traversal. The default and upper bound are 64 levels.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::ValueVisitor;
+    /// fn allows_objects(visitor: &impl ValueVisitor) -> bool {
+    ///     visitor.max_depth() > 0
+    /// }
+    /// ```
     fn max_depth(&self) -> u8 {
         MAX_DEPTH
     }
 
+    /// Formats text as a map key when `key` is true and as a string value otherwise.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::ValueVisitor;
+    /// fn write_fmt<V: ValueVisitor>(out: &mut V) -> Result<(), V::Error> {
+    ///     out.visit_fmt(format_args!("part-{}", 42), false)
+    /// }
+    /// ```
     fn visit_fmt(&mut self, args: fmt::Arguments<'_>, key: bool) -> Result<(), Self::Error> {
         let mut visit = |text: &str| {
             if key {
@@ -95,6 +224,15 @@ pub trait ValueVisitor {
 }
 
 impl Value<'_> {
+    /// Walks the value, stopping on a visitor error. Containers beyond the depth limit become null.
+    /// A traversal exceeding the value budget returns an error.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::{Value, ValueVisitor};
+    /// fn write_tags<V: ValueVisitor>(out: &mut V) -> Result<(), V::Error> {
+    ///     Value::Array(&[Value::Str("pdf")]).visit(out)
+    /// }
+    /// ```
     #[inline]
     pub fn visit<V: ValueVisitor>(self, visitor: &mut V) -> Result<(), V::Error> {
         let depth = visitor.max_depth().min(MAX_DEPTH);

@@ -22,24 +22,67 @@ use serde::Serialize;
 
 use crate::scope::CONTEXT;
 
+/// Shared string fields that related events inherit. A field added here can also travel to other
+/// services through installed middleware.
+///
+/// ```rust
+/// # use monotelemetry_core::Context;
+/// let project = Context::new().with("project_id", "P7");
+/// let file = project.clone().with("file_id", "F42");
+/// assert_eq!(file.get("project_id"), Some("P7"));
+/// assert_eq!(project.get("file_id"), None);
+/// ```
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(transparent)]
 #[must_use = "Bind the returned context to a scope."]
 pub struct Context(Baggage);
 
 impl Context {
+    /// Creates an empty context, independent of the active scope.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::Context;
+    /// let ids = Context::new();
+    /// assert!(ids.is_empty());
+    /// ```
     pub const fn new() -> Self {
         Self(Baggage::new())
     }
 
+    /// Captures the active context, or an empty one when no fields are bound.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::Context;
+    /// let _guard = Context::new().with("file_id", "F42").bind();
+    /// assert_eq!(Context::current().get("file_id"), Some("F42"));
+    /// ```
     pub fn current() -> Self {
         CONTEXT.get().unwrap_or_default()
     }
 
+    /// Replaces only the current context until the guard drops. Start from `Context::current()` to
+    /// retain inherited IDs. Drop the guard before `.await`.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::Context;
+    /// let ids = Context::current().with("file_id", "F42");
+    /// {
+    ///     let _file = ids.bind();
+    ///     assert_eq!(Context::current(), ids);
+    /// }
+    /// assert!(Context::current().is_empty());
+    /// ```
     pub fn bind(&self) -> ScopeGuard {
         CONTEXT.bind(self.clone())
     }
 
+    /// Adds or replaces a field using the displayed value. An empty key is ignored.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::Context;
+    /// let ids = Context::new().with("attempt", 1).with("attempt", 2);
+    /// assert_eq!(ids.get("attempt"), Some("2"));
+    /// ```
     pub fn with(self, key: impl AsRef<str>, value: impl fmt::Display) -> Self {
         if key.as_ref().is_empty() {
             return self;
@@ -47,18 +90,46 @@ impl Context {
         Self(self.0.with(key, value))
     }
 
+    /// Looks up a case-sensitive key. An empty value is distinct from a missing key.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::Context;
+    /// let ids = Context::new().with("region", "");
+    /// assert_eq!(ids.get("region"), Some(""));
+    /// assert_eq!(ids.get("Region"), None);
+    /// ```
     pub fn get(&self, key: &str) -> Option<&str> {
         self.0.get(key)
     }
 
+    /// Counts distinct context keys.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::Context;
+    /// let ids = Context::new().with("file_id", "F42").with("file_id", "F43");
+    /// assert_eq!(ids.len(), 1);
+    /// ```
     pub fn len(&self) -> usize {
         self.0.len()
     }
 
+    /// Returns whether the context has no fields.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::Context;
+    /// assert!(!Context::new().with("file_id", "F42").is_empty());
+    /// ```
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
+    /// Yields each key and its string value.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::Context;
+    /// let ids = Context::new().with("file_id", "F42");
+    /// assert_eq!(ids.iter().next(), Some(("file_id", "F42")));
+    /// ```
     pub fn iter(&self) -> impl ExactSizeIterator<Item = (&str, &str)> {
         self.0.iter()
     }

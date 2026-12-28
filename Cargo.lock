@@ -2443,7 +2443,6 @@ dependencies = [
 name = "monotelemetry-bigquery"
 version = "0.0.1"
 dependencies = [
- "axum",
  "gcp_auth",
  "monotelemetry",
  "monotelemetry-batch",
@@ -2559,6 +2558,7 @@ dependencies = [
  "async-trait",
  "http 1.6.0",
  "monotelemetry-core",
+ "reqwest",
  "reqwest-middleware",
 ]
 
@@ -2612,6 +2612,7 @@ dependencies = [
  "http-body",
  "monotelemetry-core",
  "pin-project-lite",
+ "tower",
  "tower-layer",
  "tower-service",
 ]

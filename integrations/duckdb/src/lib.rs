@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#![deny(missing_docs)]
 #![forbid(unsafe_code)]
+#![doc = include_str!("../README.md")]
 
 use std::io;
 
@@ -25,16 +27,54 @@ use monotelemetry_core::Drain;
 use monotelemetry_core::Event;
 use monotelemetry_core::Sink;
 
+/// Writes events to an existing DuckDB table in transactions. Clones share one writer. Delivery
+/// failures are reported on standard error.
+///
+/// ```rust
+/// use monotelemetry_duckdb::DuckDBSink;
+///
+/// async fn record(output: DuckDBSink) {
+///     let app = monotelemetry::Emitter::builder().sink(output).build();
+///     monotelemetry::event!(app, "file.uploaded", size_bytes = 4096);
+///     app.shutdown().await;
+/// }
+/// ```
 #[derive(Clone)]
 pub struct DuckDBSink {
     batch: Batch,
 }
 
 impl DuckDBSink {
+    /// Takes ownership of the connection. Pass a table name with up to three dot-separated parts. Invalid names fail at setup. See the [table setup](https://monotelemetry.io/docs/duckdb).
+    ///
+    /// ```rust
+    /// use monotelemetry_duckdb::DuckDBSink;
+    /// use monotelemetry_duckdb::duckdb::Connection;
+    ///
+    /// fn output(connection: Connection) -> std::io::Result<DuckDBSink> {
+    ///     DuckDBSink::new(connection, "events")
+    /// }
+    /// ```
     pub fn new(connection: Connection, table: &str) -> io::Result<Self> {
         Self::with_queue(connection, table, QueueConfig::default())
     }
 
+    /// Sets explicit event and byte limits. Use positive values. Events that exceed the available
+    /// capacity are dropped with a diagnostic.
+    ///
+    /// ```rust
+    /// use monotelemetry_duckdb::DuckDBSink;
+    /// use monotelemetry_duckdb::QueueConfig;
+    /// use monotelemetry_duckdb::duckdb::Connection;
+    ///
+    /// fn output(connection: Connection) -> std::io::Result<DuckDBSink> {
+    ///     let limits = QueueConfig {
+    ///         max_queue_size: 1024,
+    ///         ..QueueConfig::default()
+    ///     };
+    ///     DuckDBSink::with_queue(connection, "events", limits)
+    /// }
+    /// ```
     pub fn with_queue(
         mut connection: Connection,
         table: &str,
@@ -81,10 +121,26 @@ impl DuckDBSink {
         Ok(Self { batch })
     }
 
+    /// Waits for earlier write attempts and keeps the sink open. A completed flush does not confirm
+    /// delivery.
+    ///
+    /// ```rust
+    /// async fn checkpoint(output: &monotelemetry_duckdb::DuckDBSink) {
+    ///     output.flush().await;
+    /// }
+    /// ```
     pub async fn flush(&self) {
         self.batch.flush().await
     }
 
+    /// Stops accepting events through any clone and waits for pending writes. A separate flush is
+    /// unnecessary.
+    ///
+    /// ```rust
+    /// async fn finish(output: &monotelemetry_duckdb::DuckDBSink) {
+    ///     output.shutdown().await;
+    /// }
+    /// ```
     pub async fn shutdown(&self) {
         self.batch.shutdown().await
     }

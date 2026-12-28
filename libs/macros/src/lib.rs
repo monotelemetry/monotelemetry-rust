@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#![deny(missing_docs)]
 #![forbid(unsafe_code)]
+#![doc = include_str!("../README.md")]
 
 use proc_macro::Delimiter;
 use proc_macro::Group;
@@ -186,6 +188,15 @@ fn split_items(tokens: &[TokenTree]) -> Vec<&[TokenTree]> {
     items
 }
 
+/// Passes parsed event fields to a macro callback. This interface is coupled to the SDK version.
+/// Applications should call [`event!`](https://docs.rs/monotelemetry/latest/monotelemetry/macro.event.html) instead.
+///
+/// ```rust
+/// use monotelemetry_macros::__fields;
+///
+/// let tokens = __fields!((stringify!) (event) size_bytes = 4096);
+/// assert!(tokens.contains("size_bytes"));
+/// ```
 #[proc_macro]
 pub fn __fields(input: TokenStream) -> TokenStream {
     let mut input = input.into_iter();
