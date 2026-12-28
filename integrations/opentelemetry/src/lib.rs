@@ -13,7 +13,9 @@
 // limitations under the License.
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
+#![deny(missing_docs)]
 #![forbid(unsafe_code)]
+#![doc = include_str!("../README.md")]
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -45,10 +47,30 @@ mod span;
 #[cfg(feature = "trace")]
 pub use self::span::SpanEvents;
 
+/// Fills a missing `context.trace_id` from the active OpenTelemetry span for one destination.
+/// Without a valid active span the event is unchanged.
+///
+/// ```rust
+/// use monotelemetry::TerminalSink;
+/// use monotelemetry_opentelemetry::TraceIdSink;
+///
+/// let output = TraceIdSink::new(TerminalSink::new());
+/// monotelemetry::init("uploads", output).unwrap();
+/// ```
 #[derive(Clone, Debug)]
 pub struct TraceIdSink<S>(S);
 
 impl<S: Sink> TraceIdSink<S> {
+    /// Wraps a sink. If wrappers are nested, the outer one gets the first opportunity to add a
+    /// trace ID.
+    ///
+    /// ```rust
+    /// use monotelemetry::TerminalSink;
+    /// use monotelemetry_opentelemetry::TraceIdSink;
+    ///
+    /// let output = TraceIdSink::new(TerminalSink::new());
+    /// let prefer_incoming = monotelemetry::TraceIdSink::new(output);
+    /// ```
     pub fn new(sink: S) -> Self {
         Self(sink)
     }
@@ -87,6 +109,18 @@ impl<S: Sink> Sink for TraceIdSink<S> {
     }
 }
 
+/// Sends events as OpenTelemetry log records. The caller owns the provider and shuts it down after
+/// the last event.
+///
+/// ```rust
+/// use monotelemetry_opentelemetry::OpenTelemetrySink;
+/// use monotelemetry_opentelemetry::opentelemetry_sdk::logs::SdkLoggerProvider;
+///
+/// fn configure(provider: &SdkLoggerProvider) -> monotelemetry::Emitter {
+///     let output = OpenTelemetrySink::new(provider.clone());
+///     monotelemetry::Emitter::builder().sink(output).build()
+/// }
+/// ```
 #[derive(Clone, Debug)]
 pub struct OpenTelemetrySink {
     logger: SdkLogger,
@@ -96,6 +130,16 @@ pub struct OpenTelemetrySink {
 }
 
 impl OpenTelemetrySink {
+    /// Uses the `monotelemetry` instrumentation scope with the supplied logger provider.
+    ///
+    /// ```rust
+    /// use monotelemetry_opentelemetry::OpenTelemetrySink;
+    /// use monotelemetry_opentelemetry::opentelemetry_sdk::logs::SdkLoggerProvider;
+    ///
+    /// let provider = SdkLoggerProvider::builder().build();
+    /// let sink = OpenTelemetrySink::new(provider.clone());
+    /// provider.shutdown().unwrap();
+    /// ```
     pub fn new(provider: SdkLoggerProvider) -> Self {
         Self::with_scope(
             InstrumentationScope::builder("monotelemetry").build(),
@@ -103,6 +147,18 @@ impl OpenTelemetrySink {
         )
     }
 
+    /// Uses a custom OpenTelemetry instrumentation scope to identify the emitting library.
+    ///
+    /// ```rust
+    /// use monotelemetry_opentelemetry::OpenTelemetrySink;
+    /// use monotelemetry_opentelemetry::opentelemetry::InstrumentationScope;
+    /// use monotelemetry_opentelemetry::opentelemetry_sdk::logs::SdkLoggerProvider;
+    ///
+    /// let provider = SdkLoggerProvider::builder().build();
+    /// let scope = InstrumentationScope::builder("uploads").build();
+    /// let sink = OpenTelemetrySink::with_scope(scope, provider.clone());
+    /// provider.shutdown().unwrap();
+    /// ```
     pub fn with_scope(scope: InstrumentationScope, provider: SdkLoggerProvider) -> Self {
         Self {
             logger: provider.logger_with_scope(scope),
@@ -112,6 +168,24 @@ impl OpenTelemetrySink {
         }
     }
 
+    /// Omits source attributes already represented by the same value on the provider’s resource.
+    /// Supply the resource used to build the provider.
+    ///
+    /// ```rust
+    /// use monotelemetry_opentelemetry::OpenTelemetrySink;
+    /// use monotelemetry_opentelemetry::opentelemetry_sdk::logs::SdkLoggerProvider;
+    /// use monotelemetry_opentelemetry::resource;
+    ///
+    /// let builder = monotelemetry::Emitter::builder().source("service", "uploads");
+    /// let origin = resource(builder.source_fields());
+    /// let provider = SdkLoggerProvider::builder()
+    ///     .with_resource(origin.clone())
+    ///     .build();
+    /// let sink = OpenTelemetrySink::new(provider.clone()).with_resource(origin);
+    /// let app = builder.sink(sink).build();
+    /// monotelemetry::event!(app, "file.uploaded");
+    /// provider.shutdown().unwrap();
+    /// ```
     pub fn with_resource(mut self, resource: Resource) -> Self {
         self.resource = Some(resource);
         self
@@ -152,6 +226,16 @@ fn resource_value(key: &str, value: &Value) -> Option<opentelemetry::Value> {
     }
 }
 
+/// Maps recognized source fields such as `service` to resource attributes such as `service.name`. A
+/// valid OpenTelemetry name takes precedence over its short form.
+///
+/// ```rust
+/// use monotelemetry_opentelemetry::resource;
+///
+/// let app = monotelemetry::Emitter::builder().source("service", "uploads");
+/// let origin = resource(app.source_fields());
+/// assert_eq!(origin.len(), 1);
+/// ```
 pub fn resource(source: &Map<String, Value>) -> Resource {
     let mut attributes = Vec::new();
     for &(key, name) in RESOURCE_KEYS {

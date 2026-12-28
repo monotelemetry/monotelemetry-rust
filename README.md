@@ -16,161 +16,107 @@
 [actions-badge]: https://github.com/monotelemetry/monotelemetry-rust/actions/workflows/ci.yml/badge.svg
 [actions-url]: https://github.com/monotelemetry/monotelemetry-rust/actions/workflows/ci.yml
 
-MonoTelemetry is a structured telemetry library for Rust built around wide events, scoped context propagation, and pluggable delivery sinks.
+MonoTelemetry is an open event format. The Rust SDK records what happens in your application and carries shared IDs through related work. You can follow one file across services or compare uploads across projects using the same events.
 
-Every event carries `time`, `name`, `source`, `context` and `body`. Source and body fields can hold JSON values. Context fields carry string values across scopes and service boundaries. Install a default emitter once at startup or pass a local emitter to a subsystem or test.
+[**Rust guide**](https://monotelemetry.io/docs/sdk/rust) · [**API reference**](https://docs.rs/monotelemetry) · [**Event specification**](https://monotelemetry.io/docs/specification)
 
-## Getting started
+## Record related events
 
-### Emit structured events
+Add the SDK to a Rust project and save the example as `src/main.rs`.
 
-Add `monotelemetry` to `Cargo.toml`:
-
-```shell
+```sh
 cargo add monotelemetry
 ```
 
-Install the default emitter at startup. Run the example and look for `EVENT file.uploaded` and `size_bytes=4096` in the terminal.
-
 ```rust
-use monotelemetry::Scope;
-use monotelemetry::TerminalSink;
+use monotelemetry::{Scope, TerminalSink};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    monotelemetry::init("uploads", TerminalSink::new())?;
-    let _request = Scope::current()
+    monotelemetry::init("uploads", TerminalSink::new().show_source(true))?;
+    let _file = Scope::current()
         .with("project_id", "P7")
         .with("file_id", "F42")
         .enter();
 
-    monotelemetry::event!(
-        "file.uploaded",
-        size_bytes = 4096,
-        content_type = "application/pdf",
-    );
+    monotelemetry::event!("file.uploaded", size_bytes = 4096);
+    monotelemetry::event!("file.indexed", page_count = 3);
     Ok(())
 }
 ```
 
-### Carry IDs through a task
+Run `cargo run`. Both lines in the terminal should include `service="uploads"`, `project_id="P7"` and `file_id="F42"`.
 
-`Scope::current()` saves the active IDs, local emitter and incoming trace context. Use `.with(key, value)` to add or override an ID. For synchronous work, `.enter()` keeps the scope active until the guard drops. Drop the guard before `.await`.
+- **Body** describes one occurrence. Only the upload records `size_bytes`.
+- **Source** describes where the event came from. The emitter supplies `service`.
+- **Context** carries the IDs shared by both events. The guard keeps them active until it drops.
 
-Import `monotelemetry::ScopedExt` for async work. A direct `.await` keeps the current scope. Use `work().in_scope(file).await` to run with a saved scope. For a [new Tokio task](examples/src/comment_notifications.rs), capture the scope at the spawn site with `tokio::spawn(work().in_current_scope())`.
+## Carry IDs into a task
 
-### Select an output
+A direct `.await` keeps the current scope. When spawning a Tokio task, capture the caller’s scope with `.in_current_scope()`. Use `.in_scope(file)` to run a future with an explicit snapshot. Drop synchronous guards before awaiting.
 
-Use `indexer.scope()` to keep the current IDs and select a local emitter for a block or task. To send just one event through it, call `monotelemetry::event!(indexer, "file.indexed")`. Both leave the process default in place.
+Add Tokio and replace `src/main.rs` with this example.
 
-Chain `.sink(a).sink(b)` on the builder to send events to both destinations. Group sinks as `(a, b)` to share a filter or a transformation. Use `Vec<Box<dyn Sink>>` for a list assembled at runtime.
-
-Use `MapSink::new(output, |mut event| { event.body.remove("password"); event })` to transform an owned event for one output. A filter inside the mapper sees the transformed event. Put a name filter outside it to skip the transformation.
-
-If the name alone determines where an event goes, use `FilterSink::by_name`. When every destination rejects the name, `event!` skips the body expressions. Use `FilterSink::by_event` when a decision depends on the complete event.
-
-For buffered database sinks, keep the emitter returned by `let app = monotelemetry::init("uploads", sink)?;`. Finish active tasks and call `app.shutdown().await` before closing the database connection. Shutdown waits for pending writes. Use `app.flush().await` only when you need to wait for writes and keep recording events.
-
-### Export to OpenTelemetry
-
-If your application already has an OpenTelemetry logger provider, use it at startup. The application owns the provider and shuts it down after the last event.
-
-```rust
-use monotelemetry_opentelemetry::OpenTelemetrySink;
-
-let sink = OpenTelemetrySink::new(provider.clone());
-monotelemetry::init("uploads", sink)?;
-```
-
-### Set up an OTLP exporter
-
-For a standalone application, create a provider with the official HTTP exporter. Passing the same resource to the sink keeps matching source fields off individual log records.
-
-```shell
-cargo add monotelemetry monotelemetry-opentelemetry
-cargo add opentelemetry-otlp@0.33 --no-default-features --features logs,http-proto,reqwest-blocking-client,reqwest-rustls
+```sh
+cargo add tokio --features macros,rt
 ```
 
 ```rust
-use monotelemetry::{Emitter, Scope};
-use monotelemetry_opentelemetry::{
-    OpenTelemetrySink,
-    opentelemetry_sdk::logs::SdkLoggerProvider,
-    resource,
-};
-use opentelemetry_otlp::LogExporter;
+use monotelemetry::{Scope, ScopedExt, TerminalSink};
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let builder = Emitter::builder()
-        .source("service", "checkout")
-        .source("service_version", "2.4.1");
-    let resource = resource(builder.source_fields());
-    let exporter = LogExporter::builder().with_http().build()?;
-    let provider = SdkLoggerProvider::builder()
-        .with_resource(resource.clone())
-        .with_batch_exporter(exporter)
-        .build();
-    let sink = OpenTelemetrySink::new(provider.clone()).with_resource(resource);
-    let app = builder.sink(sink).build();
+async fn index() {
+    monotelemetry::event!("file.indexed", page_count = 3);
+}
 
-    app.install()?;
-    let scope = Scope::current()
-        .with("tenant_id", "acme")
-        .with("order_id", "ord_42");
-    {
-        let _guard = scope.enter();
-        monotelemetry::event!(
-            "order.created",
-            items = 3,
-            total_cents = 4900,
-        );
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    monotelemetry::init("uploads", TerminalSink::new())?;
+    let file = Scope::current()
+        .with("project_id", "P7")
+        .with("file_id", "F42");
+    async {
+        monotelemetry::event!("file.uploaded", size_bytes = 4096);
+        tokio::spawn(index().in_current_scope()).await
     }
-    provider.shutdown()?;
+    .in_scope(file)
+    .await?;
     Ok(())
 }
 ```
 
-### Bridge logs and propagate context
+Run `cargo run` again. Both events should carry the same project and file IDs, even though indexing runs in a separate task.
 
-- Install `monotelemetry_log::Translator::new().install()?` after initializing the emitter to capture `log` records.
-- Attach `monotelemetry_tracing::Translator::new().layer()` to a `tracing_subscriber` registry or call `Translator::new().install()?` to capture `tracing` spans and events.
-- Enable MonoTelemetry middleware only on routes and clients that can share context. For example, use `monotelemetry_tower::propagate().server_layer()` for Axum or tonic and `monotelemetry_reqwest::propagate(reqwest::Client::builder()).build()?` for an HTTP client.
-- The adapters propagate W3C Baggage and Trace Context. On outgoing requests, run OpenTelemetry first. The adapter preserves existing trace headers and adds missing Baggage keys. If the merged Baggage exceeds the limits or cannot be encoded, the adapter leaves the original Baggage headers untouched. Use `monotelemetry::TraceIdSink::new(output)` for the incoming trace ID or `monotelemetry_opentelemetry::TraceIdSink::new(output)` for the active span. Each fills a missing `context.trace_id` on that output only, so the outer wrapper gets the first opportunity.
+## Choose a destination
 
-## Workspace crates
+The sink passed to `init` determines where events go. `TerminalSink` writes to standard error. To store events, choose a database sink below and create its table first.
 
-| Crate                         | Path                         | Purpose                                                                         |
-| :---------------------------- | :--------------------------- | :------------------------------------------------------------------------------ |
-| `monotelemetry`               | `libs/monotelemetry`         | Initialization, built-in sinks, `event!` and public re-exports.                 |
-| `monotelemetry-core`          | `libs/core`                  | Shared event types, `Emitter`, `Scope` and `Sink`.                              |
-| `monotelemetry-opentelemetry` | `integrations/opentelemetry` | Log export (`OpenTelemetrySink`) and span capture (`SpanEvents`).               |
-| `monotelemetry-bigquery`      | `integrations/bigquery`      | Batched BigQuery writes and table schema (`BigQuerySink`).                      |
-| `monotelemetry-clickhouse`    | `integrations/clickhouse`    | Batched event sink and table schema for ClickHouse (`ClickHouseSink`).          |
-| `monotelemetry-duckdb`        | `integrations/duckdb`        | Batched event sink and table schema for DuckDB (`DuckDBSink`).                  |
-| `monotelemetry-postgres`      | `integrations/postgres`      | Batched PostgreSQL writes using SQLx (`PostgresSink`).                          |
-| `monotelemetry-scopedb`       | `integrations/scopedb`       | Streaming event sink and table catalog for ScopeDB (`ScopeDBSink`).             |
-| `monotelemetry-snowflake`     | `integrations/snowflake`     | Batched SQL API event sink and table schema for Snowflake (`SnowflakeSink`).    |
-| `monotelemetry-actix`         | `integrations/actix`         | Actix Web middleware and optional awc client.                                   |
-| `monotelemetry-poem`          | `integrations/poem`          | Poem endpoint middleware.                                                       |
-| `monotelemetry-reqwest`       | `integrations/reqwest`       | Middleware for reqwest clients.                                                 |
-| `monotelemetry-tower`         | `integrations/tower`         | Tower server and client layers for Axum and tonic.                              |
-| `monotelemetry-log`           | `integrations/log`           | Bridge translating `log` records and `log::kv` pairs into MonoTelemetry events. |
-| `monotelemetry-tracing`       | `integrations/tracing`       | `tracing_subscriber` layer translating spans and events into MonoTelemetry.     |
-| `monotelemetry-batch`         | `libs/batch`                 | Shared background worker for database sinks.                                    |
-| `monotelemetry-macros`        | `libs/macros`                | Procedural macro field parser backing `monotelemetry::event!`.                  |
+For a buffered sink, save the emitter with `let app = monotelemetry::init("uploads", sink)?;`. Finish active tasks and call `app.shutdown().await` before closing database connections. Use `app.flush().await` when you need to wait for pending writes and continue recording. Delivery failures are reported on standard error.
 
-## Examples
+See [custom emitters and routing](https://monotelemetry.io/docs/sdk/rust#local-emitter) to select a different output for one event, filter by name or send events to multiple destinations.
 
-Runnable end-to-end scenarios live in the [`examples`](examples) crate:
+## Integrations
 
-```shell
+Install middleware only on [trusted routes and clients](https://monotelemetry.io/docs/context-propagation#trust-boundaries). The adapters carry shared IDs in W3C Baggage and forward incoming Trace Context.
+
+- **HTTP and gRPC** — [Actix Web and awc](integrations/actix/README.md), [Poem](integrations/poem/README.md), [reqwest](integrations/reqwest/README.md), [Tower, Axum and tonic](integrations/tower/README.md).
+- **Databases** — [BigQuery](integrations/bigquery/README.md), [ClickHouse](integrations/clickhouse/README.md), [DuckDB](integrations/duckdb/README.md), [PostgreSQL](integrations/postgres/README.md), [ScopeDB](integrations/scopedb/README.md), [Snowflake](integrations/snowflake/README.md).
+- **Log and span capture** — [log](integrations/log/README.md), [tracing](integrations/tracing/README.md), [OpenTelemetry](integrations/opentelemetry/README.md).
+- **Export** — [Use an existing OpenTelemetry provider](integrations/opentelemetry/README.md) or [set up an OTLP exporter](https://monotelemetry.io/docs/sdk/rust#export-logs).
+
+For custom integrations, see the [core types and sink interface](libs/core/README.md) and [batch writer](libs/batch/README.md).
+
+## Run the examples
+
+From a checkout of this repository, run an [example](examples/src) with Cargo.
+
+```sh
 cargo run -p examples --example basic_terminal
+cargo run -p examples --example comment_notifications
 cargo run -p examples --example async_context_and_baggage
+cargo run -p examples --example sanitize_and_retain
 cargo run -p examples --example log_to_event
 cargo run -p examples --example tracing_to_event
 cargo run -p examples --example otlp_collector
 ```
-
-Full documentation and language guides are available at [monotelemetry.io](https://monotelemetry.io).
 
 ## Minimum Rust version policy
 

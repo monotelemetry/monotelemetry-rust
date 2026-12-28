@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#![deny(missing_docs)]
 #![forbid(unsafe_code)]
+#![doc = include_str!("../README.md")]
 
 use std::io;
 use std::time::Duration;
@@ -28,16 +30,54 @@ use monotelemetry_core::Event;
 use monotelemetry_core::Sink;
 use tokio::runtime::Builder;
 
+/// Writes batches of events to a ClickHouse table in the client’s selected database. Clones share
+/// one writer. Delivery failures are reported on standard error.
+///
+/// ```rust
+/// use monotelemetry_clickhouse::ClickHouseSink;
+///
+/// async fn record(output: ClickHouseSink) {
+///     let app = monotelemetry::Emitter::builder().sink(output).build();
+///     monotelemetry::event!(app, "file.uploaded", size_bytes = 4096);
+///     app.shutdown().await;
+/// }
+/// ```
 #[derive(Clone)]
 pub struct ClickHouseSink {
     batch: Batch,
 }
 
 impl ClickHouseSink {
+    /// Accepts an unqualified table name using ASCII letters, digits and underscores, starting with a letter or underscore. Invalid names fail at setup. See the [table setup](https://monotelemetry.io/docs/clickhouse).
+    ///
+    /// ```rust
+    /// use monotelemetry_clickhouse::ClickHouseSink;
+    /// use monotelemetry_clickhouse::clickhouse::Client;
+    ///
+    /// fn output(client: Client) -> std::io::Result<ClickHouseSink> {
+    ///     ClickHouseSink::new(client, "events")
+    /// }
+    /// ```
     pub fn new(client: Client, table: &str) -> io::Result<Self> {
         Self::with_queue(client, table, QueueConfig::default())
     }
 
+    /// Sets explicit event and byte limits. Use positive values. Events that exceed the available
+    /// capacity are dropped with a diagnostic.
+    ///
+    /// ```rust
+    /// use monotelemetry_clickhouse::ClickHouseSink;
+    /// use monotelemetry_clickhouse::QueueConfig;
+    /// use monotelemetry_clickhouse::clickhouse::Client;
+    ///
+    /// fn output(client: Client) -> std::io::Result<ClickHouseSink> {
+    ///     let limits = QueueConfig {
+    ///         max_queue_size: 1024,
+    ///         ..QueueConfig::default()
+    ///     };
+    ///     ClickHouseSink::with_queue(client, "events", limits)
+    /// }
+    /// ```
     pub fn with_queue(client: Client, table: &str, queue: QueueConfig) -> io::Result<Self> {
         if table.is_empty()
             || table.as_bytes()[0].is_ascii_digit()
@@ -87,10 +127,26 @@ impl ClickHouseSink {
         Ok(Self { batch })
     }
 
+    /// Waits for earlier write attempts and keeps the sink open. A completed flush does not confirm
+    /// delivery.
+    ///
+    /// ```rust
+    /// async fn checkpoint(output: &monotelemetry_clickhouse::ClickHouseSink) {
+    ///     output.flush().await;
+    /// }
+    /// ```
     pub async fn flush(&self) {
         self.batch.flush().await
     }
 
+    /// Stops accepting events through any clone and waits for pending writes. A separate flush is
+    /// unnecessary.
+    ///
+    /// ```rust
+    /// async fn finish(output: &monotelemetry_clickhouse::ClickHouseSink) {
+    ///     output.shutdown().await;
+    /// }
+    /// ```
     pub async fn shutdown(&self) {
         self.batch.shutdown().await
     }

@@ -16,10 +16,12 @@ use std::io;
 use std::sync::mpsc;
 use std::time::Duration;
 
+use monotelemetry::Drain;
 use monotelemetry::Emitter;
+use monotelemetry::Event;
 use monotelemetry::FilterSink;
 use monotelemetry::MapSink;
-use monotelemetry::Scope;
+use monotelemetry::Sink;
 use monotelemetry_batch::Batch;
 use monotelemetry_batch::QueueConfig;
 use tokio::time::timeout;
@@ -28,7 +30,6 @@ use tokio::time::timeout;
 fn delivers_on_interval_and_on_last_drop_without_a_runtime() {
     let (sent, received) = mpsc::channel();
     let batch = Batch::new("test-writer", move |events| {
-        assert!(Scope::current_if_enabled().is_none());
         sent.send(events.to_vec()).unwrap();
         Ok(())
     })
@@ -250,4 +251,56 @@ async fn mapped_batches_receive_renamed_rows_and_follow_emitter_lifecycle() {
     monotelemetry::event!(app, "input", seq = 2);
     app.shutdown().await;
     assert_eq!(received.try_recv().unwrap(), ("stored", 2));
+}
+
+#[tokio::test]
+async fn wrapped_outputs_share_a_writer_and_suppress_recursive_events() {
+    struct Wrapped(Batch);
+
+    impl Sink for Wrapped {
+        fn emit(&self, event: Event) {
+            self.0.emit(event);
+        }
+
+        fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
+            self.0.drain(drain);
+        }
+    }
+
+    let (sent, received) = mpsc::channel();
+    let nested = sent.clone();
+    let audit = Batch::new("audit", move |events| {
+        for event in events {
+            nested.send(event.name).unwrap();
+        }
+        Ok(())
+    })
+    .unwrap();
+    let audit = Emitter::builder().sink(audit).build();
+    let writer = Batch::new("shared", move |events| {
+        monotelemetry::event!(audit, "writer.flush");
+        for event in events {
+            sent.send(event.name).unwrap();
+        }
+        Ok(())
+    })
+    .unwrap();
+    let app = Emitter::builder()
+        .sink(FilterSink::by_name(Wrapped(writer.clone()), |name| {
+            name == "file.saved"
+        }))
+        .sink(FilterSink::by_name(Wrapped(writer), |name| {
+            name == "file.indexed"
+        }))
+        .build();
+    monotelemetry::event!(app, "file.saved");
+    app.flush().await;
+    assert_eq!(received.try_recv().unwrap(), "file.saved");
+    monotelemetry::event!(app, "file.indexed");
+    app.shutdown().await;
+    assert_eq!(received.try_recv().unwrap(), "file.indexed");
+    assert!(matches!(
+        received.recv_timeout(Duration::from_secs(5)),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    ));
 }

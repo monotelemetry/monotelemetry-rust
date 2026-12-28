@@ -1,6 +1,6 @@
 # Repository Guidelines
 
-Read [AGENTS.md](https://github.com/monotelemetry/.github/blob/main/AGENTS.md) and [DESIGN.md](https://github.com/monotelemetry/.github/blob/main/DESIGN.md) from `monotelemetry/.github`. Prefer a local checkout of that repository when available. The shared SDK contracts cover field precedence, propagation and delivery failures.
+Read [AGENTS.md](https://github.com/monotelemetry/.github/blob/main/AGENTS.md) and [DESIGN.md](https://github.com/monotelemetry/.github/blob/main/DESIGN.md) from `monotelemetry/.github`. Prefer a local checkout of that repository when available.
 
 Keep documented workflows synchronized with structural changes, and run `cargo x lint`, `cargo x check`, and `cargo x test` before submitting work.
 
@@ -40,25 +40,28 @@ Declare workspace and external crate dependencies in root `Cargo.toml` with thre
 ## Rust Style
 
 - **Safety and lints**: Every library crate forbids unsafe code (`#![forbid(unsafe_code)]`) and inherits `[workspace.lints]` from root `Cargo.toml` (`allow_attributes = "deny"`, `dbg_macro = "deny"`, `unused_must_use = "deny"`). Use `#[expect(..., reason = "...")]` instead of `#[allow(...)]`.
-- **Modules and imports**: Order module headers as inner `#![...]` attributes (`#![cfg_attr(docsrs, feature(doc_cfg))]` on feature-gated crates, `#![forbid(unsafe_code)]`), `//!` crate or module docs, `use` imports (`group_imports = "StdExternalCrate"`, `imports_granularity = "Item"`), `mod` declarations, and items. Group `mod` declarations with blank lines between `pub mod`, private `mod` with immediate `pub use self::...;` re-exports, and implementation-only private `mod` (`#[cfg(test)]` last), sorted alphabetically within each group. Never spell `crate::...`, `super::...`, or `self::...` inline inside expressions or type signatures; import intra-crate items at the module top via `use crate::...;` and reserve `use super::*;` for `#[cfg(test)]` modules.
-- **Visibility**: Keep items private by default, use plain `pub` inside private module trees, and use `pub(crate)` for crate-internal items reachable across modules. Avoid `pub(super)` and `pub(in ...)`, and do not widen visibility solely for tests.
+- Order **modules and imports** with inner attributes first, then `//!` crate or public module docs, `use` imports, `mod` declarations and items. Use `#![cfg_attr(docsrs, feature(doc_cfg))]` on feature-gated crates. Follow `group_imports = "StdExternalCrate"` and `imports_granularity = "Item"`. Separate public modules, private modules with immediate `pub use self::...;` re-exports and implementation-only modules with blank lines. Sort each group alphabetically. Import intra-crate items at the top via `use crate::...;`. Keep `crate::...`, `super::...` and `self::...` out of expressions and type signatures.
+- Keep **visibility** private by default. Use plain `pub` inside private module trees and `pub(crate)` for crate-internal items reachable across modules. Avoid `pub(super)` and `pub(in ...)`.
 - **Types, traits, and errors**: Name types and methods by concrete role (`new`, `Default` when parameterless, `with_*` for immutable derivations or alternative inputs, `*Builder` for multi-step setup). Reserve `#[must_use = "..."]` for immutable context/scope values (`Baggage`, `Scope`), RAII guards (`ScopeGuard`), background task handles, and middleware constructors whose omission breaks propagation. Return `Result<_, Error>` or `io::Result<_>` for setup failures. Avoid panics on external I/O errors or malformed wire inputs.
 - **Re-entrancy suppression**: Sinks, bridges, and background export workers that invoke external I/O clients or formatters which might themselves emit `log`, `tracing`, or MonoTelemetry records must wrap those sections in `Scope::suppress(|| ...)` to prevent recursive telemetry loops.
 
 ## Delivery Diagnostics
 
-- Keep `Sink::emit`, `flush` and `shutdown` infallible for callers. Use `warn` or `warn_with_detail` from `monotelemetry_core::__private` for diagnostics.
+Use `warn` or `warn_with_detail` from `monotelemetry_core::__private`.
 
 ## Documentation
 
+- Keep the [README](README.md) runnable from a fresh project. Show installation, two related events, how to verify terminal output, a task boundary, sink selection and shutdown. Link to the SDK guide for integrations.
+- Use the same upload and indexing example as the other SDKs and the website. Show an explicit sink, identify fields shared across events and explain when the language captures context.
+- Document caller-visible behavior at the public API. Include required imports, setup and cleanup in examples. Use only public entry points. Keep examples offline and make any required external client explicit.
 - Keep each Markdown prose paragraph and list item on a single source line, use `- ` for unordered lists, use repository-relative links for intra-repository references, and format Markdown tables with aligned columns and left-aligned delimiters (`| :--- |`).
-- Document caller-observable contracts in rustdoc (`//!` and `///`) without leaking incidental implementation details, and ensure all workspace crates build cleanly under `RUSTDOCFLAGS="-D warnings --cfg docsrs"`.
-- Reserve `//` code comments for non-obvious invariants, protocol quirks, or concurrency constraints rather than restating the code.
-- Ensure all `.rs`, `.toml`, `.yaml`, and `.yml` files carry the Apache-2.0 license header checked by `hawkeye` (`licenserc.toml`).
+- Use rustdoc (`//!` and `///`) for public documentation. Ensure all workspace crates build cleanly under `RUSTDOCFLAGS="-D warnings --cfg docsrs"`.
+- Give every public function, inherent method and trait method a Rust example in its own documentation. Keep `#![deny(missing_docs)]` in each published crate. `cargo x lint` checks for missing examples and `cargo x test` runs doctests. Use `no_run` for examples that require external services.
+- Use [licenserc.toml](licenserc.toml) as the source of truth for the Apache-2.0 headers that `hawkeye` checks.
 
 ## Testing
 
-- Exercise observable behavior boundaries over public APIs in crate `tests/` suites and cross-crate scenarios in `examples/tests/`, keeping `#[cfg(test)]` unit tests next to private helpers only for invariants unreachable through public APIs.
+- Put single-crate tests in the crate’s `tests/` directory and cross-crate scenarios in `examples/tests/`.
 - Every test should guard a concrete behavioral contract, wire-format edge case, or regression without mirroring literals, trivial control flow, or non-contract `Debug` formatting.
 - Coordinate concurrent and asynchronous tests deterministically (channels, barriers, `tokio::time::pause` where applicable) rather than relying on wall-clock sleeps, and gate external database live tests behind explicit environment variables.
 

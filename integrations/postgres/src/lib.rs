@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#![deny(missing_docs)]
 #![forbid(unsafe_code)]
+#![doc = include_str!("../README.md")]
 
 use std::io;
 use std::sync::Arc;
@@ -35,16 +37,54 @@ use tokio::runtime::Handle;
 use tokio::time::sleep;
 use tokio::time::timeout;
 
+/// Writes events in batches through a SQLx PostgreSQL pool. Clones share one writer. Delivery
+/// failures are reported on standard error.
+///
+/// ```rust
+/// use monotelemetry_postgres::PostgresSink;
+///
+/// async fn record(output: PostgresSink) {
+///     let app = monotelemetry::Emitter::builder().sink(output).build();
+///     monotelemetry::event!(app, "file.uploaded", size_bytes = 4096);
+///     app.shutdown().await;
+/// }
+/// ```
 #[derive(Clone)]
 pub struct PostgresSink {
     batch: Batch,
 }
 
 impl PostgresSink {
+    /// Accepts `table` or `schema.table`. Returns an error for an invalid name or when called outside a Tokio runtime. The application owns the pool. See the [table setup](https://monotelemetry.io/docs/postgresql).
+    ///
+    /// ```rust
+    /// use monotelemetry_postgres::PostgresSink;
+    /// use monotelemetry_postgres::sqlx::PgPool;
+    ///
+    /// fn output(pool: PgPool) -> std::io::Result<PostgresSink> {
+    ///     PostgresSink::new(pool, "events")
+    /// }
+    /// ```
     pub fn new(pool: PgPool, table: &str) -> io::Result<Self> {
         Self::with_queue(pool, table, QueueConfig::default())
     }
 
+    /// Sets explicit event and byte limits. Use positive values. Events that exceed the available
+    /// capacity are dropped with a diagnostic.
+    ///
+    /// ```rust
+    /// use monotelemetry_postgres::PostgresSink;
+    /// use monotelemetry_postgres::QueueConfig;
+    /// use monotelemetry_postgres::sqlx::PgPool;
+    ///
+    /// fn output(pool: PgPool) -> std::io::Result<PostgresSink> {
+    ///     let limits = QueueConfig {
+    ///         max_queue_size: 1024,
+    ///         ..QueueConfig::default()
+    ///     };
+    ///     PostgresSink::with_queue(pool, "events", limits)
+    /// }
+    /// ```
     pub fn with_queue(pool: PgPool, table: &str, queue: QueueConfig) -> io::Result<Self> {
         let sql = insert_sql(table)?;
         let runtime = Handle::try_current().map_err(io::Error::other)?;
@@ -98,10 +138,26 @@ impl PostgresSink {
         Ok(Self { batch })
     }
 
+    /// Waits for earlier write attempts and keeps the sink open. A completed flush does not confirm
+    /// delivery.
+    ///
+    /// ```rust
+    /// async fn checkpoint(output: &monotelemetry_postgres::PostgresSink) {
+    ///     output.flush().await;
+    /// }
+    /// ```
     pub async fn flush(&self) {
         self.batch.flush().await
     }
 
+    /// Stops accepting events through any clone and waits for pending writes. A separate flush is
+    /// unnecessary.
+    ///
+    /// ```rust
+    /// async fn finish(output: &monotelemetry_postgres::PostgresSink) {
+    ///     output.shutdown().await;
+    /// }
+    /// ```
     pub async fn shutdown(&self) {
         self.batch.shutdown().await
     }

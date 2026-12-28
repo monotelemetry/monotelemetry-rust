@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#![deny(missing_docs)]
 #![forbid(unsafe_code)]
+#![doc = include_str!("../README.md")]
 
 use std::io;
 
@@ -33,15 +35,49 @@ use crate::sql_api::SqlApi;
 
 mod sql_api;
 
+/// Account, credentials and destination for [`SnowflakeSink`].
+///
+/// ```rust
+/// use monotelemetry_snowflake::SnowflakeConfig;
+///
+/// fn destination(token: &str) -> SnowflakeConfig<'_> {
+///     SnowflakeConfig {
+///         endpoint: "https://org-account.snowflakecomputing.com",
+///         token,
+///         warehouse: "INGEST",
+///         database: "OBSERVABILITY",
+///         schema: "PUBLIC",
+///         table: "EVENTS",
+///     }
+/// }
+/// ```
 pub struct SnowflakeConfig<'a> {
+    /// Account HTTPS origin, without an API path.
     pub endpoint: &'a str,
+    /// Raw bearer token without the `Bearer` prefix.
     pub token: &'a str,
+    /// Warehouse that executes the inserts.
     pub warehouse: &'a str,
+    /// Database containing the target schema.
     pub database: &'a str,
+    /// Schema containing the event table.
     pub schema: &'a str,
+    /// Existing event table name as a Snowflake identifier.
     pub table: &'a str,
 }
 
+/// Inserts event batches using the Snowflake SQL API. Clones share one writer. Delivery failures
+/// are reported on standard error.
+///
+/// ```rust
+/// use monotelemetry_snowflake::SnowflakeSink;
+///
+/// async fn record(output: SnowflakeSink) {
+///     let app = monotelemetry::Emitter::builder().sink(output).build();
+///     monotelemetry::event!(app, "file.uploaded", size_bytes = 4096);
+///     app.shutdown().await;
+/// }
+/// ```
 #[derive(Clone)]
 pub struct SnowflakeSink {
     batch: Batch,
@@ -57,10 +93,36 @@ struct Row<'a> {
 }
 
 impl SnowflakeSink {
+    /// Validates the endpoint and token format at setup. The first write contacts Snowflake. See the [table setup](https://monotelemetry.io/docs/snowflake).
+    ///
+    /// ```rust
+    /// use monotelemetry_snowflake::SnowflakeConfig;
+    /// use monotelemetry_snowflake::SnowflakeSink;
+    ///
+    /// fn output(config: SnowflakeConfig<'_>) -> std::io::Result<SnowflakeSink> {
+    ///     SnowflakeSink::new(config)
+    /// }
+    /// ```
     pub fn new(config: SnowflakeConfig<'_>) -> io::Result<Self> {
         Self::with_queue(config, QueueConfig::default())
     }
 
+    /// Sets explicit event and byte limits. Use positive values. Events that exceed the available
+    /// capacity are dropped with a diagnostic.
+    ///
+    /// ```rust
+    /// use monotelemetry_snowflake::QueueConfig;
+    /// use monotelemetry_snowflake::SnowflakeConfig;
+    /// use monotelemetry_snowflake::SnowflakeSink;
+    ///
+    /// fn output(config: SnowflakeConfig<'_>) -> std::io::Result<SnowflakeSink> {
+    ///     let limits = QueueConfig {
+    ///         max_queue_size: 1024,
+    ///         ..QueueConfig::default()
+    ///     };
+    ///     SnowflakeSink::with_queue(config, limits)
+    /// }
+    /// ```
     pub fn with_queue(config: SnowflakeConfig<'_>, queue: QueueConfig) -> io::Result<Self> {
         let api = SqlApi::new(config.endpoint, config.token)?;
         let insert = json!({
@@ -104,10 +166,26 @@ impl SnowflakeSink {
         Ok(Self { batch })
     }
 
+    /// Waits for earlier write attempts and keeps the sink open. A completed flush does not confirm
+    /// delivery.
+    ///
+    /// ```rust
+    /// async fn checkpoint(output: &monotelemetry_snowflake::SnowflakeSink) {
+    ///     output.flush().await;
+    /// }
+    /// ```
     pub async fn flush(&self) {
         self.batch.flush().await
     }
 
+    /// Stops accepting events through any clone and waits for pending writes. A separate flush is
+    /// unnecessary.
+    ///
+    /// ```rust
+    /// async fn finish(output: &monotelemetry_snowflake::SnowflakeSink) {
+    ///     output.shutdown().await;
+    /// }
+    /// ```
     pub async fn shutdown(&self) {
         self.batch.shutdown().await
     }

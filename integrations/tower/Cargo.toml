@@ -25,7 +25,7 @@ categories = ["asynchronous", "web-programming"]
 edition.workspace = true
 homepage.workspace = true
 license.workspace = true
-readme.workspace = true
+readme = "README.md"
 repository.workspace = true
 rust-version.workspace = true
 
@@ -40,6 +40,9 @@ monotelemetry-core = { workspace = true }
 pin-project-lite = { workspace = true }
 tower-layer = { workspace = true }
 tower-service = { workspace = true }
+
+[dev-dependencies]
+tower = { workspace = true }
 
 [lints]
 workspace = true

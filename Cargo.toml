@@ -26,7 +26,6 @@ repository = "https://github.com/monotelemetry/monotelemetry-rust"
 rust-version = "1.91.0"
 
 [workspace.dependencies]
-# Workspace dependencies
 monotelemetry = { version = "0.0.1", path = "libs/monotelemetry" }
 monotelemetry-actix = { version = "0.0.1", path = "integrations/actix" }
 monotelemetry-batch = { version = "0.0.1", path = "libs/batch" }
@@ -40,7 +39,6 @@ monotelemetry-test = { path = "test-support" }
 monotelemetry-tower = { version = "0.0.1", path = "integrations/tower" }
 monotelemetry-tracing = { version = "0.0.1", path = "integrations/tracing" }
 
-# Crates.io dependencies
 actix-http = { version = "3.22.0", default-features = false }
 actix-service = { version = "2.1.1" }
 actix-web = { version = "4.23.0", default-features = false }

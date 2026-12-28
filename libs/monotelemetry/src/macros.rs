@@ -44,6 +44,29 @@ macro_rules! __record {
     };
 }
 
+/// Records an event with the current context and call site.
+///
+/// Use a string literal for the name. Body fields accept `key = value`, a
+/// variable shorthand, or a quoted key. Nested objects use `key: value`.
+/// Duplicate keys are rejected at compile time.
+///
+/// An explicit [`Emitter`](crate::Emitter) takes precedence over the local
+/// emitter and then the process default. If no emitter is available or every
+/// sink rejects the name, body expressions are skipped. Keep side effects
+/// outside the macro.
+///
+/// ```rust
+/// use monotelemetry::{Emitter, Scope, TerminalSink, event};
+///
+/// monotelemetry::init("uploads", TerminalSink::new())?;
+/// let _file = Scope::current().with("file_id", "F42").enter();
+/// let size_bytes = 4096;
+/// event!("file.uploaded", size_bytes, content = { type: "pdf", page_count: 3 });
+///
+/// let indexer = Emitter::builder().sink(TerminalSink::new()).build();
+/// event!(indexer, "file.indexed", "index.tags" = ["pdf", "public"]);
+/// # Ok::<(), monotelemetry::SetGlobalEmitterError>(())
+/// ```
 #[macro_export]
 macro_rules! event {
     ($name:literal $(, $($fields:tt)*)?) => {{

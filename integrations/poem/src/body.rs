@@ -19,7 +19,6 @@ use std::task::Poll;
 use monotelemetry_core::Scope;
 
 pin_project_lite::pin_project! {
-    /// A response body polled and dropped in its request scope.
     pub struct ScopedBody<B> {
         scope: Scope,
         #[pin]

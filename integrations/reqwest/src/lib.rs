@@ -15,10 +15,7 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![deny(missing_docs)]
 #![forbid(unsafe_code)]
-
-//! Outbound request scope propagation for reqwest.
-//!
-//! Install this middleware only on trusted routes or clients.
+#![doc = include_str!("../README.md")]
 
 use http::Extensions;
 use http::HeaderValue;
@@ -34,21 +31,42 @@ use reqwest_middleware::reqwest::Response;
 use reqwest_middleware::reqwest::redirect::Policy;
 
 /// Configures a reqwest client to propagate W3C Baggage and Trace Context.
+///
+/// ```rust
+/// use monotelemetry_reqwest::propagate;
+///
+/// let builder = reqwest::Client::builder().timeout(std::time::Duration::from_secs(5));
+/// let client = propagate(builder).build()?;
+/// # Ok::<(), reqwest::Error>(())
+/// ```
 pub fn propagate(builder: reqwest::ClientBuilder) -> ClientBuilder {
     ClientBuilder { builder }
 }
 
 /// A reqwest client builder with scope propagation.
+///
+/// ```rust
+/// let builder = monotelemetry_reqwest::propagate(reqwest::Client::builder());
+/// let client = builder.build()?;
+/// # Ok::<(), reqwest::Error>(())
+/// ```
 pub struct ClientBuilder {
     builder: reqwest::ClientBuilder,
 }
 
 impl ClientBuilder {
-    /// Builds a client that only follows same-origin redirects.
+    /// Builds a client that only follows same-origin redirects. This replaces the builder’s
+    /// redirect policy.
     ///
     /// # Errors
     ///
     /// Returns the reqwest error if client initialization fails.
+    ///
+    /// ```rust
+    /// let client = monotelemetry_reqwest::propagate(reqwest::Client::builder()).build()?;
+    /// let request = client.get("https://files.internal/uploads");
+    /// # Ok::<(), reqwest::Error>(())
+    /// ```
     pub fn build(self) -> std::result::Result<ClientWithMiddleware, reqwest::Error> {
         let policy = Policy::custom(|attempt| {
             if attempt

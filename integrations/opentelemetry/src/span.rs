@@ -50,6 +50,18 @@ struct Started {
     initial: SpanData,
 }
 
+/// A span processor that records span boundaries and span events using the scope active at span
+/// creation. Enable the `trace` feature.
+///
+/// ```rust
+/// use monotelemetry_opentelemetry::SpanEvents;
+/// use monotelemetry_opentelemetry::opentelemetry_sdk::trace::SdkTracerProvider;
+///
+/// let provider = SdkTracerProvider::builder()
+///     .with_span_processor(SpanEvents::default())
+///     .build();
+/// provider.shutdown().unwrap();
+/// ```
 #[derive(Default)]
 pub struct SpanEvents {
     scopes: Mutex<HashMap<(TraceId, SpanId), Started>>,

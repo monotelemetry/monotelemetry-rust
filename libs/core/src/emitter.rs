@@ -39,6 +39,14 @@ use crate::sink::warn;
 
 pub(crate) static GLOBAL: OnceLock<Emitter> = OnceLock::new();
 
+/// An emitter has already been installed for this process.
+///
+/// ```rust
+/// # use monotelemetry_core::Emitter;
+/// let app = Emitter::builder().build();
+/// app.install().unwrap();
+/// assert!(app.install().is_err());
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SetGlobalEmitterError;
 
@@ -55,6 +63,17 @@ struct Inner {
     sinks: Vec<Box<dyn Sink>>,
 }
 
+/// Routes events to one or more sinks with a common source. Clones share the same sinks.
+///
+/// ```rust
+/// # use monotelemetry_core::{Emitter, Sink};
+/// fn for_uploads(output: impl Sink) -> Emitter {
+///     Emitter::builder()
+///         .source("service", "uploads")
+///         .sink(output)
+///         .build()
+/// }
+/// ```
 #[derive(Clone)]
 pub struct Emitter(Arc<Inner>);
 
@@ -65,35 +84,114 @@ impl Default for Emitter {
 }
 
 impl Emitter {
+    /// Starts with no source fields and no sinks. Building an emitter does not install it.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::Emitter;
+    /// let builder = Emitter::builder().source("service", "uploads");
+    /// assert_eq!(builder.source_fields()["service"], "uploads");
+    /// ```
     pub fn builder() -> EmitterBuilder {
         EmitterBuilder::default()
     }
 
+    /// Binds only the emitter until the guard drops. Context changes remain visible, including the
+    /// end of an outer binding. Drop the guard before `.await`.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::{Emitter, Scope};
+    /// let indexer = Emitter::builder().build();
+    /// let file = Scope::current().with("file_id", "F42").enter();
+    /// let _output = indexer.bind();
+    /// assert_eq!(Scope::current().get("file_id"), Some("F42"));
+    /// drop(file);
+    /// assert_eq!(Scope::current().get("file_id"), None);
+    /// ```
     pub fn bind(&self) -> ScopeGuard {
         EMITTER.bind(self.clone())
     }
 
+    /// Captures the current bindings with this emitter selected. The snapshot keeps its IDs even
+    /// after their original guards drop.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::{Emitter, Scope};
+    /// let indexer = Emitter::builder().build();
+    /// let saved = {
+    ///     let _file = Scope::current().with("file_id", "F42").enter();
+    ///     indexer.scope()
+    /// };
+    /// assert_eq!(saved.get("file_id"), Some("F42"));
+    /// ```
     pub fn scope(&self) -> Scope {
         Scope::current().with_emitter(self)
     }
 
+    /// Installs this emitter as the process default. A second installation returns
+    /// [`SetGlobalEmitterError`], even after shutdown.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::{Emitter, Sink, SetGlobalEmitterError};
+    /// fn start(output: impl Sink) -> Result<Emitter, SetGlobalEmitterError> {
+    ///     let app = Emitter::builder().sink(output).build();
+    ///     app.install()?;
+    ///     Ok(app)
+    /// }
+    /// ```
     pub fn install(&self) -> Result<(), SetGlobalEmitterError> {
         GLOBAL.set(self.clone()).map_err(|_| SetGlobalEmitterError)
     }
 
+    /// Waits for pending writes while keeping buffered sinks open. Completion does not guarantee
+    /// delivery.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::Emitter;
+    /// async fn checkpoint(app: &Emitter) {
+    ///     app.flush().await;
+    /// }
+    /// ```
     pub async fn flush(&self) {
         self.finish(false).await
     }
 
+    /// Waits for pending writes and closes participating sinks, including shared clones. Finish
+    /// producers first. A separate flush is unnecessary. Completion does not guarantee delivery.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::Emitter;
+    /// async fn finish(app: &Emitter) {
+    ///     app.shutdown().await;
+    /// }
+    /// ```
     pub async fn shutdown(&self) {
         self.finish(true).await
     }
 
+    /// Waits for pending writes while keeping buffered sinks open. Use this from synchronous code
+    /// with the `blocking` feature. Completion does not guarantee delivery.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::Emitter;
+    /// fn checkpoint(app: &Emitter) {
+    ///     app.blocking_flush();
+    /// }
+    /// ```
     #[cfg(feature = "blocking")]
     pub fn blocking_flush(&self) {
         futures_executor::block_on(self.flush())
     }
 
+    /// Waits for pending writes and closes participating sinks, including shared clones. Finish
+    /// producers first. A separate flush is unnecessary. Use this from synchronous code with the
+    /// `blocking` feature. Completion does not guarantee delivery.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::Emitter;
+    /// fn finish(app: &Emitter) {
+    ///     app.blocking_shutdown();
+    /// }
+    /// ```
     #[cfg(feature = "blocking")]
     pub fn blocking_shutdown(&self) {
         futures_executor::block_on(self.shutdown())
@@ -128,6 +226,7 @@ impl Emitter {
     }
 }
 
+#[doc(hidden)]
 pub struct PendingEvent<'a> {
     name: &'static str,
     source: &'a Arc<Map<String, Json>>,
@@ -136,6 +235,7 @@ pub struct PendingEvent<'a> {
     sinks: &'a [Box<dyn Sink>],
 }
 
+#[doc(hidden)]
 impl PendingEvent<'_> {
     pub fn emit(self, body: Fields<'_>) {
         self.dispatch(None, None, || body.into(), Timestamp::now(), Origin::Event);
@@ -165,6 +265,7 @@ impl PendingEvent<'_> {
 }
 
 #[inline]
+#[doc(hidden)]
 pub fn emit_static(
     pending: PendingEvent<'_>,
     values: &'static [&'static str; 2],
@@ -179,6 +280,7 @@ pub fn emit_static(
     );
 }
 
+#[doc(hidden)]
 pub fn emit_at(
     pending: PendingEvent<'_>,
     time: Timestamp,
@@ -195,6 +297,7 @@ pub fn emit_at(
     );
 }
 
+#[doc(hidden)]
 pub fn emit_record(
     pending: PendingEvent<'_>,
     origin: Origin,
@@ -224,6 +327,15 @@ pub fn emit_record(
     );
 }
 
+/// Collects source fields and output sinks for a new [`Emitter`].
+///
+/// ```rust
+/// # use monotelemetry_core::Emitter;
+/// let builder = Emitter::builder()
+///     .source("service", "uploads")
+///     .source("region", "eu");
+/// assert_eq!(builder.source_fields().len(), 2);
+/// ```
 #[derive(Default)]
 pub struct EmitterBuilder {
     source: Map<String, Json>,
@@ -231,10 +343,28 @@ pub struct EmitterBuilder {
 }
 
 impl EmitterBuilder {
+    /// Borrows the configured fields before building the emitter. These can also populate an
+    /// exporter resource.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::Emitter;
+    /// let builder = Emitter::builder().source("service", "uploads");
+    /// assert_eq!(builder.source_fields()["service"], "uploads");
+    /// ```
     pub fn source_fields(&self) -> &Map<String, Json> {
         &self.source
     }
 
+    /// Adds a JSON source field. The first value for a key wins. Serialization errors produce a
+    /// diagnostic and a null value.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::Emitter;
+    /// let builder = Emitter::builder()
+    ///     .source("region", "eu")
+    ///     .source("region", "us");
+    /// assert_eq!(builder.source_fields()["region"], "eu");
+    /// ```
     pub fn source(mut self, key: impl Into<String>, value: impl Serialize) -> Self {
         self.source.entry(key).or_insert_with(|| {
             serde_json::to_value(value).unwrap_or_else(|_| {
@@ -245,11 +375,27 @@ impl EmitterBuilder {
         self
     }
 
+    /// Appends an output. Each accepting sink receives its own event.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::{Emitter, Sink};
+    /// fn fan_out(first: impl Sink, second: impl Sink) -> Emitter {
+    ///     Emitter::builder().sink(first).sink(second).build()
+    /// }
+    /// ```
     pub fn sink(mut self, sink: impl Sink) -> Self {
         self.sinks.push(Box::new(sink));
         self
     }
 
+    /// Creates a local emitter. Without any sinks the emitter discards events.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::{Emitter, Sink};
+    /// fn local(output: impl Sink) -> Emitter {
+    ///     Emitter::builder().sink(output).build()
+    /// }
+    /// ```
     pub fn build(self) -> Emitter {
         Emitter(Arc::new(Inner {
             source: Arc::new(self.source),

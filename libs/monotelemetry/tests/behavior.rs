@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::borrow::Cow;
 use std::cell::Cell;
 use std::future::pending;
 use std::sync::Arc;
@@ -21,7 +20,6 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
 use monotelemetry::Context;
-use monotelemetry::Drain;
 use monotelemetry::Emitter;
 use monotelemetry::Event;
 use monotelemetry::FilterSink;
@@ -29,6 +27,7 @@ use monotelemetry::MapSink;
 use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
 use monotelemetry::Sink;
+use monotelemetry::TerminalSink;
 use monotelemetry_test::Recorder;
 use serde::Serialize;
 use serde::ser::SerializeSeq as _;
@@ -112,7 +111,7 @@ fn emitter_binding_tracks_live_context_while_a_snapshot_keeps_its_own() {
     }
     monotelemetry::event!("resumed");
     drop(local);
-    assert!(Scope::current_if_enabled().is_none());
+    monotelemetry::event!("after.unbind");
     assert!(Context::current().is_empty());
 
     let events = events.take();
@@ -206,7 +205,6 @@ fn event_filters_run_once_after_name_selection() {
     let mut evaluated = false;
     {
         let _scope = scope.with("tenant", "acme").enter();
-        assert!(scope.prepare("query").is_some());
         monotelemetry::event!(
             "plan",
             value = {
@@ -1206,49 +1204,6 @@ fn filters_choose_each_destination_once_before_building_fields() {
     );
 }
 
-#[tokio::test]
-async fn custom_wrappers_drain_a_shared_writer_once_per_operation() {
-    struct Wrapped<S>(S);
-
-    impl<S: Sink> Sink for Wrapped<S> {
-        fn emit(&self, event: Event) {
-            self.0.emit(event);
-        }
-
-        fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
-            self.0.drain(drain);
-        }
-    }
-
-    struct Writer(Arc<AtomicUsize>);
-
-    impl Sink for Writer {
-        fn emit(&self, _: Event) {}
-
-        fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
-            drain.add(self, |_| {
-                Box::pin(async {
-                    self.0.fetch_add(1, Ordering::Relaxed);
-                })
-            });
-        }
-    }
-
-    let calls = Arc::new(AtomicUsize::new(0));
-    let output = Arc::new(Writer(calls.clone()));
-    let outputs: Vec<Box<dyn Sink>> =
-        vec![Box::new(Wrapped(output.clone())), Box::new(Wrapped(output))];
-    let app = Emitter::builder()
-        .sink((Writer(calls.clone()), outputs))
-        .build();
-    monotelemetry::event!(app, "file.saved");
-    app.flush().await;
-    assert_eq!(calls.load(Ordering::Relaxed), 2);
-    monotelemetry::event!(app, "file.indexed");
-    app.shutdown().await;
-    assert_eq!(calls.load(Ordering::Relaxed), 4);
-}
-
 #[test]
 fn a_map_can_rewrite_all_fields_without_affecting_siblings() {
     let changed = Recorder::default();
@@ -1292,30 +1247,8 @@ fn a_map_can_rewrite_all_fields_without_affecting_siblings() {
     assert_eq!(event.context.get("redacted"), Some("yes"));
 }
 
-#[tokio::test]
-async fn flushing_a_sink_suppresses_recursive_events() {
-    struct Writer;
-    impl Sink for Writer {
-        fn emit(&self, _: Event) {}
-
-        fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
-            drain.add(self, |_| {
-                Box::pin(async {
-                    monotelemetry::event!("writer.flush");
-                })
-            });
-        }
-    }
-    let memory = Recorder::default();
-    let app = Emitter::builder().sink(memory.clone()).sink(Writer).build();
-    let _guard = app.bind();
-    monotelemetry::event!("original");
-    app.flush().await;
-    assert_eq!(memory.take().len(), 1);
-}
-
 #[test]
-fn static_keys_and_callsite_survive_mapping_and_fanout() {
+fn field_names_and_callsite_survive_mapping_and_fanout() {
     let first = Recorder::default();
     let last = Recorder::default();
     let app = Emitter::builder()
@@ -1329,12 +1262,43 @@ fn static_keys_and_callsite_survive_mapping_and_fanout() {
             event.source.get_str("code_location").unwrap(),
             format!("{}:{line}", file!())
         );
-        assert_eq!(event.estimated_size(), size_of::<Event>());
-        assert!(
-            event
-                .body
-                .into_iter()
-                .all(|(key, _)| matches!(key, Cow::Borrowed(_)))
-        );
+        assert_eq!(event.body["user_id"], 1);
+        assert_eq!(event.body["post.id"], 2);
     }
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn terminal_keeps_domain_fields_and_escapes_line_breaks() {
+    if std::env::var_os("MTEL_TERMINAL_CHILD").is_none() {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "terminal_keeps_domain_fields_and_escapes_line_breaks",
+            ])
+            .env("MTEL_TERMINAL_CHILD", "1")
+            .output()
+            .unwrap();
+        assert!(child.status.success());
+        let output = String::from_utf8(child.stderr).unwrap();
+        let lines: Vec<_> = output.lines().collect();
+        assert_eq!(lines.len(), 2);
+        for line in &lines {
+            assert!(line.contains(r#" EVENT comment.posted level="user" note="a\nb" "#));
+            assert!(line.contains(r#"component="api""#));
+            assert!(line.ends_with(r#"post_id="P42""#));
+        }
+        assert!(!lines[0].contains("service="));
+        assert!(lines[1].contains(r#"service="comments""#));
+        return;
+    }
+    let sink = TerminalSink::new().color(false);
+    let app = Emitter::builder()
+        .source("service", "comments")
+        .source("component", "api")
+        .sink(sink.clone())
+        .sink(sink.show_source(true))
+        .build();
+    let _guard = app.scope().with("post_id", "P42").enter();
+    monotelemetry::event!("comment.posted", level = "user", note = "a\nb");
 }

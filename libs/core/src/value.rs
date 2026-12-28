@@ -18,41 +18,92 @@ use std::sync::Arc;
 
 use crate::Fields;
 
+/// A field value that can borrow data until the event is recorded. Use
+/// [`to_owned_value`](Self::to_owned_value) to keep a JSON copy.
+///
+/// ```rust
+/// # use monotelemetry_core::Value;
+/// let size = Value::from(4096_u64);
+/// assert_eq!(size.as_u64(), Some(4096));
+/// ```
 #[derive(Clone, Copy)]
 pub enum Value<'a> {
+    /// JSON null.
     Null,
+    /// A boolean.
     Bool(bool),
+    /// A signed integer.
     Int(i64),
+    /// An unsigned integer.
     Uint(u64),
+    /// A floating-point number. Non-finite values serialize as null.
     Float(f64),
+    /// Borrowed text.
     Str(&'a str),
+    /// Text produced by `format_args!`.
     Fmt(fmt::Arguments<'a>),
+    /// Text rendered using `Display`.
     Display(&'a dyn fmt::Display),
+    /// Text rendered using `Debug`.
     Debug(&'a dyn fmt::Debug),
+    /// A borrowed sequence.
     Array(&'a [Value<'a>]),
+    /// Borrowed key-value pairs.
     Object(&'a [(&'a str, Value<'a>)]),
+    /// A borrowed value serialized on demand.
     Serde(&'a dyn erased_serde::Serialize),
 }
 
+/// Records a value as a string using `Display`.
+///
+/// ```rust
+/// # use monotelemetry_core::display;
+/// assert_eq!(display(&42).to_owned_value(), "42");
+/// ```
 pub fn display<T: fmt::Display>(value: &T) -> Value<'_> {
     Value::Display(value)
 }
 
+/// Records a value as a string using `Debug`.
+///
+/// ```rust
+/// # use monotelemetry_core::debug;
+/// assert_eq!(debug(&Some(42)).to_owned_value(), "Some(42)");
+/// ```
 pub fn debug<T: fmt::Debug>(value: &T) -> Value<'_> {
     Value::Debug(value)
 }
 
 impl<'a> Value<'a> {
+    /// Borrows a serializable value and defers serialization until capture.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::Value;
+    /// let ids = vec![1, 2];
+    /// assert_eq!(Value::serde(&ids).to_owned_value()[0], 1);
+    /// ```
     #[inline]
     pub fn serde<T: serde::Serialize>(value: &'a T) -> Self {
         Self::Serde(value)
     }
 
+    /// Recognizes null and non-finite floating-point numbers.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::Value;
+    /// assert!(Value::Float(f64::NAN).is_null());
+    /// ```
     #[inline]
     pub const fn is_null(&self) -> bool {
         matches!(*self, Self::Null) || matches!(*self, Self::Float(f) if !f.is_finite())
     }
 
+    /// Returns a boolean without parsing strings.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::Value;
+    /// assert_eq!(Value::Bool(true).as_bool(), Some(true));
+    /// ```
     #[inline]
     pub const fn as_bool(&self) -> Option<bool> {
         match *self {
@@ -61,6 +112,12 @@ impl<'a> Value<'a> {
         }
     }
 
+    /// Returns an integer if it fits in `i64`.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::Value;
+    /// assert_eq!(Value::Uint(u64::MAX).as_i64(), None);
+    /// ```
     #[inline]
     pub fn as_i64(&self) -> Option<i64> {
         match *self {
@@ -70,6 +127,12 @@ impl<'a> Value<'a> {
         }
     }
 
+    /// Returns a nonnegative integer as `u64`.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::Value;
+    /// assert_eq!(Value::Int(-1).as_u64(), None);
+    /// ```
     #[inline]
     pub fn as_u64(&self) -> Option<u64> {
         match *self {
@@ -79,6 +142,12 @@ impl<'a> Value<'a> {
         }
     }
 
+    /// Returns a finite number as `f64`. Large integers can lose precision.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::Value;
+    /// assert_eq!(Value::Uint(42).as_f64(), Some(42.0));
+    /// ```
     #[inline]
     pub const fn as_f64(&self) -> Option<f64> {
         match *self {
@@ -89,6 +158,12 @@ impl<'a> Value<'a> {
         }
     }
 
+    /// Borrows text when available without formatting.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::Value;
+    /// assert_eq!(Value::Str("pdf").as_str(), Some("pdf"));
+    /// ```
     #[inline]
     pub fn as_str(&self) -> Option<&'a str> {
         match *self {
@@ -98,6 +173,13 @@ impl<'a> Value<'a> {
         }
     }
 
+    /// Borrows the elements of an explicit `Array`. Deferred Serde values are left untouched.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::Value;
+    /// let tags = Value::Array(&[Value::Str("pdf")]);
+    /// assert_eq!(tags.as_array().unwrap()[0].as_str(), Some("pdf"));
+    /// ```
     #[inline]
     pub const fn as_array(&self) -> Option<&'a [Self]> {
         match *self {
@@ -106,6 +188,13 @@ impl<'a> Value<'a> {
         }
     }
 
+    /// Borrows the entries of an explicit `Object`.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::Value;
+    /// let file = Value::Object(&[("size", Value::Uint(42))]);
+    /// assert_eq!(file.as_object().unwrap()[0].0, "size");
+    /// ```
     #[inline]
     pub const fn as_object(&self) -> Option<&'a [(&'a str, Self)]> {
         match *self {
@@ -114,6 +203,13 @@ impl<'a> Value<'a> {
         }
     }
 
+    /// Looks up the last occurrence of a key in an explicit `Object`.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::Value;
+    /// let file = Value::Object(&[("size", Value::Uint(42))]);
+    /// assert_eq!(file.get("size").unwrap().as_u64(), Some(42));
+    /// ```
     #[inline]
     pub fn get(&self, key: &str) -> Option<Self> {
         Fields(self.as_object()?).get(key)
@@ -201,6 +297,7 @@ impl<'a, T: Into<Value<'a>>> From<Option<T>> for Value<'a> {
     }
 }
 
+#[doc(hidden)]
 pub struct Wrap<'a, T: ?Sized>(pub &'a T);
 
 macro_rules! impl_direct_as_str {
@@ -274,6 +371,7 @@ impl<T: DirectValue> DirectValue for Option<T> {
     }
 }
 
+#[doc(hidden)]
 pub trait ToValue<'a> {
     fn to_value(self) -> Value<'a>;
 }

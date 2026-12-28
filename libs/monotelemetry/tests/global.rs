@@ -21,7 +21,7 @@ use monotelemetry_test::Recorder;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn global_emitter_is_only_used_outside_explicit_scopes() {
-    assert!(Scope::current_if_enabled().is_none());
+    monotelemetry::event!("before.init");
     let global = Recorder::default();
     let local = Recorder::default();
     let scoped = Emitter::builder()

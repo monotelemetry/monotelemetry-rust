@@ -35,6 +35,7 @@ thread_local! {
 }
 
 #[derive(Clone)]
+#[doc(hidden)]
 pub enum Origin {
     Event,
     Log {
@@ -45,6 +46,7 @@ pub enum Origin {
     },
 }
 
+#[doc(hidden)]
 pub fn origin() -> Origin {
     EMITTING.with_borrow(|current| current.clone().unwrap_or(Origin::Event))
 }
@@ -72,6 +74,20 @@ impl Drop for Emitting {
     }
 }
 
+/// A snapshot of the bindings used to emit events, including context, a local emitter and incoming
+/// trace headers.
+///
+/// Derive a scope for related work. Use [`enter`](Self::enter) for synchronous code or
+/// [`ScopedExt`](crate::ScopedExt) for a future or stream. A new task needs an explicit binding.
+///
+/// ```rust
+/// use monotelemetry_core::Scope;
+/// use monotelemetry_core::ScopedExt;
+///
+/// let file = Scope::current().with("file_id", "F42");
+/// let work = async { assert_eq!(Scope::current().get("file_id"), Some("F42")) };
+/// let task = work.in_scope(file);
+/// ```
 #[derive(Clone)]
 #[must_use = "Enter the returned scope or bind it to work."]
 pub struct Scope(scopes::Scope);
@@ -101,6 +117,7 @@ impl From<Scope> for scopes::Scope {
 }
 
 #[inline]
+#[doc(hidden)]
 pub fn current_or_parent(parent: impl FnOnce() -> Option<Scope>) -> Option<Scope> {
     if EMITTING.try_with(|slot| slot.borrow().is_some()).ok()? {
         return None;
@@ -120,6 +137,16 @@ pub fn current_or_parent(parent: impl FnOnce() -> Option<Scope>) -> Option<Scope
 }
 
 impl Scope {
+    /// Captures the active bindings. If there is no local emitter, events fall back to the process
+    /// default at emission time.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::Scope;
+    /// let before = Scope::current();
+    /// let _guard = before.with("project_id", "P7").enter();
+    /// assert_eq!(before.get("project_id"), None);
+    /// assert_eq!(Scope::current().get("project_id"), Some("P7"));
+    /// ```
     #[inline]
     pub fn current() -> Self {
         Self(scopes::Scope::current())
@@ -135,24 +162,66 @@ impl Scope {
         current_or_parent(|| None)
     }
 
+    /// Skips events emitted during a synchronous callback. Use this around delivery code that could
+    /// itself emit events.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::Scope;
+    /// fn deliver(send: impl FnOnce() -> std::io::Result<()>) -> std::io::Result<()> {
+    ///     Scope::suppress(send)
+    /// }
+    /// ```
     pub fn suppress<R>(f: impl FnOnce() -> R) -> R {
         let _guard = Emitting::enter(Origin::Event);
         f()
     }
 
+    /// Returns the context captured by this scope, including inherited fields.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::Scope;
+    /// let file = Scope::current().with("file_id", "F42");
+    /// let ids = file.context();
+    /// assert_eq!(ids.get("file_id"), Some("F42"));
+    /// ```
     pub fn context(&self) -> Context {
         self.0.get(&CONTEXT).cloned().unwrap_or_default()
     }
 
+    /// Returns incoming W3C Trace Context, kept separate from event fields.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::Scope;
+    /// let scope = Scope::current().with("trace_id", "local");
+    /// assert!(scope.trace_context().is_none());
+    /// ```
     pub fn trace_context(&self) -> Option<&TraceContext> {
         self.0.get(&REMOTE)
     }
 
+    /// Replaces the entire context in a new scope. Use [`with`](Self::with) to change one field.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::{Scope, Context};
+    /// let file = Scope::current().with("file_id", "F42");
+    /// let clean = file.with_context(Context::new());
+    /// assert!(clean.context().is_empty());
+    /// assert_eq!(file.get("file_id"), Some("F42"));
+    /// ```
     pub fn with_context(&self, context: Context) -> Self {
         Self(self.0.with(&CONTEXT, context))
     }
 
-    /// Sets the incoming W3C Trace Context, or clears it when given `None`.
+    /// Sets the incoming W3C Trace Context in a new scope, or clears it with `None`.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::{Scope, TraceContext};
+    /// let header = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    /// let trace = TraceContext::from_headers(header, None).unwrap();
+    /// let request = Scope::current().with_trace_context(trace);
+    /// assert_eq!(request.trace_context().unwrap().traceparent(), header);
+    /// assert!(request.with_trace_context(None).trace_context().is_none());
+    /// ```
     pub fn with_trace_context(&self, trace: impl Into<Option<TraceContext>>) -> Self {
         match trace.into() {
             Some(trace) => Self(self.0.with(&REMOTE, trace)),
@@ -160,18 +229,54 @@ impl Scope {
         }
     }
 
+    /// Routes events in a derived scope through the supplied emitter, preserving the saved IDs.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::{Scope, Emitter};
+    /// fn indexing_scope(file: &Scope, indexer: &Emitter) -> Scope {
+    ///     file.with_emitter(indexer)
+    /// }
+    /// ```
     pub fn with_emitter(&self, emitter: &Emitter) -> Self {
         Self(self.0.with(&EMITTER, emitter.clone()))
     }
 
+    /// Returns a new scope with one context field added or shadowed. Other bindings stay intact.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::Scope;
+    /// let first = Scope::current().with("file_id", "F42");
+    /// let second = first.with("file_id", "F43");
+    /// assert_eq!(first.get("file_id"), Some("F42"));
+    /// assert_eq!(second.get("file_id"), Some("F43"));
+    /// ```
     pub fn with(&self, key: impl AsRef<str>, value: impl fmt::Display) -> Self {
         self.with_context(self.context().with(key, value))
     }
 
+    /// Looks up a context value in this snapshot without entering it.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::Scope;
+    /// let file = Scope::current().with("file_id", "F42");
+    /// assert_eq!(file.get("file_id"), Some("F42"));
+    /// ```
     pub fn get(&self, key: &str) -> Option<&str> {
         self.0.get(&CONTEXT)?.get(key)
     }
 
+    /// Activates this snapshot on the current thread until the guard drops. Keep the guard in a
+    /// binding and drop it before `.await`.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::Scope;
+    /// let file = Scope::current().with("file_id", "F42");
+    /// {
+    ///     let _guard = file.enter();
+    ///     assert_eq!(Scope::current().get("file_id"), Some("F42"));
+    /// }
+    /// assert_eq!(Scope::current().get("file_id"), None);
+    /// ```
     pub fn enter(&self) -> ScopeGuard {
         self.0.enter()
     }
@@ -181,6 +286,18 @@ impl Scope {
         self.emitter()?.prepare(self, name)
     }
 
+    /// Emits with the saved bindings, even outside the scope. Unlike `event!`, this call supplies
+    /// no automatic component or code location.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::{Scope, Fields, Value};
+    /// fn uploaded(file: &Scope, size: u64) {
+    ///     file.emit(
+    ///         "file.uploaded",
+    ///         Fields(&[("size_bytes", Value::Uint(size))]),
+    ///     );
+    /// }
+    /// ```
     pub fn emit(&self, name: &'static str, body: Fields<'_>) {
         if let Some(pending) = self.prepare(name) {
             pending.emit(body);

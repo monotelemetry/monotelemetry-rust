@@ -25,7 +25,7 @@ categories = ["asynchronous", "web-programming"]
 edition.workspace = true
 homepage.workspace = true
 license.workspace = true
-readme.workspace = true
+readme = "README.md"
 repository.workspace = true
 rust-version.workspace = true
 

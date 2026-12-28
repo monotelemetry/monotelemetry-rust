@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#![deny(missing_docs)]
 #![forbid(unsafe_code)]
+#![doc = include_str!("../README.md")]
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -41,14 +43,38 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::registry::SpanRef;
 
+/// Capture `tracing` events and span boundaries using the active MonoTelemetry emitter.
+///
+/// ```rust
+/// use monotelemetry_tracing::Translator;
+///
+/// monotelemetry::init("uploads", monotelemetry::TerminalSink::new()).unwrap();
+/// Translator::new().install().unwrap();
+/// tracing::info!(size_bytes = 4096, "upload accepted");
+/// ```
 #[derive(Clone, Copy, Default)]
 pub struct Translator;
 
 impl Translator {
+    /// Creates a translator without installing a global subscriber.
+    ///
+    /// ```rust
+    /// let translator = monotelemetry_tracing::Translator::new();
+    /// translator.install().unwrap();
+    /// ```
     pub const fn new() -> Self {
         Self
     }
 
+    /// Creates a layer to add to an existing subscriber. Its filter applies only to this layer.
+    ///
+    /// ```rust
+    /// use monotelemetry_tracing::Translator;
+    /// use tracing_subscriber::layer::SubscriberExt;
+    ///
+    /// let subscriber = tracing_subscriber::registry().with(Translator::new().layer());
+    /// tracing::subscriber::with_default(subscriber, || tracing::info!("upload accepted"));
+    /// ```
     pub fn layer<S>(self) -> impl Layer<S>
     where
         S: Subscriber + for<'a> LookupSpan<'a> + 'static,
@@ -56,6 +82,14 @@ impl Translator {
         TranslationLayer.with_filter(dynamic_filter_fn(enabled))
     }
 
+    /// Installs a global registry that forwards events and span boundaries. Returns an error if a
+    /// global subscriber already exists.
+    ///
+    /// ```rust
+    /// monotelemetry::init("uploads", monotelemetry::TerminalSink::new()).unwrap();
+    /// monotelemetry_tracing::Translator::new().install().unwrap();
+    /// tracing::info!(size_bytes = 4096, "upload accepted");
+    /// ```
     pub fn install(self) -> Result<(), SetGlobalDefaultError> {
         let subscriber = tracing_subscriber::registry()
             .with(TranslationLayer)
