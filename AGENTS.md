@@ -28,7 +28,7 @@ cargo x lint               # Run nightly clippy, rustfmt, taplo, typos, hawkeye,
 cargo x lint --fix         # Automatically apply clippy, rustfmt, taplo, and hawkeye fixes
 ```
 
-`cargo x lint` and `cargo x check` require a `nightly` toolchain with `rustfmt` and `clippy`. CI tests Linux and Windows on both `stable` and the workspace MSRV (`rust-version` in `Cargo.toml`). The release workflow runs the same tests on macOS before publishing. PostgreSQL, Actix and the framework examples use their own MSRVs. CI runs Miri on `monotelemetry` and `monotelemetry-core`.
+`cargo x lint` and `cargo x check` require a `nightly` toolchain with `rustfmt` and `clippy`. CI tests Linux and Windows on both `stable` and the workspace MSRV (`rust-version` in `Cargo.toml`). PostgreSQL, Actix and the framework examples use their own MSRVs. CI runs Miri on `monotelemetry` and `monotelemetry-core`.
 
 ```shell
 MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test --locked -p monotelemetry --all-features
@@ -47,7 +47,7 @@ Declare workspace and external crate dependencies in root `Cargo.toml` with thre
 
 ## Delivery Diagnostics
 
-Use `warn` or `warn_with_detail` from `monotelemetry_core::__private`.
+Never use `catch_unwind` in the Rust SDK. Let panics propagate, including panics in filters, sinks and drain futures. Handle expected I/O and encoding failures as errors and report them with `warn` or `warn_with_detail` from `monotelemetry_core::__private`.
 
 ## Documentation
 

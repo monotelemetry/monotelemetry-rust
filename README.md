@@ -44,7 +44,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Run `cargo run`. Both lines in the terminal should include `context.project_id="P7"` and `context.file_id="F42"`.
+Run `cargo run`. Both lines in the terminal should include `project_id="P7"` and `file_id="F42"`.
 
 - **Body** describes one occurrence. Only the upload records `size_bytes`.
 - **Source** describes where the event came from. The emitter supplies `service`. The terminal hides source fields by default.

@@ -26,18 +26,18 @@ repository = "https://github.com/monotelemetry/monotelemetry-rust"
 rust-version = "1.91.0"
 
 [workspace.dependencies]
-monotelemetry = { version = "0.0.1", path = "libs/monotelemetry" }
+monotelemetry = { path = "libs/monotelemetry" }
 monotelemetry-actix = { version = "0.0.1", path = "integrations/actix" }
 monotelemetry-batch = { version = "0.0.1", path = "libs/batch" }
 monotelemetry-core = { version = "0.0.1", path = "libs/core" }
-monotelemetry-log = { version = "0.0.1", path = "integrations/log" }
+monotelemetry-log = { path = "integrations/log" }
 monotelemetry-macros = { version = "0.0.1", path = "libs/macros" }
 monotelemetry-opentelemetry = { version = "0.0.1", path = "integrations/opentelemetry" }
 monotelemetry-poem = { version = "0.0.1", path = "integrations/poem" }
 monotelemetry-reqwest = { version = "0.0.1", path = "integrations/reqwest" }
 monotelemetry-test = { path = "test-support" }
 monotelemetry-tower = { version = "0.0.1", path = "integrations/tower" }
-monotelemetry-tracing = { version = "0.0.1", path = "integrations/tracing" }
+monotelemetry-tracing = { path = "integrations/tracing" }
 
 actix-http = { version = "3.22.0", default-features = false }
 actix-service = { version = "2.1.1" }

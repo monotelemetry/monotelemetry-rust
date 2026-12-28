@@ -130,6 +130,21 @@ fn injection_preserves_existing_fields_and_encodes_only_missing_keys() {
 }
 
 #[test]
+fn injection_skips_invalid_local_keys_without_losing_other_members() {
+    let local = Baggage::from_header("file_id=F42;flag")
+        .unwrap()
+        .with("bad key", "private")
+        .with("a,b", "private")
+        .with("tenant", "T1");
+    assert_eq!(inject(&local, []).unwrap(), "file_id=F42;flag,tenant=T1");
+    let merged = inject(&local, [b"tenant=T2;existing"]).unwrap();
+    assert_eq!(merged, "tenant=T2;existing,file_id=F42;flag");
+    assert_eq!(inject(&local, [merged.as_bytes()]), None);
+    assert_eq!(local.get("bad key"), Some("private"));
+    assert_eq!(inject(&Baggage::new().with("bad key", "x"), []), None);
+}
+
+#[test]
 fn injection_leaves_existing_fields_untouched_when_the_merge_exceeds_either_limit() {
     let bag = Baggage::new().with("b", "2").with("a", "=");
     let existing: Baggage = (0..63).map(|i| (format!("k{i}"), "x")).collect();

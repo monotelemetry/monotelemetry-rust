@@ -264,6 +264,7 @@ fn sink_combinators_preserve_early_filtering_and_independent_routes() {
     let left = Recorder::default();
     let right = Recorder::default();
     let never = Recorder::default();
+    let inspected = never.clone();
     let left_route: Arc<dyn Sink> =
         Arc::new(FilterSink::by_name(left.clone(), |name| name == "left"));
     let right_route: Box<dyn Sink> =
@@ -272,7 +273,10 @@ fn sink_combinators_preserve_early_filtering_and_independent_routes() {
         .sink((left_route, right_route))
         .sink(FilterSink::by_event(
             FilterSink::by_name(never.clone(), |_| false),
-            |_| panic!("disabled sink was called"),
+            move |event| {
+                inspected.emit(event.clone());
+                true
+            },
         ))
         .build()
         .scope();
@@ -296,6 +300,29 @@ fn sink_combinators_preserve_early_filtering_and_independent_routes() {
     assert_eq!(right[0].name, "right");
     assert_eq!(right[0].body["value"], 2);
     assert!(never.take().is_empty());
+}
+
+#[test]
+#[should_panic(expected = "application")]
+fn field_expression_panics_reach_the_caller() {
+    let emitter = Emitter::builder().sink(Recorder::default()).build();
+    let evaluate = || -> u64 { panic!("application") };
+    monotelemetry::event!(emitter, "measurement", value = evaluate());
+}
+
+#[test]
+#[should_panic(expected = "sink delivery")]
+fn sink_panics_reach_the_caller() {
+    struct Broken;
+
+    impl Sink for Broken {
+        fn emit(&self, _: Event) {
+            panic!("sink delivery");
+        }
+    }
+
+    let app = Emitter::builder().sink(Broken).build();
+    monotelemetry::event!(app, "measurement");
 }
 
 #[test]
@@ -740,21 +767,20 @@ async fn cancellation_runs_cleanup_in_the_original_context() {
 
 #[test]
 fn nested_scopes_restore_context_and_suppress_sink_reentry() {
-    struct Recursive;
+    struct Recursive(AtomicUsize);
 
     impl Sink for Recursive {
-        fn emit(&self, _: Event) {
-            monotelemetry::event!("recursive", n = unreachable_value());
+        fn emit(&self, event: Event) {
+            if event.name != "recursive" {
+                monotelemetry::event!("recursive", n = self.0.fetch_add(1, Ordering::Relaxed));
+            }
         }
     }
 
-    fn unreachable_value() -> u8 {
-        panic!("recursive argument was evaluated");
-    }
-
     let memory = Recorder::default();
+    let recursive = Arc::new(Recursive(AtomicUsize::new(0)));
     let outer = Emitter::builder()
-        .sink(Recursive)
+        .sink(recursive.clone())
         .sink(memory.clone())
         .build()
         .scope()
@@ -768,6 +794,7 @@ fn nested_scopes_restore_context_and_suppress_sink_reentry() {
         }
         monotelemetry::event!("outer");
     }
+    assert_eq!(recursive.0.load(Ordering::Relaxed), 0);
     let events = memory.take();
     assert_eq!(events.len(), 2);
     assert_eq!(events[0].context.get("id"), Some("inner"));
@@ -1369,14 +1396,14 @@ fn terminal_keeps_domain_fields_and_escapes_line_breaks() {
             assert_eq!(time.len(), 24);
             assert!(time.ends_with('Z'));
             assert!(fields.starts_with(r#"comment.posted post_id="local" note="a\nb" "#));
-            assert!(fields.ends_with(r#"context.post_id="P42""#));
+            assert!(fields.ends_with(r#" post_id="P42""#));
         }
         assert!(!lines[0].contains("component="));
         assert!(!lines[0].contains("code_location="));
         assert!(!lines[0].contains("service="));
-        assert!(lines[1].contains(r#"source.component="api""#));
-        assert!(lines[1].contains("source.code_location="));
-        assert!(lines[1].contains(r#"source.service="comments""#));
+        assert!(lines[1].contains(r#" component="api""#));
+        assert!(lines[1].contains(" code_location="));
+        assert!(lines[1].contains(r#" service="comments""#));
         return;
     }
     let sink = TerminalSink::new().color(false);

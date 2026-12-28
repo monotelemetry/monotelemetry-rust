@@ -271,7 +271,7 @@ impl<W: io::Write + Send + 'static> Sink for JsonSink<W> {
     }
 }
 
-/// Writes UTC time, event name, body and `context.*` fields to standard error.
+/// Writes UTC time, event name, body and context fields to standard error.
 ///
 /// ```rust
 /// use monotelemetry::TerminalSink;
@@ -315,7 +315,7 @@ impl TerminalSink {
         self
     }
 
-    /// Includes all `source.*` fields, such as the service and code location, when enabled.
+    /// Includes all source fields, such as the service and code location, when enabled.
     ///
     /// ```rust
     /// let output = monotelemetry::TerminalSink::new().show_source(true);
@@ -337,24 +337,24 @@ impl TerminalSink {
         write_label(line, event.name);
         line.extend_from_slice(reset.as_bytes());
 
-        let write_key = |line: &mut Vec<u8>, prefix: &str, name: &str| {
-            let _ = write!(line, " {dim}{prefix}");
+        let write_key = |line: &mut Vec<u8>, name: &str| {
+            let _ = write!(line, " {dim}");
             write_label(line, name);
             line.push(b'=');
             line.extend_from_slice(reset.as_bytes());
         };
         for (key, value) in event.body.iter() {
-            write_key(line, "", key);
+            write_key(line, key);
             write_value(line, value.into());
         }
         if self.show_source {
             for (key, value) in event.source.iter() {
-                write_key(line, "source.", key);
+                write_key(line, key);
                 write_value(line, value);
             }
         }
         for (key, value) in event.context.iter() {
-            write_key(line, "context.", key);
+            write_key(line, key);
             let _ = write!(line, "{value:?}");
         }
         line.push(b'\n');

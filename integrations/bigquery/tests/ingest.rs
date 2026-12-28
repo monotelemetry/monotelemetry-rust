@@ -51,6 +51,7 @@ async fn authentication_failures_keep_event_data_out_of_diagnostics() {
                 "authentication_failures_keep_event_data_out_of_diagnostics",
             ])
             .env("GOOGLE_APPLICATION_CREDENTIALS", invalid)
+            .env_remove("MTEL_BIGQUERY_EMULATOR")
             .output()
             .unwrap();
         assert!(child.status.success());
@@ -74,7 +75,36 @@ async fn authentication_failures_keep_event_data_out_of_diagnostics() {
 #[ignore = "writes to MTEL_BIGQUERY_TEST_TABLE using Google application default credentials"]
 async fn insert_all_round_trip() -> Result<(), Box<dyn std::error::Error>> {
     let table = std::env::var("MTEL_BIGQUERY_TEST_TABLE")?;
-    let sink = BigQuerySink::new(&table)?;
+    let project = table.split('.').next().unwrap();
+    let provider = gcp_auth::provider().await?;
+    let token = provider
+        .token(&["https://www.googleapis.com/auth/bigquery"])
+        .await?;
+    let mut auth = ureq::http::HeaderValue::from_str(&format!("Bearer {}", token.as_str()))?;
+    auth.set_sensitive(true);
+    let request = ureq::post(format!(
+        "https://bigquery.googleapis.com/bigquery/v2/projects/{project}/queries"
+    ))
+    .header("authorization", auth);
+    round_trip(&table, request).await
+}
+
+#[cfg(feature = "emulator")]
+#[tokio::test]
+#[ignore = "requires a local BigQuery emulator"]
+async fn emulator_round_trip() -> Result<(), Box<dyn std::error::Error>> {
+    let endpoint = std::env::var("MTEL_BIGQUERY_EMULATOR")?;
+    let request = ureq::post(format!(
+        "{endpoint}/bigquery/v2/projects/mtel-local/queries"
+    ));
+    round_trip("mtel-local.telemetry.events", request).await
+}
+
+async fn round_trip(
+    table: &str,
+    request: ureq::RequestBuilder<ureq::typestate::WithBody>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let sink = BigQuerySink::new(table)?;
     let app = Emitter::builder()
         .source("service", "rust")
         .sink(sink)
@@ -83,31 +113,24 @@ async fn insert_all_round_trip() -> Result<(), Box<dyn std::error::Error>> {
     {
         let _scope = app.scope().with("request_id", &key).enter();
         monotelemetry::event!("comment.posted", data = ["中文", true, 42]);
+        monotelemetry::event!("oversized", payload = "x".repeat(10_000_000));
+        monotelemetry::event!("comment.indexed", data = ["中文", true, 42]);
     }
     app.shutdown().await;
 
-    let project = table.split('.').next().unwrap();
-    let provider = gcp_auth::provider().await?;
-    let token = provider
-        .token(&["https://www.googleapis.com/auth/bigquery"])
-        .await?;
-    let mut auth = ureq::http::HeaderValue::from_str(&format!("Bearer {}", token.as_str()))?;
-    auth.set_sensitive(true);
     let query = format!(
-        "SELECT COUNT(*) FROM `{table}`
-         WHERE time IS NOT NULL AND name = 'comment.posted'
+        "SELECT name FROM `{table}`
+         WHERE time IS NOT NULL
          AND JSON_VALUE(source, '$.service') = 'rust'
          AND JSON_VALUE(context, '$.request_id') = '{key}'
-         AND JSON_VALUE(body, '$.data[0]') = '中文'"
+         AND JSON_VALUE(body, '$.data[0]') = '中文' ORDER BY name"
     );
     let payload = json!({"query": query, "useLegacySql": false});
-    let mut response = ureq::post(format!(
-        "https://bigquery.googleapis.com/bigquery/v2/projects/{project}/queries"
-    ))
-    .header("authorization", auth)
-    .content_type("application/json")
-    .send(payload.to_string().as_str())?;
+    let mut response = request
+        .content_type("application/json")
+        .send(payload.to_string().as_str())?;
     let result: Value = serde_json::from_reader(response.body_mut().as_reader())?;
-    assert_eq!(result["rows"][0]["f"][0]["v"], "1");
+    assert_eq!(result["rows"][0]["f"][0]["v"], "comment.indexed");
+    assert_eq!(result["rows"][1]["f"][0]["v"], "comment.posted");
     Ok(())
 }
