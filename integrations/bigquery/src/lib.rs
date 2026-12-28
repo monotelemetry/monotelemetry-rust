@@ -118,8 +118,29 @@ impl BigQuerySink {
                 "invalid BigQuery table name",
             ));
         }
+        let emulator = if cfg!(feature = "emulator") {
+            std::env::var_os("MTEL_BIGQUERY_EMULATOR")
+        } else {
+            None
+        };
+        let endpoint = match &emulator {
+            Some(url) => {
+                let Some(port) = url
+                    .to_str()
+                    .and_then(|url| url.strip_prefix("http://127.0.0.1:"))
+                    .and_then(|port| port.parse::<u16>().ok())
+                else {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "expected http://127.0.0.1:port for the BigQuery emulator",
+                    ));
+                };
+                format!("http://127.0.0.1:{port}")
+            }
+            None => "https://bigquery.googleapis.com".to_owned(),
+        };
         let url = format!(
-            "https://bigquery.googleapis.com/bigquery/v2/projects/{project}/datasets/{dataset}/tables/{table}/insertAll"
+            "{endpoint}/bigquery/v2/projects/{project}/datasets/{dataset}/tables/{table}/insertAll"
         );
         let agent = Agent::config_builder()
             .max_redirects(0)
@@ -128,7 +149,10 @@ impl BigQuerySink {
             .new_agent();
         let mut runtime = None;
         let mut provider = None;
-        let batch = Batch::with_queue("BigQuerySink", queue, move |events| {
+        let mut authenticate = move || -> io::Result<Option<HeaderValue>> {
+            if emulator.is_some() {
+                return Ok(None);
+            }
             let runtime = match &runtime {
                 Some(rt) => rt,
                 None => runtime.insert(Builder::new_current_thread().enable_all().build()?),
@@ -160,6 +184,10 @@ impl BigQuerySink {
                 io::Error::new(io::ErrorKind::InvalidInput, "invalid BigQuery token")
             })?;
             auth.set_sensitive(true);
+            Ok(Some(auth))
+        };
+        let batch = Batch::with_queue("BigQuerySink", queue, move |events| {
+            let auth = authenticate()?;
             let mut payload = Vec::new();
             for event in events {
                 let row = serde_json::to_vec(&Row {
@@ -179,7 +207,7 @@ impl BigQuerySink {
                     ));
                 }
                 if payload.len() + row.len() + 3 > LIMIT {
-                    send(&agent, &url, &auth, &mut payload)?;
+                    send(&agent, &url, auth.as_ref(), &mut payload)?;
                     payload.clear();
                 }
                 if payload.is_empty() {
@@ -189,7 +217,7 @@ impl BigQuerySink {
                 }
                 payload.extend_from_slice(&row);
             }
-            send(&agent, &url, &auth, &mut payload)
+            send(&agent, &url, auth.as_ref(), &mut payload)
         })?;
         Ok(Self { batch })
     }
@@ -219,11 +247,18 @@ impl BigQuerySink {
     }
 }
 
-fn send(agent: &Agent, url: &str, auth: &HeaderValue, payload: &mut Vec<u8>) -> io::Result<()> {
+fn send(
+    agent: &Agent,
+    url: &str,
+    auth: Option<&HeaderValue>,
+    payload: &mut Vec<u8>,
+) -> io::Result<()> {
     payload.extend_from_slice(b"]}");
-    let mut response = agent
-        .post(url)
-        .header("authorization", auth)
+    let mut request = agent.post(url);
+    if let Some(auth) = auth {
+        request = request.header("authorization", auth);
+    }
+    let mut response = request
         .content_type("application/json")
         .send(payload.as_slice())
         .map_err(|error| match error {
