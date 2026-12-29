@@ -15,6 +15,7 @@
 use std::io;
 
 use monotelemetry::Emitter;
+use monotelemetry::Sink as _;
 use monotelemetry::Timestamp;
 use monotelemetry_postgres::PostgresSink;
 use monotelemetry_postgres::sqlx;
@@ -84,7 +85,7 @@ async fn postgres_round_trip() {
         .with("user_id", "U7");
     {
         let _scope = scope.enter();
-        monotelemetry::event!("comment.posted", data = ["O'Brien 的评论", true, 42]);
+        monotelemetry::event!("comment.posted", data = ("O'Brien 的评论", true, 42));
     }
     sink.flush().await;
     let Json(event): Json<Value> = sqlx::query_scalar("SELECT to_jsonb(e) FROM pg_temp.events e")

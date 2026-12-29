@@ -1289,6 +1289,7 @@ dependencies = [
  "monotelemetry-tracing",
  "opentelemetry-otlp",
  "opentelemetry-proto",
+ "opentelemetry_sdk",
  "poem",
  "prost",
  "reqwest",
@@ -1300,6 +1301,7 @@ dependencies = [
  "tonic-health",
  "tower",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -2412,6 +2414,7 @@ dependencies = [
  "monotelemetry-core",
  "monotelemetry-macros",
  "monotelemetry-test",
+ "scopes",
  "serde",
  "serde_json",
  "tokio",
@@ -2474,7 +2477,6 @@ name = "monotelemetry-core"
 version = "0.0.2"
 dependencies = [
  "baggage",
- "erased-serde",
  "futures-executor",
  "jiff",
  "scopes",

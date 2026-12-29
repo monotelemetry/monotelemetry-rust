@@ -20,8 +20,11 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
+use monotelemetry_core::__private::CAPTURE_SPAN;
 use monotelemetry_core::__private::Origin;
 use monotelemetry_core::__private::Route;
+use monotelemetry_core::__private::SpanIds;
+use monotelemetry_core::__private::origin;
 use monotelemetry_core::Context;
 use monotelemetry_core::Drain;
 use monotelemetry_core::Event;
@@ -30,6 +33,9 @@ pub use opentelemetry;
 use opentelemetry::InstrumentationScope;
 use opentelemetry::Key;
 use opentelemetry::KeyValue;
+use opentelemetry::SpanId;
+use opentelemetry::TraceFlags;
+use opentelemetry::TraceId;
 use opentelemetry::logs::AnyValue;
 use opentelemetry::logs::LogRecord as _;
 use opentelemetry::logs::Logger as _;
@@ -49,9 +55,36 @@ mod span;
 #[cfg(feature = "trace")]
 pub use self::span::SpanEvents;
 
+fn register_span_capture() {
+    let _ = CAPTURE_SPAN.set(|| {
+        opentelemetry::Context::map_current(|cx| {
+            let span = cx.span();
+            let active = span.span_context();
+            active.is_valid().then(|| SpanIds {
+                trace_id: active.trace_id().to_bytes(),
+                span_id: active.span_id().to_bytes(),
+                flags: active.trace_flags().to_u8(),
+            })
+        })
+    });
+}
+
+fn original_span(origin: &Origin) -> Option<SpanContext> {
+    match origin {
+        Origin::Span(Some(ids)) => Some(SpanContext::new(
+            TraceId::from_bytes(ids.trace_id),
+            SpanId::from_bytes(ids.span_id),
+            TraceFlags::new(ids.flags),
+            false,
+            Default::default(),
+        )),
+        Origin::Span(None) => Some(SpanContext::NONE),
+        _ => None,
+    }
+}
+
 fn current_span_ids(fields: Context) -> Context {
-    let context = opentelemetry::Context::current();
-    with_span_ids(fields, context.span().span_context())
+    opentelemetry::Context::map_current(|cx| with_span_ids(fields, cx.span().span_context()))
 }
 
 fn with_span_ids(fields: Context, span: &SpanContext) -> Context {
@@ -97,11 +130,19 @@ impl<S: Sink> SpanContextSink<S> {
     /// let prefer_incoming = monotelemetry::TraceIdSink::new(output);
     /// ```
     pub fn new(sink: S) -> Self {
+        register_span_capture();
         Self(sink)
     }
 
     fn enrich(event: &mut Event) {
-        event.context = current_span_ids(std::mem::take(&mut event.context));
+        if event.context.get("trace_id").is_some() && event.context.get("span_id").is_some() {
+            return;
+        }
+        let fields = std::mem::take(&mut event.context);
+        event.context = match original_span(&origin()) {
+            Some(span) => with_span_ids(fields, &span),
+            None => current_span_ids(fields),
+        };
     }
 }
 
@@ -180,6 +221,7 @@ impl OpenTelemetrySink {
     /// provider.shutdown().unwrap();
     /// ```
     pub fn with_scope(scope: InstrumentationScope, provider: SdkLoggerProvider) -> Self {
+        register_span_capture();
         Self {
             logger: provider.logger_with_scope(scope),
             #[cfg(feature = "trace")]
@@ -281,7 +323,8 @@ impl Sink for OpenTelemetrySink {
     fn emit(&self, event: Event) {
         const MAX_DEPTH: u8 = 24;
 
-        let origin = monotelemetry_core::__private::origin();
+        let origin = origin();
+        let saved = original_span(&origin);
         if matches!(origin, Origin::Log { .. })
             && std::thread::current().name() == Some("reqwest-internal-sync-runtime")
         {
@@ -451,7 +494,7 @@ impl Sink for OpenTelemetrySink {
             attrs.insert(Key::new(format!("source.{}", key.as_str())), value);
         }
         let span = context.span();
-        let active = span.span_context();
+        let active = saved.as_ref().unwrap_or_else(|| span.span_context());
         for (key, value) in event.context.iter() {
             if active.is_valid()
                 && ((key == "trace_id" && value == active.trace_id().to_string())

@@ -60,7 +60,10 @@ fn typed_domain_fields_serialize_without_a_severity() {
         monotelemetry::event!("player.advanced", stage);
         monotelemetry::event!("db.retry", attempt = 2);
         monotelemetry::event!("account.changed", tier = "enterprise");
-        monotelemetry::event!("plan.changed", tier = { old: 2, new: 3 });
+        monotelemetry::event!(
+            "plan.changed",
+            tier = serde_json::json!({"old": 2, "new": 3})
+        );
         monotelemetry::event!("order.paid");
     }
     let events = memory.take();
@@ -160,7 +163,7 @@ fn filtering_and_fanout() {
         let stats = serde_json::json!({"rows": 7, "buckets": [2, 5]});
         monotelemetry::event!(
             "query.finished",
-            outcome,
+            outcome = &outcome,
             stats,
             n = evaluate(),
             route = "/query/{id}"
@@ -361,7 +364,7 @@ fn suppression_keeps_context_and_restores_emission_after_nested_calls() {
             assert_eq!(Scope::current().get("tenant"), Some("acme"));
             Scope::suppress(|| monotelemetry::event!("nested"));
             monotelemetry::event!(emitter, "explicit");
-            request.emit("direct", monotelemetry::Fields::default());
+            request.emit("direct", monotelemetry::Body::default);
             let mut evaluated = false;
             monotelemetry::event!(
                 "suppressed",
@@ -395,8 +398,8 @@ fn name_filters_suppress_recursive_events() {
     {
         let _emitter = emitter.bind();
         let ctx = Scope::current();
-        ctx.emit("ignored", monotelemetry::Fields::default());
-        ctx.emit("db.read", monotelemetry::Fields::default());
+        ctx.emit("ignored", monotelemetry::Body::default);
+        ctx.emit("db.read", monotelemetry::Body::default);
     }
     let events = memory.take();
     assert_eq!(events.len(), 1);
@@ -405,11 +408,15 @@ fn name_filters_suppress_recursive_events() {
 
 #[test]
 fn source_json_and_context_are_independent() {
+    let raw: &serde_json::value::RawValue = serde_json::from_str(r#"{"count":42}"#).unwrap();
     let memory = Recorder::default();
     let key = String::from("cloud_region");
     let emitter = Emitter::builder()
         .source("service", "api")
         .source(key.as_str(), "us")
+        .source("domain_id", u128::MAX)
+        .source("raw", raw)
+        .source("oversized", vec![0_u8; 5000])
         .source(
             "runtime",
             serde_json::json!({"pid":42, "options":[true,null,"v1"]}),
@@ -421,10 +428,13 @@ fn source_json_and_context_are_independent() {
     drop(key);
     let _scope = local.enter();
     let line = line!() + 1;
-    monotelemetry::event!("query.started");
+    monotelemetry::event!("query.started", data = [raw]);
     let event = memory.take().pop().unwrap();
     let source = serde_json::json!({
         "cloud_region":"us",
+        "domain_id": u128::MAX.to_string(),
+        "raw": {"count":42},
+        "oversized": null,
         "service":"api",
         "component":module_path!(),
         "code_location":format!("{}:{line}", file!()),
@@ -433,6 +443,7 @@ fn source_json_and_context_are_independent() {
     let context = Context::new()
         .with("request_id", "abc")
         .with("cloud_region", "eu");
+    assert_eq!(event.body["data"], serde_json::json!([{"count":42}]));
     assert_eq!(serde_json::to_value(event.source).unwrap(), source);
     assert_eq!(event.context, context);
     assert_eq!(request.get("cloud_region"), None);
@@ -465,7 +476,7 @@ fn configured_source_fields_take_precedence_over_the_callsite() {
             code_location = "east"
         );
         monotelemetry::event!("query");
-        scope.emit("query", monotelemetry::Fields::default());
+        scope.emit("query", monotelemetry::Body::default);
     }
     let events = memory.take();
     let first = &events[0].source;
@@ -925,7 +936,7 @@ fn serialized_and_owned_events_preserve_the_same_types() {
             stats,
             numbers = serde_json::json!([7, -2, 0.125, u64::MAX]),
             r#type = "read",
-            name,
+            name = &name,
             service = "body",
             label = format!("{name}\n")
         );
@@ -966,9 +977,6 @@ fn serialized_and_owned_events_preserve_the_same_types() {
 
 #[test]
 fn owned_fields_preserve_types_and_source_order() {
-    use monotelemetry::debug;
-    use monotelemetry::display;
-
     struct Inspect;
 
     impl Sink for Inspect {
@@ -1005,15 +1013,19 @@ fn owned_fields_preserve_types_and_source_order() {
     let name = String::from("orders");
     {
         let _scope = ctx.enter();
-        monotelemetry::event!("disabled", detail = { id: step() });
+        monotelemetry::event!("disabled", detail = serde_json::json!({"id": step()}));
         monotelemetry::event!(
             "checkout.finished",
-            http = { status: 200 + step(), method: "GET" },
-            extra = { r#type: "table", id: step(), stats },
-            items = [{id: step(), label: display(&name)}, false, None::<u8>],
+            http = serde_json::json!({"status": 200 + step(), "method": "GET"}),
+            extra = serde_json::json!({"type": "table", "id": step(), "stats": stats}),
+            items = (
+                serde_json::json!({"id": step(), "label": name}),
+                false,
+                None::<u8>
+            ),
             stats,
             message = format_args!("read {name}"),
-            "literal.key" = debug(&name),
+            "literal.key" = format_args!("{name:?}"),
             route = "/users/{id}",
         );
     }
@@ -1039,18 +1051,23 @@ async fn nested_fields_keep_rust_expressions_and_send_futures() {
     let ctx = Emitter::builder().sink(mem.clone()).build().scope();
     tokio::spawn(
         async {
+            #[derive(Serialize)]
+            struct Data {
+                ready: bool,
+                value: u32,
+            }
             let name = String::from("outer");
             let a = 4;
             monotelemetry::event!(
                 "expr",
-                name,
-                data = {ready: a < 5, value: async { tokio::task::yield_now().await; 3u32 }.await},
-                path = { id: ::std::convert::identity(a), label: { String::from("ok") } },
+                name = &name,
+                data = Data {ready: a < 5, value: async { tokio::task::yield_now().await; 3u32 }.await},
+                path = serde_json::json!({"id": ::std::convert::identity(a), "label": String::from("ok")}),
                 b = <std::collections::BTreeMap<u32, u8>>::from([(1, 42)])[&1],
                 id = std::convert::identity::<Result<i32,u8>>(Ok(9)).unwrap(),
                 block = {let delta = 2; a + delta},
                 many = [7; 3],
-                empty = [],
+                empty = [0_u8; 0],
             );
             assert_eq!(name, "outer");
         }
@@ -1100,9 +1117,14 @@ fn bad_fields_do_not_restart_the_record_or_damage_adjacent_values() {
             .sink(JsonSink::new(output.clone()))
             .build()
             .bind();
-        monotelemetry::event!("bad.field", before = Count(&n), bad = monotelemetry::display(&Broken),
-            complex = { empty: {}, array: [1, [], { quote: "\"\\\n" }] },
-            too_wide = vec![false; 5000], after = u128::MAX);
+        monotelemetry::event!(
+            "bad.field",
+            before = Count(&n),
+            bad = format_args!("{Broken}"),
+            complex = serde_json::json!({"empty": {}, "array": [1, [], { "quote": "\"\\\n" }] }),
+            too_wide = vec![false; 5000],
+            after = u128::MAX
+        );
     }
     assert_eq!(n.get(), 1);
     let event: Value = serde_json::from_slice(&output.0.lock().unwrap()).unwrap();
@@ -1118,26 +1140,19 @@ fn bad_fields_do_not_restart_the_record_or_damage_adjacent_values() {
 
 #[test]
 fn nested_and_duplicate_fields_have_one_json_representation() {
-    use monotelemetry::Fields;
-    use monotelemetry::Value as Field;
-
     let output = Output::default();
     let memory = Recorder::default();
-    let attrs = Context::new();
-    let entries = [("x", 1.into()), ("x", Field::Null), ("y", "last".into())];
-    let fields = [
-        ("a", true.into()),
-        ("detail", Field::Object(&entries)),
-        ("a", false.into()),
-    ];
-    let event = Event {
-        time: monotelemetry::Timestamp::UNIX_EPOCH,
-        name: "test\n\"event".into(),
-        source: Default::default(),
-        context: attrs,
-        body: Fields(&fields).into(),
-    };
-    (JsonSink::new(output.clone()), memory.clone()).emit(event);
+    let app = Emitter::builder()
+        .sink(JsonSink::new(output.clone()))
+        .sink(memory.clone())
+        .build();
+    monotelemetry::event!(
+        app,
+        "test\n\"event",
+        a = true,
+        detail = serde_json::json!({"x": null,"y":"last"}),
+        a = false
+    );
     let bytes = output.0.lock().unwrap();
     let record = memory.take().pop().unwrap();
     assert_eq!(
@@ -1155,23 +1170,25 @@ fn nested_and_duplicate_fields_have_one_json_representation() {
 }
 
 #[test]
-fn wide_objects_keep_the_last_value_in_source_order() {
+fn collected_fields_keep_the_last_value_in_source_order() {
+    let body = monotelemetry::Body::from([("id", 1.into()), ("id", 2.into()), ("ok", true.into())]);
+    assert_eq!(
+        serde_json::to_string(&body).unwrap(),
+        r#"{"id":2,"ok":true}"#
+    );
+
     let names: Vec<_> = (0..64).map(|i| format!("k{i}")).collect();
     let mut fields = Vec::new();
     for (index, key) in names.iter().enumerate() {
-        fields.push((key.as_str(), index.into()));
-        fields.push(("repeat", index.into()));
+        fields.push((key.clone(), index.into()));
+        fields.push((String::from("repeat"), index.into()));
     }
-    let fields = monotelemetry::Fields(&fields);
-    let keys: Vec<_> = fields.unique().map(|(k, _)| k).collect();
+    let body: monotelemetry::Body = fields.into_iter().collect();
+    let keys: Vec<_> = body.iter().map(|(k, _)| k).collect();
     assert_eq!(keys.len(), names.len() + 1);
     assert_eq!(&keys[..names.len()], names);
     assert_eq!(keys.last(), Some(&"repeat"));
-    assert_eq!(serde_json::to_value(fields).unwrap()["repeat"], 63);
-    assert_eq!(
-        monotelemetry::Value::Object(fields.0).to_owned_value()["repeat"],
-        63
-    );
+    assert_eq!(serde_json::to_value(body).unwrap()["repeat"], 63);
 }
 
 #[test]
@@ -1196,7 +1213,11 @@ fn bounded_traversal_preserves_the_rest_of_the_event() {
         .scope();
     {
         let _scope = ctx.enter();
-        monotelemetry::event!("nested", tree = { items: [Nested(1000)] }, tail = 11);
+        monotelemetry::event!(
+            "nested",
+            tree = std::collections::BTreeMap::from([("items", [Nested(1000)])]),
+            tail = 11
+        );
     }
     let record = mem.take().pop().unwrap();
     let value: Value = serde_json::from_slice(&out.0.lock().unwrap()).unwrap();
@@ -1213,36 +1234,39 @@ fn bounded_traversal_preserves_the_rest_of_the_event() {
 }
 
 #[test]
-fn serde_and_native_values_share_depth_limits() {
-    use monotelemetry::Value as Field;
-
+fn structured_fields_share_a_single_node_and_depth_budget() {
     #[derive(Serialize)]
-    struct Envelope<'a> {
-        item: Field<'a>,
+    struct Tree<T> {
+        items: [T; 1],
     }
-    fn mixed(depth: u16, check: &mut dyn FnMut(Field<'_>)) {
-        if depth == 0 {
-            check(Field::from(42));
-            return;
-        }
-        mixed(depth - 1, &mut |inner| {
-            let env = Envelope { item: inner };
-            check(Field::Array(&[Field::serde(&env)]));
-        });
+    let memory = Recorder::default();
+    let app = Emitter::builder().sink(memory.clone()).build();
+    let mut tree = Value::from(42);
+    for _ in 0..70 {
+        tree = Value::Array(vec![tree]);
     }
-
-    mixed(100, &mut |value| {
-        let encoded = serde_json::to_string(&value).unwrap();
-        let parsed: Value = serde_json::from_str(&encoded).unwrap();
-        assert_eq!(value.to_owned_value(), parsed);
-        assert!(encoded.contains("null"));
-    });
-    let values = [Field::Bool(true); 5000];
-    assert!(
-        serde_json::to_value(Field::Array(&values))
-            .unwrap()
-            .is_null()
+    let within = vec![0; 4093];
+    let over = vec![0; 4094];
+    monotelemetry::event!(
+        app,
+        "bounded",
+        tree = Tree { items: [tree] },
+        within = Tree { items: [within] },
+        over = Tree { items: [over] },
+        after = 1
     );
+    let event = memory.take().pop().unwrap();
+    let mut node = &event.body["tree"]["items"][0];
+    for _ in 0..62 {
+        node = &node[0];
+    }
+    assert!(node.is_null());
+    assert_eq!(
+        event.body["within"]["items"][0].as_array().unwrap().len(),
+        4093
+    );
+    assert!(event.body["over"].is_null());
+    assert_eq!(event.body["after"], 1);
 }
 
 #[test]
@@ -1338,7 +1362,12 @@ fn a_map_can_rewrite_all_fields_without_affecting_siblings() {
         .sink(mapped)
         .sink(untouched.clone())
         .build();
-    monotelemetry::event!(app, "internal", secret = true, data = { list: [1,2] });
+    monotelemetry::event!(
+        app,
+        "internal",
+        secret = true,
+        data = serde_json::json!({"list": [1,2]})
+    );
     assert!(rejected.take().is_empty());
     let original = untouched.take().pop().unwrap();
     assert_eq!(original.name, "internal");

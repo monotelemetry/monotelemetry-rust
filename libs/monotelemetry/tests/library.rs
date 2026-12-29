@@ -17,12 +17,12 @@ use monotelemetry::Emitter;
 use monotelemetry_test::Recorder;
 
 mod library {
+    use monotelemetry_core::Body;
     use monotelemetry_core::Context;
-    use monotelemetry_core::Fields;
     use monotelemetry_core::Scope;
 
     pub fn record() {
-        Scope::current().emit("library.called", Fields(&[]));
+        Scope::current().emit("library.called", Body::default);
     }
 
     pub fn call(f: impl FnOnce()) {

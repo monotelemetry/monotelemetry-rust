@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use std::io;
+use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -109,13 +110,17 @@ async fn size_budget_includes_the_active_batch_and_releases_it_after_failure() {
     .unwrap();
     let emitter = Emitter::builder().sink(batch.clone()).build();
     let text = "a".repeat(2500);
-    monotelemetry::event!(emitter, "first", text);
+    monotelemetry::event!(emitter, "first", text = &text);
     assert_eq!(
         received.recv_timeout(Duration::from_secs(5)).unwrap(),
         "first"
     );
-    monotelemetry::event!(emitter, "second", text);
-    monotelemetry::event!(emitter, "large", value = { data: "b".repeat(4096) });
+    monotelemetry::event!(emitter, "second", text = &text);
+    monotelemetry::event!(
+        emitter,
+        "large",
+        value = std::collections::BTreeMap::from([("data", "b".repeat(4096))])
+    );
     resume.send(()).unwrap();
     batch.flush().await;
     monotelemetry::event!(emitter, "after_failure", text);
@@ -285,16 +290,13 @@ async fn wrapped_outputs_share_a_writer_and_suppress_recursive_events() {
         Ok(())
     })
     .unwrap();
-    let app = Emitter::builder()
-        .sink(FilterSink::by_name(Wrapped(writer.clone()), |name| {
-            name == "file.saved"
-        }))
-        .sink(FilterSink::by_name(Wrapped(writer), |name| {
-            name == "file.indexed"
-        }))
-        .build();
+    let outputs: Arc<dyn Sink> = Arc::new((
+        FilterSink::by_name(Wrapped(writer.clone()), |name| name == "file.saved"),
+        FilterSink::by_name(Wrapped(writer), |name| name == "file.indexed"),
+    ));
+    let app = Emitter::builder().sink(outputs.clone()).build();
     monotelemetry::event!(app, "file.saved");
-    app.flush().await;
+    outputs.as_ref().flush().await;
     assert_eq!(received.try_recv().unwrap(), "file.saved");
     monotelemetry::event!(app, "file.indexed");
     app.shutdown().await;

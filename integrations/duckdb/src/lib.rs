@@ -120,30 +120,6 @@ impl DuckDBSink {
         })?;
         Ok(Self { batch })
     }
-
-    /// Waits for earlier write attempts and keeps the sink open. A completed flush does not confirm
-    /// delivery.
-    ///
-    /// ```rust
-    /// async fn checkpoint(output: &monotelemetry_duckdb::DuckDBSink) {
-    ///     output.flush().await;
-    /// }
-    /// ```
-    pub async fn flush(&self) {
-        self.batch.flush().await
-    }
-
-    /// Stops accepting events through any clone and waits for pending writes. A separate flush is
-    /// unnecessary.
-    ///
-    /// ```rust
-    /// async fn finish(output: &monotelemetry_duckdb::DuckDBSink) {
-    ///     output.shutdown().await;
-    /// }
-    /// ```
-    pub async fn shutdown(&self) {
-        self.batch.shutdown().await
-    }
 }
 
 impl Sink for DuckDBSink {

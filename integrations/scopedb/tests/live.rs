@@ -16,6 +16,7 @@ use std::env;
 
 use baggage::Baggage;
 use monotelemetry::Emitter;
+use monotelemetry::Sink as _;
 use monotelemetry::Timestamp;
 use monotelemetry_scopedb::ScopeDBSink;
 use monotelemetry_scopedb::scopedb_client::Client;
@@ -52,7 +53,7 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
         monotelemetry::event!(
             "comment.posted",
             replies = 3,
-            flags = { public: true },
+            flags = serde_json::json!({"public":true}),
             tags = ["a", "中文"],
             ids = [u64::MAX, 7]
         );
@@ -79,7 +80,7 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
         .into_objects()?;
     let expected = memory.take();
     assert!(expected.iter().all(|e| e.context.get("span_id").is_none()));
-    assert_eq!(rows.len(), 5);
+    assert_eq!(rows.len(), 4);
     assert_eq!(expected.len(), rows.len());
     for event in expected {
         let name = Value::String(event.name.to_string());

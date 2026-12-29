@@ -25,18 +25,15 @@ use serde_json::Value as Json;
 use crate::Body;
 use crate::Context;
 use crate::Event;
-use crate::Fields;
 use crate::Scope;
 use crate::Sink;
 use crate::Source;
 use crate::Timestamp;
-use crate::Value;
 use crate::scope::EMITTER;
 use crate::scope::Emitting;
 use crate::scope::Origin;
-use crate::sink::Drain;
 use crate::sink::Route;
-use crate::sink::warn;
+use crate::visit::to_json;
 
 pub(crate) static GLOBAL: OnceLock<Emitter> = OnceLock::new();
 
@@ -165,7 +162,7 @@ impl Emitter {
     /// }
     /// ```
     pub async fn flush(&self) {
-        self.finish(false).await
+        self.0.sinks.flush().await
     }
 
     /// Waits for pending writes and closes participating sinks, including shared clones. Finish
@@ -178,7 +175,7 @@ impl Emitter {
     /// }
     /// ```
     pub async fn shutdown(&self) {
-        self.finish(true).await
+        self.0.sinks.shutdown().await
     }
 
     /// Waits for pending writes while keeping buffered sinks open. Use this from synchronous code
@@ -210,14 +207,6 @@ impl Emitter {
         futures_executor::block_on(self.shutdown())
     }
 
-    async fn finish(&self, shutdown: bool) {
-        let mut drain = Drain::new(shutdown);
-        for sink in &self.0.sinks {
-            Scope::suppress(|| sink.drain(&mut drain));
-        }
-        drain.run().await
-    }
-
     pub(crate) fn enabled(&self) -> bool {
         !self.0.sinks.is_empty()
     }
@@ -231,15 +220,14 @@ impl Emitter {
         let _guard = Emitting::enter(Origin::Event)?;
         let name = name.into();
         let mut route = Route::default();
-        if !route.select(&self.0.sinks, &name) {
+        if !self.0.sinks.select(&name, &mut route) {
             return None;
         }
         Some(PendingEvent {
             name,
-            source: &self.0.source,
+            emitter: &self.0,
             scope,
             route,
-            sinks: &self.0.sinks,
         })
     }
 }
@@ -247,26 +235,14 @@ impl Emitter {
 #[doc(hidden)]
 pub struct PendingEvent<'a> {
     name: Cow<'static, str>,
-    source: &'a Arc<Map<String, Json>>,
+    emitter: &'a Inner,
     scope: &'a Scope,
     route: Route,
-    sinks: &'a [Box<dyn Sink>],
 }
 
 #[doc(hidden)]
 impl PendingEvent<'_> {
-    pub fn emit(self, body: Fields<'_>) {
-        self.dispatch(
-            None,
-            None,
-            || body.into(),
-            Timestamp::now(),
-            Origin::Event,
-            None,
-        );
-    }
-
-    fn dispatch(
+    pub fn emit(
         mut self,
         component: Option<Cow<'static, str>>,
         location: Option<Cow<'static, str>>,
@@ -282,79 +258,59 @@ impl PendingEvent<'_> {
         let event = Event {
             time,
             name: self.name,
-            source: Source::at(self.source, component, location),
+            source: Source::at(&self.emitter.source, component, location),
             context: context.unwrap_or_else(|| event_context(self.scope)),
             body: body(),
         };
-        self.route.deliver(self.sinks, event);
+        self.emitter.sinks.deliver(event, &mut self.route);
     }
-}
 
-#[inline]
-#[doc(hidden)]
-pub fn emit_static(
-    pending: PendingEvent<'_>,
-    values: &'static [&'static str; 2],
-    body: &[(&'static str, Value<'_>)],
-) {
-    pending.dispatch(
-        Some(values[0].into()),
-        Some(values[1].into()),
-        || Body::from_static(body),
-        Timestamp::now(),
-        Origin::Event,
-        None,
-    );
-}
+    #[inline(never)]
+    pub fn emit_static<const N: usize>(
+        self,
+        component: &'static str,
+        location: &'static str,
+        body: impl FnOnce() -> [(Cow<'static, str>, Json); N],
+    ) {
+        self.emit(
+            Some(component.into()),
+            Some(location.into()),
+            || Body::from_static(body()),
+            Timestamp::now(),
+            Origin::Event,
+            None,
+        );
+    }
 
-#[doc(hidden)]
-pub fn emit_at(
-    pending: PendingEvent<'_>,
-    context: Context,
-    time: Timestamp,
-    component: &str,
-    location: Option<String>,
-    body: Map<String, Json>,
-) {
-    pending.dispatch(
-        Some(component.to_owned().into()),
-        location.map(Cow::Owned),
-        || body.into(),
-        time,
-        Origin::Event,
-        Some(context),
-    );
-}
-
-#[doc(hidden)]
-pub fn emit_record(
-    pending: PendingEvent<'_>,
-    origin: Origin,
-    target: &str,
-    module: Option<&str>,
-    file: Option<&str>,
-    line: Option<u32>,
-    body: Fields<'_>,
-) {
-    let component = if target.is_empty() {
-        module.unwrap_or_default()
-    } else {
-        target
-    };
-    let file = file.unwrap_or_default();
-    let location = match line {
-        Some(line) => Some(Cow::Owned(format!("{file}:{line}"))),
-        None if !file.is_empty() => Some(Cow::Owned(file.to_owned())),
-        None => None,
-    };
-    pending.dispatch(
-        (!component.is_empty()).then(|| component.to_owned().into()),
-        location,
-        || body.into(),
-        Timestamp::now(),
-        origin,
-        None,
-    );
+    pub fn emit_record(
+        self,
+        origin: Origin,
+        time: Timestamp,
+        (target, module): (&str, Option<&str>),
+        (file, line): (Option<&str>, Option<u32>),
+        body: Body,
+        context: Option<Context>,
+    ) {
+        let component = if target.is_empty() {
+            module.unwrap_or_default()
+        } else {
+            target
+        };
+        let file = file.unwrap_or_default();
+        let location = match line {
+            Some(line) => Some(Cow::Owned(format!("{file}:{line}"))),
+            None if !file.is_empty() => Some(Cow::Owned(file.to_owned())),
+            None => None,
+        };
+        self.emit(
+            (!component.is_empty()).then(|| component.to_owned().into()),
+            location,
+            || body,
+            time,
+            origin,
+            context,
+        );
+    }
 }
 
 /// Collects source fields and output sinks for a new [`Emitter`].
@@ -396,12 +352,7 @@ impl EmitterBuilder {
     /// assert_eq!(builder.source_fields()["region"], "eu");
     /// ```
     pub fn source(mut self, key: impl Into<String>, value: impl Serialize) -> Self {
-        self.source.entry(key).or_insert_with(|| {
-            serde_json::to_value(value).unwrap_or_else(|_| {
-                warn("source", "could not serialize a field, using null");
-                Json::Null
-            })
-        });
+        self.source.entry(key).or_insert_with(|| to_json(&value));
         self
     }
 

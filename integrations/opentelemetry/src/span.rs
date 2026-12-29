@@ -21,6 +21,8 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::SystemTime;
 
+use monotelemetry_core::__private::Origin;
+use monotelemetry_core::__private::current_or_parent;
 use monotelemetry_core::Scope;
 use monotelemetry_core::Timestamp;
 use opentelemetry::Array;
@@ -104,7 +106,7 @@ impl fmt::Debug for SpanEvents {
 
 impl SpanProcessor for SpanEvents {
     fn on_start(&self, span: &mut Span, _: &Context) {
-        let Some(scope) = Scope::current_if_enabled() else {
+        let Some(scope) = current_or_parent(|| None) else {
             return;
         };
         if !span.is_recording() {
@@ -305,12 +307,12 @@ fn emit(
             kind,
         })
         .attach();
-    monotelemetry_core::__private::emit_at(
-        pending,
-        with_span_ids(scope.context(), &span.span_context),
+    pending.emit(
+        Some(span.instrumentation_scope.name().to_owned().into()),
+        location.map(Into::into),
+        || body.into(),
         time,
-        span.instrumentation_scope.name(),
-        location,
-        body,
+        Origin::Event,
+        Some(with_span_ids(scope.context(), &span.span_context)),
     );
 }

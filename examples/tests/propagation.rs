@@ -94,8 +94,8 @@ fn trace_id_sink_reads_the_explicit_event_scope() {
     let _guard = base
         .with_trace_context(TraceContext::from_headers(PARENT, None).unwrap())
         .enter();
-    remote.emit("other", monotelemetry::Fields(&[]));
-    base.emit("local", monotelemetry::Fields(&[]));
+    remote.emit("other", monotelemetry::Body::default);
+    base.emit("local", monotelemetry::Body::default);
     {
         let _inner = Scope::current().with("trace_id", "").enter();
         monotelemetry::event!("explicit");

@@ -175,12 +175,5 @@ fn main() {
         bench("serialize_nested_serde", 200_000, || {
             monotelemetry::event!("query.finished", stats = black_box(&stats));
         });
-        bench("serialize_nested_native", 200_000, || {
-            let stats = black_box(&stats);
-            monotelemetry::event!(
-                "query.finished",
-                stats = { rows: stats.rows, buckets: [stats.buckets[0], stats.buckets[1], stats.buckets[2]] },
-            );
-        });
     }
 }

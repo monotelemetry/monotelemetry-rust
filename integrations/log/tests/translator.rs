@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::borrow::Cow;
+
 use log::Level;
 use log::Log as _;
 use log::kv;
@@ -65,13 +67,19 @@ fn typed_records_respect_native_severity_name_and_context() {
         assert!(translator.enabled(record.metadata()));
         translator.log(&record);
         assert!(log::log_enabled!(target: "db::query", Level::Trace));
-        log::trace!(target: "db::query", "executing");
+        let key = String::from("table");
+        log::trace!(target: "db::query", rows = 7, (key.as_str()) = "orders"; "executing");
     }
-    let events = memory.take();
-    assert_eq!(events.len(), 2);
-    assert_eq!(events[1].source.get_str("component").unwrap(), "db::query");
-    assert_eq!(events[1].body["level"], "trace");
-    let event = &events[0];
+    let [event, query]: [Event; 2] = memory.take().try_into().unwrap();
+    assert_eq!(query.source.get_str("component").unwrap(), "db::query");
+    assert_eq!(query.body["level"], "trace");
+    assert_eq!(query.body["table"], "orders");
+    assert!(
+        query
+            .body
+            .into_iter()
+            .any(|(key, value)| matches!(key, Cow::Borrowed("rows")) && value == 7)
+    );
     assert_eq!(event.name, "log");
     assert_eq!(event.source.get_str("component").unwrap(), "db::pool");
     assert_eq!(event.body["level"], "warn");
@@ -225,4 +233,32 @@ fn filtering_and_formatting_cannot_emit_additional_events() {
     assert_eq!(events[0].body["message"], "pool ready");
     assert_eq!(events[0].body["status"], "ready");
     assert_eq!(events[1].name, "done");
+}
+
+#[test]
+fn failing_formatter_preserves_structured_message() {
+    struct Broken;
+
+    impl std::fmt::Display for Broken {
+        fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            Err(std::fmt::Error)
+        }
+    }
+
+    let memory = Recorder::default();
+    let emitter = Emitter::builder().sink(memory.clone()).build();
+    let _guard = emitter.bind();
+    let fields = [
+        ("message", kv::Value::from(42)),
+        ("level", kv::Value::from("custom")),
+    ];
+    Translator::new().log(
+        &log::Record::builder()
+            .args(format_args!("{Broken}"))
+            .key_values(&fields)
+            .build(),
+    );
+    let events = memory.take();
+    assert_eq!(events[0].body["message"], 42);
+    assert_eq!(events[0].body["level"], "custom");
 }

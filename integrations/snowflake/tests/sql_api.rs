@@ -25,12 +25,11 @@ use axum::http::Uri;
 use axum::response::IntoResponse;
 use axum::response::Redirect;
 use axum::response::Response;
+use monotelemetry::Body;
 use monotelemetry::Context;
 use monotelemetry::Event;
-use monotelemetry::Fields;
 use monotelemetry::Sink;
 use monotelemetry::Timestamp;
-use monotelemetry::Value;
 use monotelemetry_snowflake::SnowflakeConfig;
 use monotelemetry_snowflake::SnowflakeSink;
 use serde_json::Value as Json;
@@ -102,14 +101,14 @@ async fn binds_the_table_and_typed_events_in_one_insert() {
     sink.emit(Event {
         time,
         name: "comment.'posted?".into(),
-        source: Fields(&[
-            ("service", "comments".into()),
-            ("service_version", "v2".into()),
-            ("node", Value::serde(&nested)),
+        source: serde_json::Map::from_iter([
+            ("service".into(), "comments".into()),
+            ("service_version".into(), "v2".into()),
+            ("node".into(), nested.clone()),
         ])
         .into(),
         context: Context::new().with("user_id", "U7").with("post_id", "P42"),
-        body: Fields(&[("mentions", 3.into()), ("nested", Value::serde(&nested))]).into(),
+        body: Body::from([("mentions", 3.into()), ("nested", nested.clone())]),
     });
     sink.clone().emit(event());
     sink.flush().await;

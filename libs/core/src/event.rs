@@ -13,12 +13,11 @@
 // limitations under the License.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::ops::Index;
 use std::ops::IndexMut;
 use std::sync::Arc;
 
-use serde::Deserialize;
 use serde::Serialize;
 use serde::Serializer;
 use serde::ser::SerializeMap as _;
@@ -28,120 +27,6 @@ use smallvec::SmallVec;
 
 use crate::Context;
 use crate::Timestamp;
-use crate::Value;
-
-/// Borrowed key-value pairs for [`Scope::emit`](crate::Scope::emit). When a key repeats, the last
-/// value is recorded.
-///
-/// ```rust
-/// # use monotelemetry_core::{Fields, Value};
-/// let fields = Fields(&[("size_bytes", Value::Uint(4096))]);
-/// assert_eq!(fields.len(), 1);
-/// ```
-#[derive(Clone, Copy, Default)]
-pub struct Fields<'a>(pub &'a [(&'a str, Value<'a>)]);
-
-impl<'a> Fields<'a> {
-    /// Finds the last occurrence of a key.
-    ///
-    /// ```rust
-    /// # use monotelemetry_core::{Fields, Value};
-    /// let fields = Fields(&[("size", Value::Uint(1)), ("size", Value::Uint(2))]);
-    /// assert_eq!(fields.get("size").unwrap().as_u64(), Some(2));
-    /// ```
-    pub fn get(self, key: &str) -> Option<Value<'a>> {
-        self.0
-            .iter()
-            .rev()
-            .find(|(k, _)| *k == key)
-            .map(|(_, v)| *v)
-    }
-
-    /// Visits entries in input order, including duplicates.
-    ///
-    /// ```rust
-    /// # use monotelemetry_core::{Fields, Value};
-    /// let fields = Fields(&[("size", Value::Uint(1)), ("size", Value::Uint(2))]);
-    /// let sizes: Vec<_> = fields.iter().filter_map(|(_, v)| v.as_u64()).collect();
-    /// assert_eq!(sizes, [1, 2]);
-    /// ```
-    pub fn iter(self) -> impl ExactSizeIterator<Item = (&'a str, Value<'a>)> {
-        self.0.iter().copied()
-    }
-
-    /// Visits only the last occurrence of each key, in input order.
-    ///
-    /// ```rust
-    /// # use monotelemetry_core::{Fields, Value};
-    /// let fields = Fields(&[("size", Value::Uint(1)), ("size", Value::Uint(2))]);
-    /// assert_eq!(fields.unique().count(), 1);
-    /// assert_eq!(fields.unique().next().unwrap().1.as_u64(), Some(2));
-    /// ```
-    #[inline]
-    pub fn unique(self) -> impl Iterator<Item = (&'a str, Value<'a>)> {
-        const LINEAR_LIMIT: usize = 16;
-        let shadowed = (self.len() > LINEAR_LIMIT).then(|| self.shadowed());
-        self.0
-            .iter()
-            .enumerate()
-            .filter_map(move |(index, &(key, value))| {
-                let skip = match &shadowed {
-                    Some(mask) => mask[index],
-                    None => self.0[index + 1..].iter().any(|(next, _)| *next == key),
-                };
-                (!skip).then_some((key, value))
-            })
-    }
-
-    #[cold]
-    fn shadowed(self) -> Box<[bool]> {
-        let mut last = HashMap::with_capacity(self.len());
-        let mut mask = vec![false; self.len()];
-        for (index, &(key, _)) in self.0.iter().enumerate() {
-            if let Some(previous) = last.insert(key, index) {
-                mask[previous] = true;
-            }
-        }
-        mask.into_boxed_slice()
-    }
-
-    fn to_map(self) -> serde_json::Map<String, serde_json::Value> {
-        self.unique()
-            .map(|(key, value)| (key.to_owned(), value.to_owned_value()))
-            .collect()
-    }
-
-    /// Counts all entries, including duplicate keys.
-    ///
-    /// ```rust
-    /// # use monotelemetry_core::{Fields, Value};
-    /// let fields = Fields(&[("size", Value::Uint(1)), ("size", Value::Uint(2))]);
-    /// assert_eq!(fields.len(), 2);
-    /// ```
-    pub fn len(self) -> usize {
-        self.0.len()
-    }
-
-    /// Returns whether there are no entries.
-    ///
-    /// ```rust
-    /// # use monotelemetry_core::Fields;
-    /// assert!(Fields(&[]).is_empty());
-    /// ```
-    pub fn is_empty(self) -> bool {
-        self.0.is_empty()
-    }
-}
-
-impl Serialize for Fields<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(None)?;
-        for (key, value) in self.unique() {
-            map.serialize_entry(key, &value)?;
-        }
-        map.end()
-    }
-}
 
 /// Owned JSON fields describing one event. Indexing a missing field panics. Use [`get`](Self::get)
 /// for optional fields.
@@ -152,18 +37,18 @@ impl Serialize for Fields<'_> {
 /// body.insert("size_bytes".into(), 4096.into());
 /// assert_eq!(body["size_bytes"], 4096);
 /// ```
-#[derive(Debug, Clone, Default, Deserialize, Eq)]
-#[serde(from = "Map<String, Json>")]
+#[derive(Debug, Clone, Default, Eq)]
 pub struct Body(SmallVec<[(Cow<'static, str>, Json); 4]>);
 
 impl Body {
-    pub(crate) fn from_static(fields: &[(&'static str, Value<'_>)]) -> Self {
-        Self(
-            fields
-                .iter()
-                .map(|&(key, value)| (Cow::Borrowed(key), value.to_owned_value()))
-                .collect(),
-        )
+    #[inline]
+    pub(crate) fn from_static<const N: usize>(fields: [(Cow<'static, str>, Json); N]) -> Self {
+        let mut body = Self::default();
+        if N > body.0.inline_size() {
+            return Self(SmallVec::from_vec(Vec::from(fields)));
+        }
+        body.0.extend(fields);
+        body
     }
 
     /// Borrows a field, returning `None` for a missing key.
@@ -322,14 +207,31 @@ impl Serialize for Body {
     }
 }
 
-impl From<Fields<'_>> for Body {
-    fn from(fields: Fields<'_>) -> Self {
-        Self(
-            fields
-                .unique()
-                .map(|(k, v)| (Cow::Owned(k.to_owned()), v.to_owned_value()))
-                .collect(),
-        )
+impl<const N: usize> From<[(&'static str, Json); N]> for Body {
+    fn from(fields: [(&'static str, Json); N]) -> Self {
+        fields.into_iter().collect()
+    }
+}
+
+impl<K: Into<Cow<'static, str>>> FromIterator<(K, Json)> for Body {
+    fn from_iter<T: IntoIterator<Item = (K, Json)>>(iter: T) -> Self {
+        let mut body = Self(iter.into_iter().map(|(key, v)| (key.into(), v)).collect());
+        let fields = &mut body.0;
+        if fields.is_sorted_by(|a, b| a.0 < b.0) {
+            return body;
+        }
+        if fields.len() <= 16 {
+            for i in (0..fields.len()).rev() {
+                if fields[i + 1..].iter().any(|(key, _)| *key == fields[i].0) {
+                    fields.remove(i);
+                }
+            }
+            return body;
+        }
+        let mut seen = HashSet::with_capacity(fields.len());
+        let mut keep: Vec<_> = fields.iter().rev().map(|(k, _)| seen.insert(k)).collect();
+        fields.retain(|_| keep.pop().unwrap());
+        body
     }
 }
 
@@ -348,8 +250,7 @@ impl From<Map<String, Json>> for Body {
 /// source.insert("service".into(), "uploads".into());
 /// assert_eq!(source.get_str("service"), Some("uploads"));
 /// ```
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(from = "Map<String, Json>")]
+#[derive(Debug, Clone, Default)]
 pub struct Source {
     fields: Arc<Map<String, Json>>,
     component: Option<Cow<'static, str>>,
@@ -369,22 +270,6 @@ impl Source {
         }
     }
 
-    /// Looks up a configured or automatic field as a borrowed value.
-    ///
-    /// ```rust
-    /// # use monotelemetry_core::Source;
-    /// let mut source = Source::default();
-    /// source.insert("service".into(), "uploads".into());
-    /// assert_eq!(source.get("service").unwrap().as_str(), Some("uploads"));
-    /// ```
-    pub fn get(&self, key: &str) -> Option<Value<'_>> {
-        match key {
-            "component" if self.component.is_some() => self.component.as_deref().map(Value::Str),
-            "code_location" if self.location.is_some() => self.location.as_deref().map(Value::Str),
-            _ => self.fields.get(key).map(Value::from),
-        }
-    }
-
     /// Borrows a string field, returning `None` for missing or non-string values.
     ///
     /// ```rust
@@ -394,7 +279,11 @@ impl Source {
     /// assert_eq!(source.get_str("service"), Some("uploads"));
     /// ```
     pub fn get_str(&self, key: &str) -> Option<&str> {
-        self.get(key)?.as_str()
+        match key {
+            "component" if self.component.is_some() => self.component.as_deref(),
+            "code_location" if self.location.is_some() => self.location.as_deref(),
+            _ => self.fields.get(key)?.as_str(),
+        }
     }
 
     /// Checks both configured and automatic fields.
@@ -406,7 +295,7 @@ impl Source {
     /// assert!(source.contains_key("service"));
     /// ```
     pub fn contains_key(&self, key: &str) -> bool {
-        self.get(key).is_some()
+        self.fields.contains_key(key) || self.callsite().any(|(k, _)| k == key)
     }
 
     /// Yields only automatically captured fields. A configured field with the same name is
@@ -425,21 +314,6 @@ impl Source {
             .map(|v| ("component", v))
             .into_iter()
             .chain(self.location.as_ref().map(|v| ("code_location", v)))
-    }
-
-    /// Yields all configured and automatic fields once each.
-    ///
-    /// ```rust
-    /// # use monotelemetry_core::Source;
-    /// let mut source = Source::default();
-    /// source.insert("service".into(), "uploads".into());
-    /// assert!(source.iter().any(|(key, _)| key == "service"));
-    /// ```
-    pub fn iter(&self) -> impl Iterator<Item = (&str, Value<'_>)> {
-        self.fields
-            .iter()
-            .map(|(k, v)| (k.as_str(), v.into()))
-            .chain(self.callsite().map(|(k, v)| (k, Value::Str(v))))
     }
 
     /// Counts configured and automatic fields together.
@@ -534,12 +408,13 @@ impl Source {
 impl PartialEq for Source {
     fn eq(&self, other: &Self) -> bool {
         self.len() == other.len()
-            && self.iter().all(|(k, v)| {
-                if let Some(text) = v.as_str() {
-                    return other.get_str(k) == Some(text);
-                }
-                self.fields.get(k) == other.fields.get(k)
+            && self.fields.iter().all(|(key, value)| match value {
+                Json::String(text) => other.get_str(key) == Some(text),
+                _ => other.fields.get(key) == Some(value),
             })
+            && self
+                .callsite()
+                .all(|(key, value)| other.get_str(key) == Some(value))
     }
 }
 
@@ -552,12 +427,6 @@ impl From<Map<String, Json>> for Source {
             component: None,
             location: None,
         }
-    }
-}
-
-impl From<Fields<'_>> for Source {
-    fn from(fields: Fields<'_>) -> Self {
-        fields.to_map().into()
     }
 }
 
@@ -602,27 +471,6 @@ pub struct Event {
 }
 
 impl Event {
-    /// Adds a context field without replacing an existing value, including an empty string.
-    ///
-    /// ```rust
-    /// # use monotelemetry_core::{Event, Timestamp, Body, Source, Context};
-    /// # let mut event = Event {
-    /// #     time: Timestamp::now(),
-    /// #     name: "file.uploaded".into(),
-    /// #     body: Body::default(),
-    /// #     source: Source::default(),
-    /// #     context: Context::new(),
-    /// # };
-    /// event.add_context("file_id", "F42");
-    /// event.add_context("file_id", "F43");
-    /// assert_eq!(event.context.get("file_id"), Some("F42"));
-    /// ```
-    pub fn add_context(&mut self, key: &str, value: impl std::fmt::Display) {
-        if self.context.get(key).is_none() {
-            self.context = std::mem::take(&mut self.context).with(key, value);
-        }
-    }
-
     /// Estimates the in-memory size in bytes for queue limits. The encoded size can differ.
     ///
     /// ```rust

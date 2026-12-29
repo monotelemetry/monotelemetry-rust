@@ -66,10 +66,12 @@ monotelemetry-opentelemetry = { workspace = true, features = ["trace"] }
 monotelemetry-poem = { workspace = true }
 monotelemetry-reqwest = { workspace = true }
 monotelemetry-test = { workspace = true }
+opentelemetry_sdk = { workspace = true, features = ["testing"] }
 poem = { workspace = true, features = ["server"] }
 tokio-stream = { workspace = true, features = ["net"] }
 tonic = { workspace = true, features = ["router", "transport"] }
 tonic-health = { workspace = true }
+tracing-subscriber = { workspace = true }
 
 [[example]]
 name = "basic_terminal"

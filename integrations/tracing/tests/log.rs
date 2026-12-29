@@ -197,10 +197,7 @@ fn a_custom_sink_reads_the_same_scalar_types_from_all_three_sources() {
             } else {
                 "db::query"
             };
-            assert_eq!(
-                event.source.get("component").unwrap().as_str(),
-                Some(component)
-            );
+            assert_eq!(event.source.get_str("component"), Some(component));
             assert!(event.body.get("target").is_none());
             assert_eq!(event.body.get("rows").unwrap().as_u64(), Some(7));
             assert_eq!(event.body.get("cached").unwrap().as_bool(), Some(true));

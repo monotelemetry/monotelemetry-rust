@@ -22,7 +22,6 @@ use std::sync::PoisonError;
 use crate::__private::Route;
 use crate::__private::warn;
 use crate::__private::warn_with_detail;
-use crate::__private::write_value;
 use crate::Drain;
 use crate::Event;
 use crate::Scope;
@@ -256,17 +255,15 @@ impl<W: io::Write + Send + 'static> Sink for JsonSink<W> {
     }
 
     fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
-        drain.add(self, |_| {
-            Box::pin(async {
-                let mut writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
-                if let Err(error) = writer.flush() {
-                    warn_with_detail(
-                        "JsonSink",
-                        "flush failed",
-                        format_args!(" ({})", error.kind()),
-                    );
-                }
-            })
+        drain.add(self, |_| async {
+            let mut writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Err(error) = writer.flush() {
+                warn_with_detail(
+                    "JsonSink",
+                    "flush failed",
+                    format_args!(" ({})", error.kind()),
+                );
+            }
         });
     }
 }
@@ -345,12 +342,16 @@ impl TerminalSink {
         };
         for (key, value) in event.body.iter() {
             write_key(line, key);
-            write_value(line, value.into());
+            let _ = serde_json::to_writer(&mut *line, value);
         }
         if self.show_source {
-            for (key, value) in event.source.iter() {
+            for (key, value) in event.source.configured_fields() {
                 write_key(line, key);
-                write_value(line, value);
+                let _ = serde_json::to_writer(&mut *line, value);
+            }
+            for (key, value) in event.source.callsite() {
+                write_key(line, key);
+                let _ = serde_json::to_writer(&mut *line, value.as_ref());
             }
         }
         for (key, value) in event.context.iter() {

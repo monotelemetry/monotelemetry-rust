@@ -15,14 +15,13 @@
 use std::collections::HashMap;
 
 use log::Log as _;
+use monotelemetry::Body;
 use monotelemetry::Emitter;
 use monotelemetry::Event;
-use monotelemetry::Fields;
 use monotelemetry::MapSink;
 use monotelemetry::Scope;
 use monotelemetry::Sink;
 use monotelemetry::TraceContext;
-use monotelemetry::Value;
 use monotelemetry_opentelemetry::OpenTelemetrySink;
 use monotelemetry_opentelemetry::SpanContextSink;
 use monotelemetry_test::Recorder;
@@ -39,6 +38,7 @@ use opentelemetry_sdk::logs::InMemoryLogExporter;
 use opentelemetry_sdk::logs::SdkLogRecord;
 use opentelemetry_sdk::logs::SdkLoggerProvider;
 use opentelemetry_sdk::trace::SdkTracerProvider;
+use serde_json::Value;
 
 fn capture(emit: impl FnOnce(&Scope)) -> Vec<SdkLogRecord> {
     let exporter = InMemoryLogExporter::default();
@@ -354,7 +354,7 @@ fn locations_preserve_drive_letters_and_skip_incomplete_coordinates() {
             .sink(sink.clone())
             .build()
             .scope()
-            .emit("query", Fields::default());
+            .emit("query", Body::default);
     }
     let logs = exporter.get_emitted_logs().unwrap();
     let attrs = attributes(&logs[0].record);
@@ -386,6 +386,11 @@ fn typed_fields_and_trace_context_reach_the_exporter_without_duplicate_keys() {
             .with("trace_flags", "01")
             .with("code.file.path", "shadowed")
             .enter();
+        #[derive(serde::Serialize)]
+        struct Detail {
+            code: u16,
+            buckets: [i16; 4],
+        }
         monotelemetry::event!(
             "checkout.finished",
             message = "processed 2",
@@ -393,7 +398,10 @@ fn typed_fields_and_trace_context_reach_the_exporter_without_duplicate_keys() {
             "code.file.path" = "a.rs",
             "code.line.number" = 4,
             parent_id = "parent",
-            detail = { code: 200, buckets: [-7, 0, 128, 300] }
+            detail = Detail {
+                code: 200,
+                buckets: [-7, 0, 128, 300]
+            }
         );
         monotelemetry::event!(
             "checkout.declined",
@@ -598,10 +606,9 @@ fn direct_emission_uses_the_native_name_and_preserves_invalid_ids_and_large_inte
         ctx.with("trace_id", "00".repeat(16))
             .with("span_id", "22".repeat(8))
             .with("trace_flags", "01")
-            .emit(
-                "db.pool",
-                Fields(&[("total", Value::Uint(u64::MAX)), ("missing", Value::Null)]),
-            );
+            .emit("db.pool", || {
+                Body::from([("total", u64::MAX.into()), ("missing", Value::Null)])
+            });
         {
             let _scope = ctx.enter();
             monotelemetry::event!("db.pool");
@@ -625,14 +632,11 @@ fn direct_emission_uses_the_native_name_and_preserves_invalid_ids_and_large_inte
 #[test]
 fn name_and_callsite_attributes_are_exported_verbatim() {
     let records = capture(|ctx| {
-        let callsite = [("file", "db.rs".into()), ("line", 10.into())];
-        ctx.with("monotelemetry.event.name", "context").emit(
-            "db.pool",
-            Fields(&[
-                ("event.name", "query".into()),
-                ("callsite", Value::Object(&callsite)),
-            ]),
-        );
+        let callsite = serde_json::json!({"file":"db.rs","line":10});
+        ctx.with("monotelemetry.event.name", "context")
+            .emit("db.pool", || {
+                Body::from([("event.name", "query".into()), ("callsite", callsite)])
+            });
     });
     assert_eq!(records[0].event_name(), Some("db.pool"));
     let attrs = attributes(&records[0]);
@@ -654,12 +658,12 @@ fn rewritten_logs_only_export_the_remaining_error_field() {
     impl Sink for Filter {
         fn emit(&self, event: Event) {
             let fields = [
-                ("other", Value::Str("unrelated")),
-                ("err", Value::Str("filtered")),
+                ("other", Value::from("unrelated")),
+                ("err", Value::from("filtered")),
             ];
             for body in [&fields[..], &fields[..1]] {
                 self.0.emit(Event {
-                    body: Fields(body).into(),
+                    body: body.iter().cloned().collect(),
                     ..event.clone()
                 });
             }
@@ -702,7 +706,7 @@ fn rewritten_logs_only_export_the_remaining_error_field() {
 #[test]
 fn an_application_event_named_span_event_keeps_its_own_body() {
     let records = capture(|ctx| {
-        ctx.emit("span.event", Fields(&[("event_name", "user".into())]));
+        ctx.emit("span.event", || Body::from([("event_name", "user".into())]));
     });
     let record = &records[0];
     assert_eq!(record.event_name(), Some("span.event"));

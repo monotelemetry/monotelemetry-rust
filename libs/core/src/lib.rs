@@ -17,7 +17,6 @@
 #![doc = include_str!("../README.md")]
 
 pub use jiff::Timestamp;
-pub use scopes;
 pub use scopes::ScopeGuard;
 pub use scopes::Scoped;
 pub use scopes::ScopedExt;
@@ -27,21 +26,18 @@ pub mod propagation;
 
 #[doc(hidden)]
 pub mod __private {
-    pub use crate::emitter::PendingEvent;
     pub use crate::emitter::SPAN_CONTEXT;
-    pub use crate::emitter::emit_at;
-    pub use crate::emitter::emit_record;
-    pub use crate::emitter::emit_static;
     pub use crate::emitter::event_context;
-    pub use crate::json::write_value;
+    pub use crate::scope::CAPTURE_SPAN;
     pub use crate::scope::Origin;
+    pub use crate::scope::SpanIds;
     pub use crate::scope::current_or_parent;
     pub use crate::scope::origin;
     pub use crate::sink::Route;
     pub use crate::sink::warn;
     pub use crate::sink::warn_with_detail;
-    pub use crate::value::ToValue;
-    pub use crate::value::Wrap;
+    pub use crate::visit::Input;
+    pub use crate::visit::to_json;
 }
 
 mod context;
@@ -55,7 +51,6 @@ pub use self::emitter::SetGlobalEmitterError;
 mod event;
 pub use self::event::Body;
 pub use self::event::Event;
-pub use self::event::Fields;
 pub use self::event::Source;
 
 mod scope;
@@ -66,12 +61,4 @@ pub use self::sink::Drain;
 pub use self::sink::Sink;
 pub use self::sink::TraceIdSink;
 
-mod value;
-pub use self::value::Value;
-pub use self::value::debug;
-pub use self::value::display;
-
 mod visit;
-pub use self::visit::ValueVisitor;
-
-mod json;

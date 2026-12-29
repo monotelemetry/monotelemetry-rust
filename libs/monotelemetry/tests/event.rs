@@ -13,11 +13,11 @@
 // limitations under the License.
 
 use monotelemetry::Emitter;
-use monotelemetry::Fields;
 use monotelemetry::FilterSink;
 use monotelemetry::ScopedExt;
 use monotelemetry::event;
 use monotelemetry_test::Recorder;
+use serde::Serialize;
 use serde_json::json;
 
 #[tokio::test]
@@ -32,13 +32,18 @@ async fn repeated_fields_evaluate_in_order_and_only_the_last_value_is_recorded()
                 id
             };
             let label = String::from("file");
-            event!("upload",
+            event!(
+                "upload",
                 attempt = step(1),
-                label,
-                items = [
-                    [{r#type: step(2), "type": step(3), parts: [false, [{k: 1, k: 2}]]}],
-                    [async { tokio::task::yield_now().await; 42 }.await],
-                ],
+                label = &label,
+                items = (
+                    [json!({"type": step(2), "type": step(3), "parts": [false, [{"k": 2}]]})],
+                    [async {
+                        tokio::task::yield_now().await;
+                        42
+                    }
+                    .await],
+                ),
                 "attem\u{70}t" = step(4),
             );
             assert_eq!(label, "file");
@@ -69,21 +74,26 @@ async fn repeated_fields_evaluate_in_order_and_only_the_last_value_is_recorded()
 }
 
 #[test]
-fn array_items_do_not_consume_the_callers_macro_recursion_limit() {
+fn capture_moves_strings_and_borrows_other_values() {
+    #[derive(Serialize)]
+    struct Stats {
+        rows: u64,
+    }
     let records = Recorder::default();
     let app = Emitter::builder().sink(records.clone()).build();
-    event!(app, "batch", items = [
-        {id: 1, value: 1}, {id: 2, value: 2}, {id: 3, value: 3},
-        {id: 4, value: 4}, {id: 5, value: 5}, {id: 6, value: 6},
-        {id: 7, value: 7}, {id: 8, value: 8}, {id: 9, value: 9},
-        {id: 10, value: 10}, {id: 11, value: 11}, {id: 12, value: 12},
-        {id: 13, value: 13}, {id: 14, value: 14}, {id: 15, value: 15},
-        {id: 16, value: 16}, {id: 17, value: 17}, {id: 18, value: 18},
-    ]);
-    let events = records.take();
-    let items = events[0].body["items"].as_array().unwrap();
-    assert_eq!(items.len(), 18);
-    assert_eq!(items[17], json!({"id":18, "value":18}));
+    let name = String::from("orders");
+    let buffer = name.as_ptr();
+    let mut path = String::from("uploads/42");
+    let stats = Stats { rows: 7 };
+    event!(app, "query", name, path = &path, stats);
+    path.clear();
+
+    let body = records.take().pop().unwrap().body;
+    assert_eq!(body["name"].as_str().unwrap().as_ptr(), buffer);
+    assert_eq!(
+        json!(body),
+        json!({"name": "orders", "path": "uploads/42", "stats": {"rows": stats.rows}})
+    );
 }
 
 #[test]
@@ -101,7 +111,7 @@ fn runtime_names_select_sinks_before_body_evaluation() {
         event!(name: format!("cache.{result}"), name = { seen.push(result); result });
     }
     event!(app, name: String::from("cache.miss"), cache = "memory");
-    scope.emit(String::from("cache.miss"), Fields::default());
+    scope.emit(String::from("cache.miss"), monotelemetry::Body::default);
 
     assert_eq!(seen, ["miss"]);
     let events = records.take();

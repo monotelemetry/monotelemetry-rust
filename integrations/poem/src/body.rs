@@ -59,9 +59,9 @@ impl<B: http_body::Body> http_body::Body for ScopedBody<B> {
 }
 
 impl<B> ScopedBody<B> {
-    pub(crate) fn new(scope: &Scope, body: B) -> Self {
+    pub fn new(scope: Scope, body: B) -> Self {
         Self {
-            scope: scope.clone(),
+            scope,
             inner: Some(body),
         }
     }

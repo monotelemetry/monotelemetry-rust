@@ -22,6 +22,7 @@ use axum::http::Uri;
 use axum::routing::post;
 use monotelemetry::Emitter;
 use monotelemetry::MapSink;
+use monotelemetry::Sink as _;
 use monotelemetry_scopedb::QueueConfig;
 use monotelemetry_scopedb::ScopeDBSink;
 use monotelemetry_scopedb::scopedb_client::CatalogTable;

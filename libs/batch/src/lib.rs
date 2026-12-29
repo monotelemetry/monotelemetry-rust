@@ -189,46 +189,23 @@ impl Batch {
         })?;
         Ok(Self(state))
     }
-
-    /// Waits for previously queued batches to finish their write attempts. The queue stays open.
-    ///
-    /// ```rust
-    /// async fn checkpoint(output: &monotelemetry_batch::Batch) {
-    ///     output.flush().await;
-    /// }
-    /// ```
-    pub async fn flush(&self) {
-        let queue = self.0.queue.lock().unwrap().sender.clone();
-        let Some(queue) = queue else { return };
-        let (reply, result) = oneshot::channel();
-        if queue.into_send_async(Message::Flush(reply)).await.is_err() || result.await.is_err() {
-            warn(
-                self.0.name,
-                "writer stopped before finishing pending writes",
-            );
-        }
-    }
-
-    /// Closes the queue for all clones and waits for pending writes. No prior flush is needed.
-    ///
-    /// ```rust
-    /// async fn finish(output: &monotelemetry_batch::Batch) {
-    ///     output.shutdown().await;
-    /// }
-    /// ```
-    pub async fn shutdown(&self) {
-        self.0.queue.lock().unwrap().sender.take();
-        let _ = self.0.finished.clone().changed().await;
-    }
 }
 
 impl Sink for Batch {
     fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
-        drain.add(self.0.as_ref(), |shutdown| {
+        let state = self.0.as_ref();
+        drain.add(state, |shutdown| async move {
             if shutdown {
-                Box::pin(self.shutdown())
-            } else {
-                Box::pin(self.flush())
+                state.queue.lock().unwrap().sender.take();
+                let _ = state.finished.clone().changed().await;
+                return;
+            }
+            let queue = state.queue.lock().unwrap().sender.clone();
+            let Some(queue) = queue else { return };
+            let (reply, result) = oneshot::channel();
+            if queue.into_send_async(Message::Flush(reply)).await.is_err() || result.await.is_err()
+            {
+                warn(state.name, "writer stopped before finishing pending writes");
             }
         });
     }

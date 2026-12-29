@@ -289,17 +289,21 @@ fn instrumented_work_inherits_scope_when_no_local_scope_is_bound() {
             tracing::info!("disabled");
         }
         tracing::info!(parent: None, "detached");
+        let detached = tracing::info_span!(parent: None, "detached", rows = tracing::field::Empty);
         let _scope = emitter.scope().with("request_id", "R2").enter();
         tracing::info!("local");
+        detached.record("rows", 42);
+        tracing::info!(parent: &detached, "finished");
     });
     let events = memory.take();
-    assert_eq!(events.len(), 4);
+    assert_eq!(events.len(), 5);
     for (index, event) in events.iter().enumerate() {
-        let expected = if index == 1 { "R2" } else { "R1" };
+        let expected = if matches!(index, 1 | 2) { "R2" } else { "R1" };
         assert_eq!(event.context.get("request_id"), Some(expected));
     }
     assert_eq!(events[0].body["message"], "slow query");
     assert_eq!(events[1].body["message"], "local");
+    assert_eq!(events[2].body["rows"], 42);
 }
 
 #[test]
@@ -379,4 +383,26 @@ fn suppressed_span_updates_clear_stale_values_without_formatting() {
     );
     assert_eq!(events[0].body["keep"], "yes");
     assert!(!events[0].body.contains_key("order"));
+}
+
+#[test]
+fn failing_formatter_does_not_discard_other_fields() {
+    struct Broken;
+
+    impl fmt::Debug for Broken {
+        fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
+            Err(fmt::Error)
+        }
+    }
+
+    let memory = Recorder::default();
+    let emitter = Emitter::builder().sink(memory.clone()).build();
+    let _guard = emitter.bind();
+    with_default(registry().with(Translator::new().layer()), || {
+        tracing::info!(bad = ?Broken, large = u128::MAX, small = -1_i128);
+    });
+    let events = memory.take();
+    assert!(events[0].body["bad"].is_null());
+    assert_eq!(events[0].body["large"], u128::MAX.to_string());
+    assert_eq!(events[0].body["small"], -1);
 }

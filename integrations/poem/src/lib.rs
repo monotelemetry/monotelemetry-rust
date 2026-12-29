@@ -85,7 +85,7 @@ impl Propagator {
 #[derive(Clone)]
 pub struct ScopedEndpoint<E> {
     inner: E,
-    propagator: Propagator,
+    local: Scope,
 }
 
 impl<E: Endpoint> Middleware<E> for Propagator {
@@ -94,7 +94,7 @@ impl<E: Endpoint> Middleware<E> for Propagator {
     fn transform(&self, inner: E) -> Self::Output {
         ScopedEndpoint {
             inner,
-            propagator: self.clone(),
+            local: self.local.clone(),
         }
     }
 }
@@ -104,14 +104,14 @@ impl<E: Endpoint> Endpoint for ScopedEndpoint<E> {
 
     async fn call(&self, request: Request) -> Result<Response> {
         let headers = request.headers();
-        let scope = propagation::extract(&self.propagator.local, |name| {
+        let scope = propagation::extract(&self.local, |name| {
             headers.get_all(name).into_iter().map(HeaderValue::as_bytes)
         });
         async {
             let response = self.inner.call(request).await?.into_response();
             let response: http::Response<_> = response.into();
             Ok(response
-                .map(|body| ScopedBody::new(&Scope::current(), body))
+                .map(|body| ScopedBody::new(Scope::current(), body))
                 .into())
         }
         .in_scope(scope)

@@ -16,6 +16,7 @@ use std::env;
 use std::time::Duration;
 
 use monotelemetry::Emitter;
+use monotelemetry::Sink as _;
 use monotelemetry::Timestamp;
 use monotelemetry_clickhouse::ClickHouseSink;
 use monotelemetry_clickhouse::clickhouse::Client;
@@ -59,7 +60,7 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
             tags = ["a", "中文"],
             stats,
             ids = [u64::MAX, 7],
-            mixed = [false, "true", 1],
+            mixed = (false, "true", 1),
             day = "2026-09-10",
             code = "007",
             missing = None::<u32>

@@ -15,6 +15,8 @@
 use monotelemetry::Emitter;
 use monotelemetry::Scope;
 use monotelemetry::event;
+use monotelemetry_opentelemetry::OpenTelemetrySink;
+use monotelemetry_opentelemetry::SpanContextSink;
 use monotelemetry_opentelemetry::SpanEvents;
 use monotelemetry_opentelemetry::opentelemetry::Context;
 use monotelemetry_opentelemetry::opentelemetry::trace::Span as _;
@@ -24,6 +26,9 @@ use monotelemetry_opentelemetry::opentelemetry::trace::TracerProvider as _;
 use monotelemetry_opentelemetry::opentelemetry_sdk::trace::Sampler;
 use monotelemetry_opentelemetry::opentelemetry_sdk::trace::SdkTracerProvider;
 use monotelemetry_test::Recorder;
+use opentelemetry_sdk::logs::InMemoryLogExporter;
+use opentelemetry_sdk::logs::SdkLoggerProvider;
+use tracing_subscriber::layer::SubscriberExt as _;
 
 #[test]
 fn native_events_and_logs_follow_the_current_unsampled_span() {
@@ -89,4 +94,63 @@ fn native_events_and_logs_follow_the_current_unsampled_span() {
     assert_eq!(events[4].context.get("span_id"), None);
     assert_eq!(events[5].name, "span");
     assert_eq!(events[7].context, Scope::current().context());
+}
+
+#[test]
+fn tracing_spans_keep_their_original_otel_context_when_closed_elsewhere() {
+    let subscriber =
+        tracing_subscriber::registry().with(monotelemetry_tracing::Translator::new().layer());
+    let _subscriber = tracing::subscriber::set_default(subscriber);
+    let exporter = InMemoryLogExporter::default();
+    let logs = SdkLoggerProvider::builder()
+        .with_simple_exporter(exporter.clone())
+        .build();
+    let records = Recorder::default();
+    let app = Emitter::builder()
+        .sink(SpanContextSink::new(records.clone()))
+        .sink(OpenTelemetrySink::new(logs.clone()))
+        .build();
+    let _scope = app.scope().enter();
+    let provider = SdkTracerProvider::builder().build();
+    let tracer = provider.tracer("storage");
+    let detached = tracing::info_span!("detached");
+    let (first, moved, unbound) = tracer.in_span("first", |cx| {
+        let first = cx.span().span_context().clone();
+        (
+            first,
+            tracing::info_span!("read"),
+            tracing::info_span!("write"),
+        )
+    });
+    let second = tracer.in_span("second", |cx| {
+        drop(moved);
+        drop(detached);
+        event!("still.in.second");
+        cx.span().span_context().clone()
+    });
+    std::thread::spawn(move || drop(unbound)).join().unwrap();
+
+    let events = records.take();
+    let rows = exporter.get_emitted_logs().unwrap();
+    assert_eq!(rows.len(), 4);
+    assert_eq!(events.len(), 4);
+    for (index, span) in [(0, &first), (2, &second), (3, &first)] {
+        let ctx = &events[index].context;
+        assert_eq!(
+            ctx.get("trace_id"),
+            Some(span.trace_id().to_string().as_str())
+        );
+        assert_eq!(
+            ctx.get("span_id"),
+            Some(span.span_id().to_string().as_str())
+        );
+        let linked = rows[index].record.trace_context().unwrap();
+        assert_eq!(linked.trace_id, span.trace_id());
+        assert_eq!(linked.span_id, span.span_id());
+        assert_eq!(linked.trace_flags, Some(span.trace_flags()));
+    }
+    assert!(events[1].context.is_empty());
+    assert!(rows[1].record.trace_context().is_none());
+    provider.shutdown().unwrap();
+    logs.shutdown().unwrap();
 }
