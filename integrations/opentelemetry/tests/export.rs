@@ -15,15 +15,15 @@
 use std::collections::HashMap;
 
 use log::Log as _;
+use monotelemetry::Body;
 use monotelemetry::Emitter;
 use monotelemetry::Event;
-use monotelemetry::Fields;
 use monotelemetry::MapSink;
 use monotelemetry::Scope;
 use monotelemetry::Sink;
 use monotelemetry::TraceContext;
-use monotelemetry::Value;
 use monotelemetry_opentelemetry::OpenTelemetrySink;
+use monotelemetry_opentelemetry::SpanContextSink;
 use monotelemetry_test::Recorder;
 use opentelemetry::InstrumentationScope;
 use opentelemetry::Key;
@@ -38,6 +38,7 @@ use opentelemetry_sdk::logs::InMemoryLogExporter;
 use opentelemetry_sdk::logs::SdkLogRecord;
 use opentelemetry_sdk::logs::SdkLoggerProvider;
 use opentelemetry_sdk::trace::SdkTracerProvider;
+use serde_json::Value;
 
 fn capture(emit: impl FnOnce(&Scope)) -> Vec<SdkLogRecord> {
     let exporter = InMemoryLogExporter::default();
@@ -353,7 +354,7 @@ fn locations_preserve_drive_letters_and_skip_incomplete_coordinates() {
             .sink(sink.clone())
             .build()
             .scope()
-            .emit("query", Fields::default());
+            .emit("query", Body::default);
     }
     let logs = exporter.get_emitted_logs().unwrap();
     let attrs = attributes(&logs[0].record);
@@ -385,6 +386,11 @@ fn typed_fields_and_trace_context_reach_the_exporter_without_duplicate_keys() {
             .with("trace_flags", "01")
             .with("code.file.path", "shadowed")
             .enter();
+        #[derive(serde::Serialize)]
+        struct Detail {
+            code: u16,
+            buckets: [i16; 4],
+        }
         monotelemetry::event!(
             "checkout.finished",
             message = "processed 2",
@@ -392,7 +398,10 @@ fn typed_fields_and_trace_context_reach_the_exporter_without_duplicate_keys() {
             "code.file.path" = "a.rs",
             "code.line.number" = 4,
             parent_id = "parent",
-            detail = { code: 200, buckets: [-7, 0, 128, 300] }
+            detail = Detail {
+                code: 200,
+                buckets: [-7, 0, 128, 300]
+            }
         );
         monotelemetry::event!(
             "checkout.declined",
@@ -441,6 +450,22 @@ fn typed_fields_and_trace_context_reach_the_exporter_without_duplicate_keys() {
         assert_eq!(body["code.file.path"], AnyValue::from("a.rs"));
         assert_eq!(body["code.line.number"], AnyValue::Int(4));
         assert_eq!(body["detail"], detail);
+    }
+}
+
+#[test]
+fn runtime_event_names_keep_their_body_and_static_names_fill_event_name() {
+    let records = capture(|ctx| {
+        let _scope = ctx.enter();
+        let name = "cache.miss";
+        monotelemetry::event!(name: name);
+        monotelemetry::event!(name: name.to_owned());
+    });
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0].event_name(), Some("cache.miss"));
+    assert_eq!(records[1].event_name(), None);
+    for record in records {
+        assert_eq!(record.body(), Some(&AnyValue::from("cache.miss")));
     }
 }
 
@@ -581,10 +606,9 @@ fn direct_emission_uses_the_native_name_and_preserves_invalid_ids_and_large_inte
         ctx.with("trace_id", "00".repeat(16))
             .with("span_id", "22".repeat(8))
             .with("trace_flags", "01")
-            .emit(
-                "db.pool",
-                Fields(&[("total", Value::Uint(u64::MAX)), ("missing", Value::Null)]),
-            );
+            .emit("db.pool", || {
+                Body::from([("total", u64::MAX.into()), ("missing", Value::Null)])
+            });
         {
             let _scope = ctx.enter();
             monotelemetry::event!("db.pool");
@@ -608,14 +632,11 @@ fn direct_emission_uses_the_native_name_and_preserves_invalid_ids_and_large_inte
 #[test]
 fn name_and_callsite_attributes_are_exported_verbatim() {
     let records = capture(|ctx| {
-        let callsite = [("file", "db.rs".into()), ("line", 10.into())];
-        ctx.with("monotelemetry.event.name", "context").emit(
-            "db.pool",
-            Fields(&[
-                ("event.name", "query".into()),
-                ("callsite", Value::Object(&callsite)),
-            ]),
-        );
+        let callsite = serde_json::json!({"file":"db.rs","line":10});
+        ctx.with("monotelemetry.event.name", "context")
+            .emit("db.pool", || {
+                Body::from([("event.name", "query".into()), ("callsite", callsite)])
+            });
     });
     assert_eq!(records[0].event_name(), Some("db.pool"));
     let attrs = attributes(&records[0]);
@@ -637,12 +658,12 @@ fn rewritten_logs_only_export_the_remaining_error_field() {
     impl Sink for Filter {
         fn emit(&self, event: Event) {
             let fields = [
-                ("other", Value::Str("unrelated")),
-                ("err", Value::Str("filtered")),
+                ("other", Value::from("unrelated")),
+                ("err", Value::from("filtered")),
             ];
             for body in [&fields[..], &fields[..1]] {
                 self.0.emit(Event {
-                    body: Fields(body).into(),
+                    body: body.iter().cloned().collect(),
                     ..event.clone()
                 });
             }
@@ -685,7 +706,7 @@ fn rewritten_logs_only_export_the_remaining_error_field() {
 #[test]
 fn an_application_event_named_span_event_keeps_its_own_body() {
     let records = capture(|ctx| {
-        ctx.emit("span.event", Fields(&[("event_name", "user".into())]));
+        ctx.emit("span.event", || Body::from([("event_name", "user".into())]));
     });
     let record = &records[0];
     assert_eq!(record.event_name(), Some("span.event"));
@@ -701,7 +722,7 @@ fn mapping_preserves_literal_names_for_opentelemetry() {
         .build();
     let sink = MapSink::new(OpenTelemetrySink::new(provider), |mut event| {
         if event.name == "internal" {
-            event.name = "public";
+            event.name = "public".into();
         }
         event
     });
@@ -714,10 +735,41 @@ fn mapping_preserves_literal_names_for_opentelemetry() {
 }
 
 #[test]
-fn trace_id_sinks_fill_missing_ids_in_delivery_order() {
+fn span_context_fills_only_compatible_ids() {
+    let output = Recorder::default();
+    let app = Emitter::builder()
+        .sink(SpanContextSink::new(output.clone()))
+        .build();
+    let provider = SdkTracerProvider::builder().build();
+    let span = provider.tracer("app").start("job");
+    let ids = span.span_context();
+    let empty = monotelemetry::Context::new();
+    let trace = empty.clone().with("trace_id", ids.trace_id());
+    let span_only = empty.clone().with("span_id", ids.span_id());
+    let pair = trace.clone().with("span_id", ids.span_id());
+    let _active = opentelemetry::Context::current_with_span(span).attach();
+    for fields in [empty.clone(), trace, span_only, pair.clone()] {
+        let _scope = app.scope().with_context(fields).enter();
+        monotelemetry::event!("job.started");
+        assert_eq!(output.take()[0].context, pair);
+    }
+    for fields in [
+        empty.clone().with("trace_id", "other"),
+        empty.clone().with("span_id", ""),
+        pair.with("span_id", "other"),
+    ] {
+        let _scope = app.scope().with_context(fields.clone()).enter();
+        monotelemetry::event!("job.started");
+        assert_eq!(output.take()[0].context, fields);
+    }
+}
+
+#[test]
+fn incoming_and_active_ids_follow_wrapper_order() {
     let provider = SdkTracerProvider::builder().build();
     let span = provider.tracer("app").start("job");
     let local = span.span_context().trace_id().to_string();
+    let id = span.span_context().span_id().to_string();
     let _active = opentelemetry::Context::current_with_span(span).attach();
     let parent = "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01";
     let remote = TraceContext::from_headers(parent, None).unwrap();
@@ -726,29 +778,43 @@ fn trace_id_sinks_fill_missing_ids_in_delivery_order() {
     let otel = Recorder::default();
     let app = Emitter::builder()
         .sink(plain.clone())
-        .sink(monotelemetry::TraceIdSink::new(
-            monotelemetry_opentelemetry::TraceIdSink::new(mtel.clone()),
-        ))
-        .sink(monotelemetry_opentelemetry::TraceIdSink::new(
-            monotelemetry::TraceIdSink::new(otel.clone()),
-        ))
+        .sink(monotelemetry::TraceIdSink::new(SpanContextSink::new(
+            mtel.clone(),
+        )))
+        .sink(SpanContextSink::new(monotelemetry::TraceIdSink::new(
+            otel.clone(),
+        )))
         .build();
     let _guard = app.bind();
     monotelemetry::event!("scheduled");
     let _scope = Scope::current().with_trace_context(remote).enter();
     monotelemetry::event!("received");
+    {
+        let _guard = Scope::current().with("span_id", "other").enter();
+        monotelemetry::event!("conflicting");
+    }
+    {
+        let _guard = Scope::current().with("span_id", &id).enter();
+        monotelemetry::event!("matching");
+    }
     let _empty = Scope::current().with("trace_id", "").enter();
     monotelemetry::event!("explicit");
+    let pair = (Some(local.as_str()), Some(id.as_str()));
+    let explicit = (Some(""), None);
+    let other = (None, Some("other"));
+    let matching = (None, Some(id.as_str()));
+    let missing = (None, None);
+    let incoming = (Some(&parent[3..35]), None);
     for (sink, expected) in [
-        (plain, [None, None, Some("")]),
-        (mtel, [Some(local.as_str()), Some(&parent[3..35]), Some("")]),
-        (otel, [Some(local.as_str()), Some(local.as_str()), Some("")]),
+        (plain, [missing, missing, other, matching, explicit]),
+        (mtel, [pair, incoming, other, pair, explicit]),
+        (otel, [pair, pair, other, pair, explicit]),
     ] {
         let events = sink.take();
         assert_eq!(
             events
                 .iter()
-                .map(|e| e.context.get("trace_id"))
+                .map(|e| (e.context.get("trace_id"), e.context.get("span_id")))
                 .collect::<Vec<_>>(),
             expected
         );

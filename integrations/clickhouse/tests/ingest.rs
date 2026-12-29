@@ -24,6 +24,7 @@ use axum::http::StatusCode;
 use axum::http::Uri;
 use axum::routing::post;
 use monotelemetry::Emitter;
+use monotelemetry::Sink as _;
 use monotelemetry_clickhouse::ClickHouseSink;
 use monotelemetry_clickhouse::clickhouse::Client;
 use monotelemetry_clickhouse::clickhouse::Compression;
@@ -81,7 +82,11 @@ async fn writes_typed_rows_with_credentials_only_in_headers() {
         .with("user_id", "U7");
     {
         let _scope = scope.enter();
-        monotelemetry::event!("comment.posted", mentions = 2, flags = { public: true });
+        monotelemetry::event!(
+            "comment.posted",
+            mentions = 2,
+            flags = serde_json::json!({"public":true})
+        );
         monotelemetry::event!(
             "comment.ranked",
             ids = [u64::MAX, 7],

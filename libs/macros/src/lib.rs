@@ -30,6 +30,7 @@ use syn::ext::IdentExt;
 use syn::parse::ParseStream;
 use syn::parse_macro_input;
 use syn::parse2;
+use syn::punctuated::Punctuated;
 
 mod event;
 mod scope;
@@ -42,36 +43,57 @@ fn sdk() -> proc_macro2::TokenStream {
     quote!(::monotelemetry)
 }
 
-fn key(input: ParseStream) -> Result<(LitStr, Option<Expr>)> {
-    if input.peek(LitStr) {
-        return Ok((input.parse()?, None));
-    }
-    let name = input.call(Ident::parse_any)?;
-    let key = LitStr::new(&name.unraw().to_string(), name.span());
-    if input.is_empty() || input.peek(Token![,]) {
-        return Ok((key, Some(parse2(quote!(#name))?)));
-    }
-    Ok((key, None))
+fn parse_fields(input: ParseStream) -> Result<Punctuated<(LitStr, Expr), Token![,]>> {
+    input.parse_terminated(
+        |input| {
+            let key = if input.peek(LitStr) {
+                input.parse()?
+            } else {
+                let ident = input.call(Ident::parse_any)?;
+                let key = LitStr::new(&ident.unraw().to_string(), ident.span());
+                if input.is_empty() || input.peek(Token![,]) {
+                    return Ok((key, parse2(quote!(#ident))?));
+                }
+                key
+            };
+            input.parse::<Token![=]>()?;
+            Ok((key, input.parse()?))
+        },
+        Token![,],
+    )
 }
 
 /// Records an event with the current context and call site.
 ///
-/// Use a string literal for the name. Body fields accept `key = value`, a
-/// variable shorthand, or a quoted key. Nested objects use `key: value`.
-/// Fields are evaluated once in source order. Within each object only
-/// the last value of a repeated key is recorded.
+/// Use a string literal or `name: expression` for the event name.
+///
+/// Body fields accept `key = value`, a variable
+/// shorthand, or a quoted key. Values are Rust expressions that implement
+/// `serde::Serialize`. Each expression is evaluated once in source order. Only the
+/// last value of a repeated key is recorded.
+///
+/// A `String` moves into the event. Use `name = &name` to keep using the original.
+/// Other serializable values are borrowed during capture.
 ///
 /// An explicit `Emitter` takes precedence over the local emitter and then
 /// the process default. If no emitter is available or every sink rejects
 /// the name, body expressions are skipped. Keep side effects outside the macro.
 ///
 /// ```rust
-/// use monotelemetry::{Emitter, Scope, TerminalSink, event};
+/// use monotelemetry::Emitter;
+/// use monotelemetry::Scope;
+/// use monotelemetry::TerminalSink;
+/// use monotelemetry::event;
 ///
 /// monotelemetry::init("uploads", TerminalSink::new())?;
 /// let _file = Scope::current().with("file_id", "F42").enter();
 /// let size_bytes = 4096;
-/// event!("file.uploaded", size_bytes, content = { type: "pdf", page_count: 3 });
+/// event!(
+///     "file.uploaded",
+///     size_bytes,
+///     content_type = "pdf",
+///     page_count = 3
+/// );
 ///
 /// let indexer = Emitter::builder().sink(TerminalSink::new()).build();
 /// event!(indexer, "file.indexed", "index.tags" = ["pdf", "public"]);

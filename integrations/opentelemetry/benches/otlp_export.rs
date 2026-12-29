@@ -163,16 +163,6 @@ fn main() {
                 seq
             );
         });
-        bench(&provider, &received, "nested_native", |seq| {
-            let detail = black_box(&detail);
-            let [a, b, c, d] = detail.buckets;
-            monotelemetry::event!(
-                "checkout.finished",
-                detail = { code: detail.code, route: detail.route, buckets: [a, b, c, d] },
-                duration_s = black_box(0.018),
-                seq,
-            );
-        });
     }
     provider.shutdown().unwrap();
     collector.join().unwrap();

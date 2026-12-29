@@ -16,13 +16,12 @@ use std::io;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
+use monotelemetry::Body;
 use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::Event;
-use monotelemetry::Fields;
 use monotelemetry::FilterSink;
 use monotelemetry::Sink;
-use monotelemetry::Value;
 use monotelemetry_duckdb::DuckDBSink;
 use monotelemetry_duckdb::duckdb::Connection;
 use serde_json::json;
@@ -41,17 +40,17 @@ async fn preserves_typed_events_and_supports_field_queries() {
     });
     let event = Event {
         time: "2026-03-12T09:30:00.123456789Z".parse().unwrap(),
-        name: "comment.posted",
-        source: Fields(&[
-            ("service", "comments".into()),
-            ("service_version", "1.0".into()),
-            ("node", Value::serde(&stats)),
+        name: "comment.posted".into(),
+        source: serde_json::Map::from_iter([
+            ("service".into(), "comments".into()),
+            ("service_version".into(), "1.0".into()),
+            ("node".into(), stats.clone()),
         ])
         .into(),
         context: Context::default()
             .with("user_id", "U1")
             .with("post_id", "P42"),
-        body: Fields(&[("mentions", Value::Int(2)), ("stats", Value::serde(&stats))]).into(),
+        body: Body::from([("mentions", 2.into()), ("stats", stats.clone())]),
     };
     sink.emit(event.clone());
     sink.flush().await;

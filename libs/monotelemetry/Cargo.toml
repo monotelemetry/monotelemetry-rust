@@ -44,7 +44,9 @@ serde_json = { workspace = true }
 async-trait = { workspace = true }
 baggage = { workspace = true }
 monotelemetry-test = { workspace = true }
+scopes = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true, features = ["raw_value"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync"] }
 tokio-stream = { workspace = true }
 tracing = { workspace = true, features = ["attributes"] }

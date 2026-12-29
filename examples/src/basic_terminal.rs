@@ -47,7 +47,7 @@ fn main() {
     event!(
         "storage.retry",
         attempt = 1,
-        error = { type: "Timeout", retryable: true },
+        error = serde_json::json!({"type": "Timeout", "retryable": true}),
     );
     let stats = Stats {
         rows: 1024,
@@ -58,6 +58,6 @@ fn main() {
         outcome = "ok",
         duration_s = started.elapsed().as_secs_f64(),
         stats,
-        http = { method: "GET", status: 200u16 },
+        http = serde_json::json!({"method": "GET", "status": 200u16}),
     );
 }

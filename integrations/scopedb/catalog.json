@@ -3,8 +3,10 @@
   "columns": [
     { "name": "time", "data_type": "timestamp" },
     { "name": "name", "data_type": "string" },
-    { "name": "body", "data_type": "object" },
-    { "name": "source", "data_type": "object" },
-    { "name": "context", "data_type": "object" }
-  ]
+    { "name": "body", "data_type": "object", "indexes": [{ "type": "search" }] },
+    { "name": "source", "data_type": "object", "indexes": [{ "type": "search" }] },
+    { "name": "context", "data_type": "object", "indexes": [{ "type": "search" }] }
+  ],
+  "partition_by": ["floor(time, 24, 'hour')"],
+  "cluster_by": ["name", "time"]
 }

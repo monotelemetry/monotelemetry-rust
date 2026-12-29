@@ -85,8 +85,7 @@ impl Propagator {
     /// ```
     pub fn server_layer(&self) -> PropagationLayer {
         PropagationLayer {
-            propagator: self.clone(),
-            server: true,
+            base: Some(self.local.clone()),
         }
     }
 
@@ -100,10 +99,7 @@ impl Propagator {
     /// let services = ServiceBuilder::new().layer(propagate().client_layer());
     /// ```
     pub fn client_layer(&self) -> PropagationLayer {
-        PropagationLayer {
-            propagator: Self::default(),
-            server: false,
-        }
+        PropagationLayer { base: None }
     }
 
     /// Merges missing Baggage fields into an outgoing request and preserves explicit trace headers.
@@ -118,24 +114,18 @@ impl Propagator {
     /// assert_eq!(request.headers()["baggage"], "file_id=F42");
     /// ```
     pub fn inject_request<B>(&self, request: &mut Request<B>) {
-        self.inject(request.headers_mut(), &Scope::current());
+        inject(&Scope::current(), request.headers_mut());
     }
+}
 
-    fn extract(&self, headers: &HeaderMap) -> Scope {
-        propagation::extract(&self.local, |name| {
-            headers.get_all(name).into_iter().map(HeaderValue::as_bytes)
-        })
-    }
-
-    fn inject(&self, headers: &mut HeaderMap, scope: &Scope) {
-        let outgoing = propagation::inject(scope, |name| {
-            headers.get_all(name).into_iter().map(HeaderValue::as_bytes)
-        });
-        for (name, value, sensitive) in outgoing.iter() {
-            let mut value = HeaderValue::try_from(value).unwrap();
-            value.set_sensitive(sensitive);
-            headers.insert(name, value);
-        }
+fn inject(scope: &Scope, headers: &mut HeaderMap) {
+    let outgoing = propagation::inject(scope, |name| {
+        headers.get_all(name).into_iter().map(HeaderValue::as_bytes)
+    });
+    for (name, value, sensitive) in outgoing.iter() {
+        let mut value = HeaderValue::try_from(value).unwrap();
+        value.set_sensitive(sensitive);
+        headers.insert(name, value);
     }
 }
 
@@ -149,8 +139,7 @@ impl Propagator {
 /// ```
 #[derive(Clone)]
 pub struct PropagationLayer {
-    propagator: Propagator,
-    server: bool,
+    base: Option<Scope>,
 }
 
 impl<S> Layer<S> for PropagationLayer {
@@ -159,7 +148,7 @@ impl<S> Layer<S> for PropagationLayer {
     fn layer(&self, inner: S) -> Self::Service {
         PropagationService {
             inner,
-            layer: self.clone(),
+            base: self.base.clone(),
         }
     }
 }
@@ -178,7 +167,7 @@ impl<S> Layer<S> for PropagationLayer {
 #[derive(Clone)]
 pub struct PropagationService<S> {
     inner: S,
-    layer: PropagationLayer,
+    base: Option<Scope>,
 }
 
 impl<S, B, R> Service<Request<B>> for PropagationService<S>
@@ -195,13 +184,18 @@ where
     }
 
     fn call(&mut self, mut request: Request<B>) -> Self::Future {
-        let propagator = &self.layer.propagator;
-        let scope = if self.layer.server {
-            propagator.extract(request.headers())
-        } else {
-            let scope = Scope::current();
-            propagator.inject(request.headers_mut(), &scope);
-            scope
+        let scope = match &self.base {
+            Some(base) => {
+                let headers = request.headers();
+                propagation::extract(base, |name| {
+                    headers.get_all(name).into_iter().map(HeaderValue::as_bytes)
+                })
+            }
+            None => {
+                let scope = Scope::current();
+                inject(&scope, request.headers_mut());
+                scope
+            }
         };
         let _guard = scope.enter();
         ResponseFuture {

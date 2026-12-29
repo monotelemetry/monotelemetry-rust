@@ -16,14 +16,16 @@
 #![forbid(unsafe_code)]
 #![doc = include_str!("../README.md")]
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use log::Level;
 use log::kv;
+use monotelemetry_core::__private::Origin;
+use monotelemetry_core::__private::to_json;
 use monotelemetry_core::__private::warn;
-use monotelemetry_core::Fields;
+use monotelemetry_core::Body;
 use monotelemetry_core::Scope;
-use monotelemetry_core::Value;
+use monotelemetry_core::Timestamp;
 use serde_json::Value as JsonValue;
 
 /// Route records from libraries using `log` through the active MonoTelemetry emitter. Each record
@@ -67,72 +69,43 @@ impl Translator {
 
 impl log::Log for Translator {
     fn enabled(&self, _: &log::Metadata<'_>) -> bool {
-        let Some(scope) = Scope::current_if_enabled() else {
-            return false;
-        };
-        scope.prepare("log").is_some()
+        Scope::current().prepare("log").is_some()
     }
 
     fn log(&self, record: &log::Record<'_>) {
-        let Some(scope) = Scope::current_if_enabled() else {
-            return;
-        };
+        let scope = Scope::current();
         let Some(pending) = scope.prepare("log") else {
             return;
         };
-        let fields = Scope::suppress(|| {
+        let (fields, message) = Scope::suppress(|| {
             let mut entries = Entries::default();
             if record.key_values().visit(&mut entries).is_err() {
                 warn("log", "could not capture all fields");
             }
-            entries.0
+            (entries.0, to_json(record.args()))
         });
-        let mut body = Vec::with_capacity(fields.len() + 2);
         let mut error_key = None;
-        for (key, (value, is_error)) in &fields {
-            if *is_error && error_key.is_none() {
-                error_key = Some(key.as_str().into());
-            }
-            body.push((key.as_str(), Value::from(value)));
-        }
-        let level = match record.level() {
-            Level::Error => "error",
-            Level::Warn => "warn",
-            Level::Info => "info",
-            Level::Debug => "debug",
-            Level::Trace => "trace",
-        };
-        let explicit_level = fields.contains_key("level");
-        if !explicit_level {
-            body.push(("level", Value::Str(level)));
-        }
-        let message;
-        let formatted_message = if fields.contains_key("message") {
-            Some(Scope::suppress(|| record.args().to_string()).into())
-        } else {
-            let value = match record.args().as_str() {
-                Some(text) => Value::Str(text),
-                None => {
-                    message = Scope::suppress(|| Value::Fmt(*record.args()).to_owned_value());
-                    Value::from(&message)
+        let mut body: Body = fields
+            .into_iter()
+            .map(|(key, (value, is_error))| {
+                let key = match key.to_static_str() {
+                    Some(key) => Cow::Borrowed(key),
+                    None => Cow::Owned(key.as_str().to_owned()),
+                };
+                if is_error && error_key.is_none() {
+                    error_key = Some(key.clone());
                 }
-            };
-            body.push(("message", value));
-            None
-        };
-        monotelemetry_core::__private::emit_record(
-            pending,
-            monotelemetry_core::__private::Origin::Log {
-                level: record.level().as_str(),
-                explicit_level,
-                formatted_message,
-                error_key,
-            },
-            record.target(),
-            record.module_path(),
-            record.file(),
-            record.line(),
-            Fields(&body),
+                (key, value)
+            })
+            .collect();
+        let origin = Origin::log(&mut body, record.level().as_str(), Some(message), error_key);
+        pending.emit_record(
+            origin,
+            Timestamp::now(),
+            (record.target(), record.module_path()),
+            (record.file(), record.line()),
+            body,
+            None,
         );
     }
 
@@ -145,8 +118,8 @@ struct Entries<'a>(BTreeMap<kv::Key<'a>, (JsonValue, bool)>);
 impl<'a> kv::VisitSource<'a> for Entries<'a> {
     fn visit_pair(&mut self, key: kv::Key<'a>, value: kv::Value<'a>) -> Result<(), kv::Error> {
         let field = match value.to_borrowed_error() {
-            Some(error) => (error.to_string().into(), true),
-            None => (Value::serde(&value).to_owned_value(), false),
+            Some(error) => (to_json(&format_args!("{error}")), true),
+            None => (to_json(&value), false),
         };
         self.0.insert(key, field);
         Ok(())

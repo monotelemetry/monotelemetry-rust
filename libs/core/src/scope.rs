@@ -12,16 +12,20 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::fmt;
 use std::sync::Arc;
+use std::sync::OnceLock;
 
 use scopes::Key;
 use scopes::ScopeGuard;
+use serde_json::Value as Json;
 
+use crate::Body;
 use crate::Context;
 use crate::Emitter;
-use crate::Fields;
+use crate::Timestamp;
 use crate::TraceContext;
 use crate::emitter::GLOBAL;
 use crate::emitter::PendingEvent;
@@ -34,16 +38,64 @@ thread_local! {
     static EMITTING: RefCell<Option<Origin>> = const { RefCell::new(None) };
 }
 
+#[derive(Clone, Copy)]
+#[doc(hidden)]
+pub struct SpanIds {
+    pub trace_id: [u8; 16],
+    pub span_id: [u8; 8],
+    pub flags: u8,
+}
+
+#[doc(hidden)]
+impl SpanIds {
+    pub fn capture() -> Option<Self> {
+        CAPTURE_SPAN.get().and_then(|capture| capture())
+    }
+}
+
+#[doc(hidden)]
+pub static CAPTURE_SPAN: OnceLock<fn() -> Option<SpanIds>> = OnceLock::new();
+
 #[derive(Clone)]
 #[doc(hidden)]
 pub enum Origin {
     Event,
+    Span(Option<SpanIds>),
     Log {
         level: &'static str,
         explicit_level: bool,
         formatted_message: Option<Arc<str>>,
-        error_key: Option<Arc<str>>,
+        error_key: Option<Cow<'static, str>>,
     },
+}
+
+#[doc(hidden)]
+impl Origin {
+    pub fn log(
+        body: &mut Body,
+        level: &'static str,
+        message: Option<Json>,
+        error_key: Option<Cow<'static, str>>,
+    ) -> Self {
+        let explicit_level = body.contains_key("level");
+        if !explicit_level {
+            body.insert("level".into(), level.to_ascii_lowercase().into());
+        }
+        let formatted_message = match message {
+            Some(value) if body.contains_key("message") => value.as_str().map(Into::into),
+            Some(value) => {
+                body.insert("message".into(), value);
+                None
+            }
+            None => None,
+        };
+        Self::Log {
+            level,
+            explicit_level,
+            formatted_message,
+            error_key,
+        }
+    }
 }
 
 #[doc(hidden)]
@@ -88,27 +140,9 @@ impl Drop for Emitting {
 /// let work = async { assert_eq!(Scope::current().get("file_id"), Some("F42")) };
 /// let task = work.in_scope(file);
 /// ```
-#[derive(Clone)]
+#[derive(Clone, Default)]
 #[must_use = "Enter the returned scope or bind it to work."]
 pub struct Scope(scopes::Scope);
-
-impl Default for Scope {
-    fn default() -> Self {
-        Self(scopes::Scope::new())
-    }
-}
-
-impl AsRef<scopes::Scope> for Scope {
-    fn as_ref(&self) -> &scopes::Scope {
-        &self.0
-    }
-}
-
-impl From<scopes::Scope> for Scope {
-    fn from(value: scopes::Scope) -> Self {
-        Self(value)
-    }
-}
 
 impl From<Scope> for scopes::Scope {
     fn from(value: Scope) -> Self {
@@ -154,12 +188,6 @@ impl Scope {
 
     fn emitter(&self) -> Option<&Emitter> {
         self.0.get(&EMITTER).or_else(|| GLOBAL.get())
-    }
-
-    #[doc(hidden)]
-    #[inline]
-    pub fn current_if_enabled() -> Option<Self> {
-        current_or_parent(|| None)
     }
 
     /// Skips events emitted during a synchronous callback. Use this around delivery code that could
@@ -282,7 +310,7 @@ impl Scope {
     }
 
     #[doc(hidden)]
-    pub fn prepare(&self, name: &'static str) -> Option<PendingEvent<'_>> {
+    pub fn prepare(&self, name: impl Into<Cow<'static, str>>) -> Option<PendingEvent<'_>> {
         self.emitter()?.prepare(self, name)
     }
 
@@ -290,17 +318,16 @@ impl Scope {
     /// no automatic component or code location.
     ///
     /// ```rust
-    /// # use monotelemetry_core::{Scope, Fields, Value};
+    /// # use monotelemetry_core::{Scope, Body};
     /// fn uploaded(file: &Scope, size: u64) {
-    ///     file.emit(
-    ///         "file.uploaded",
-    ///         Fields(&[("size_bytes", Value::Uint(size))]),
-    ///     );
+    ///     file.emit("file.uploaded", || {
+    ///         Body::from([("size_bytes", size.into())])
+    ///     });
     /// }
     /// ```
-    pub fn emit(&self, name: &'static str, body: Fields<'_>) {
+    pub fn emit(&self, name: impl Into<Cow<'static, str>>, body: impl FnOnce() -> Body) {
         if let Some(pending) = self.prepare(name) {
-            pending.emit(body);
+            pending.emit(None, None, body, Timestamp::now(), Origin::Event, None);
         }
     }
 }

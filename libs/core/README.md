@@ -9,7 +9,7 @@ cargo add monotelemetry-core
 A sink receives each event with its own body, the emitter’s source and the context active at emission.
 
 ```rust
-use monotelemetry_core::{Emitter, Event, Fields, Sink, Value};
+use monotelemetry_core::{Body, Emitter, Event, Sink};
 
 struct Console;
 
@@ -22,7 +22,7 @@ impl Sink for Console {
 fn main() {
     let app = Emitter::builder().sink(Console).build();
     let file = app.scope().with("file_id", "F42");
-    file.emit("file.uploaded", Fields(&[("size_bytes", Value::Uint(4096))]));
+    file.emit("file.uploaded", || Body::from([("size_bytes", 4096.into())]));
 }
 ```
 

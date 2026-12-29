@@ -56,7 +56,7 @@ pub fn warn_with_detail(sink: &str, message: impl Display, detail: impl Display)
 pub struct Route(SmallVec<[usize; 4]>);
 
 impl Route {
-    pub(crate) fn select(&mut self, sinks: &[impl Deref<Target = dyn Sink>], name: &str) -> bool {
+    fn select(&mut self, sinks: &[impl Deref<Target = dyn Sink>], name: &str) -> bool {
         for (index, sink) in sinks.iter().enumerate() {
             if sink.select(name, self) {
                 self.0.push(index);
@@ -66,13 +66,13 @@ impl Route {
         false
     }
 
-    pub(crate) fn deliver(&mut self, sinks: &[impl Deref<Target = dyn Sink>], event: Event) {
+    fn deliver(&mut self, sinks: &[impl Deref<Target = dyn Sink>], event: Event) {
         let Some(mut index) = self.0.pop() else {
             return;
         };
         for next in index + 1..sinks.len() {
             let mut route = Self::default();
-            if sinks[next].select(event.name, &mut route) {
+            if sinks[next].select(&event.name, &mut route) {
                 sinks[index].deliver(event.clone(), self);
                 *self = route;
                 index = next;
@@ -100,23 +100,24 @@ pub struct Drain<'a> {
 }
 
 impl<'a> Drain<'a> {
-    pub(crate) fn new(shutdown: bool) -> Self {
-        Self {
-            shutdown,
-            pending: Vec::new(),
-        }
-    }
-
     #[doc(hidden)]
-    pub fn add<T>(&mut self, key: &T, task: impl FnOnce(bool) -> Delivery<'a>) {
+    pub fn add<T, F>(&mut self, key: &'a T, task: impl FnOnce(bool) -> F)
+    where
+        F: Future<Output = ()> + Send + 'a,
+    {
         let id = std::ptr::from_ref(key).addr();
         if !self.pending.iter().any(|(other, _)| *other == id) {
-            self.pending.push((id, task(self.shutdown)));
+            self.pending.push((id, Box::pin(task(self.shutdown))));
         }
     }
 
-    pub(crate) async fn run(self) {
-        for (_, mut task) in self.pending {
+    async fn run(sink: &'a (impl Sink + ?Sized), shutdown: bool) {
+        let mut drain = Self {
+            shutdown,
+            pending: Vec::new(),
+        };
+        Scope::suppress(|| sink.drain(&mut drain));
+        for (_, mut task) in drain.pending {
             poll_fn(|cx| Scope::suppress(|| task.as_mut().poll(cx))).await;
         }
     }
@@ -161,7 +162,7 @@ pub trait Sink: Send + Sync + 'static {
     /// ```rust
     /// # use monotelemetry_core::{Sink, Event};
     /// fn forward(output: &impl Sink, event: Event) {
-    ///     if output.enabled(event.name) {
+    ///     if output.enabled(&event.name) {
     ///         output.emit(event);
     ///     }
     /// }
@@ -198,9 +199,36 @@ pub trait Sink: Send + Sync + 'static {
     /// }
     /// ```
     fn drain<'a>(&'a self, _drain: &mut Drain<'a>) {}
+
+    /// Waits for pending writes while keeping buffered sinks open. Completion does not guarantee
+    /// delivery.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::Sink;
+    /// async fn checkpoint(output: &dyn Sink) {
+    ///     output.flush().await;
+    /// }
+    /// ```
+    fn flush(&self) -> Delivery<'_> {
+        Box::pin(Drain::run(self, false))
+    }
+
+    /// Waits for pending writes and closes participating sinks, including shared clones. Finish
+    /// producers first. A separate flush is unnecessary. Completion does not guarantee delivery.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::Sink;
+    /// async fn finish(output: &dyn Sink) {
+    ///     output.shutdown().await;
+    /// }
+    /// ```
+    fn shutdown(&self) -> Delivery<'_> {
+        Box::pin(Drain::run(self, true))
+    }
 }
 
-/// Adds the incoming W3C trace ID to this output’s `context.trace_id` when the field is missing.
+/// Adds the incoming W3C trace ID to this output’s `context.trace_id` when both
+/// `trace_id` and `span_id` are absent from the event context.
 /// Other outputs keep the original event.
 ///
 /// ```rust
@@ -226,8 +254,11 @@ impl<S: Sink> TraceIdSink<S> {
     }
 
     fn enrich(event: &mut Event) {
-        if let Some(trace) = Scope::current().trace_context() {
-            event.add_context("trace_id", trace.trace_id());
+        if event.context.get("span_id").is_none()
+            && event.context.get("trace_id").is_none()
+            && let Some(trace) = Scope::current().trace_context()
+        {
+            event.context = std::mem::take(&mut event.context).with("trace_id", trace.trace_id());
         }
     }
 }
@@ -256,49 +287,34 @@ impl<S: Sink> Sink for TraceIdSink<S> {
     }
 }
 
-impl<S: Sink + ?Sized> Sink for Arc<S> {
-    fn enabled(&self, name: &str) -> bool {
-        (**self).enabled(name)
-    }
+macro_rules! forward_sink {
+    ($pointer:ident) => {
+        impl<S: Sink + ?Sized> Sink for $pointer<S> {
+            fn enabled(&self, name: &str) -> bool {
+                (**self).enabled(name)
+            }
 
-    fn emit(&self, event: Event) {
-        (**self).emit(event);
-    }
+            fn emit(&self, event: Event) {
+                (**self).emit(event);
+            }
 
-    fn select(&self, name: &str, route: &mut Route) -> bool {
-        (**self).select(name, route)
-    }
+            fn select(&self, name: &str, route: &mut Route) -> bool {
+                (**self).select(name, route)
+            }
 
-    fn deliver(&self, event: Event, route: &mut Route) {
-        (**self).deliver(event, route);
-    }
+            fn deliver(&self, event: Event, route: &mut Route) {
+                (**self).deliver(event, route);
+            }
 
-    fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
-        (**self).drain(drain);
-    }
+            fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
+                (**self).drain(drain);
+            }
+        }
+    };
 }
 
-impl<S: Sink + ?Sized> Sink for Box<S> {
-    fn enabled(&self, name: &str) -> bool {
-        (**self).enabled(name)
-    }
-
-    fn emit(&self, event: Event) {
-        (**self).emit(event);
-    }
-
-    fn select(&self, name: &str, route: &mut Route) -> bool {
-        (**self).select(name, route)
-    }
-
-    fn deliver(&self, event: Event, route: &mut Route) {
-        (**self).deliver(event, route);
-    }
-
-    fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
-        (**self).drain(drain);
-    }
-}
+forward_sink!(Arc);
+forward_sink!(Box);
 
 impl<A: Sink, B: Sink> Sink for (A, B) {
     fn enabled(&self, name: &str) -> bool {
@@ -307,7 +323,7 @@ impl<A: Sink, B: Sink> Sink for (A, B) {
 
     fn emit(&self, event: Event) {
         let mut route = Route::default();
-        if self.select(event.name, &mut route) {
+        if self.select(&event.name, &mut route) {
             self.deliver(event, &mut route);
         }
     }
@@ -333,7 +349,7 @@ impl Sink for Vec<Box<dyn Sink>> {
 
     fn emit(&self, event: Event) {
         let mut route = Route::default();
-        if self.select(event.name, &mut route) {
+        if self.select(&event.name, &mut route) {
             self.deliver(event, &mut route);
         }
     }

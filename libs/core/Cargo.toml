@@ -37,11 +37,10 @@ blocking = ["dep:futures-executor"]
 
 [dependencies]
 baggage = { workspace = true, features = ["serde"] }
-erased-serde = { workspace = true }
 futures-executor = { workspace = true, optional = true }
 jiff = { workspace = true }
 scopes = { workspace = true, features = ["stream"] }
-serde = { workspace = true, features = ["derive"] }
+serde = { workspace = true, features = ["derive", "rc"] }
 serde_json = { workspace = true }
 smallvec = { workspace = true }
 tracecontext = { workspace = true }

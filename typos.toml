@@ -15,5 +15,8 @@
 [default]
 extend-ignore-re = ["[0-9a-f]{16,}"]
 
+[default.extend-identifiers]
+BRIN = "BRIN"
+
 [files]
 extend-exclude = ["/target"]

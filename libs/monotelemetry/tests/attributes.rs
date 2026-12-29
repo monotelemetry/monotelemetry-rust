@@ -163,7 +163,7 @@ async fn boxed_trait_futures_keep_independent_scopes_across_yields() {
     .await;
 
     let mut events = events.take();
-    events.sort_by_key(|event| event.name);
+    events.sort_by(|a, b| a.name.cmp(&b.name));
     assert_eq!(events.len(), 2);
     assert_eq!(events[0].context.get("project_id"), Some("P1"));
     assert_eq!(events[1].context.get("project_id"), Some("P2"));

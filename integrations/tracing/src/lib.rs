@@ -18,15 +18,19 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::time::Instant;
 
 use monotelemetry_core::__private::Origin;
+use monotelemetry_core::__private::SpanIds;
 use monotelemetry_core::__private::current_or_parent;
-use monotelemetry_core::Fields;
+use monotelemetry_core::__private::event_context;
+use monotelemetry_core::__private::to_json;
+use monotelemetry_core::Body;
+use monotelemetry_core::Context;
 use monotelemetry_core::Scope;
-use monotelemetry_core::Value;
+use monotelemetry_core::Timestamp;
 use serde_json::Value as JsonValue;
 use tracing_core::Dispatch;
-use tracing_core::Level;
 use tracing_core::Metadata;
 use tracing_core::Subscriber;
 use tracing_core::dispatcher::SetGlobalDefaultError;
@@ -43,7 +47,7 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::registry::SpanRef;
 
-/// Capture `tracing` events and span boundaries using the active MonoTelemetry emitter.
+/// Capture `tracing` events and completed spans using the active MonoTelemetry emitter.
 ///
 /// ```rust
 /// use monotelemetry_tracing::Translator;
@@ -82,7 +86,7 @@ impl Translator {
         TranslationLayer.with_filter(dynamic_filter_fn(enabled))
     }
 
-    /// Installs a global registry that forwards events and span boundaries. Returns an error if a
+    /// Installs a global registry that forwards events and completed spans. Returns an error if a
     /// global subscriber already exists.
     ///
     /// ```rust
@@ -123,139 +127,111 @@ struct Recorded {
 }
 
 impl Recorded {
-    fn tag(&self, key: &str, values: &[&'static str]) -> Option<&'static str> {
+    fn take_tag(&mut self, key: &str, values: &[&'static str]) -> Option<&'static str> {
         let text = self.values.get(key)?.as_str()?;
-        values
+        let value = values
             .iter()
             .copied()
-            .find(|value| value.eq_ignore_ascii_case(text))
+            .find(|value| value.eq_ignore_ascii_case(text))?;
+        self.values.remove(key);
+        Some(value)
     }
 
-    fn insert(&mut self, field: &Field, value: impl FnOnce() -> JsonValue) {
+    fn insert(&mut self, field: &Field, value: JsonValue) {
         let key = field.name();
         if key == "message" && self.values.contains_key(key) {
-            self.message_field = Some(value());
+            self.message_field = Some(value);
             return;
         }
         if self.error == Some(key) {
             self.error = None;
         }
-        self.values.insert(key, value());
+        self.values.insert(key, value);
     }
 }
 
 impl Visit for Recorded {
     fn record_f64(&mut self, field: &Field, value: f64) {
-        self.insert(field, || value.into());
+        self.insert(field, value.into());
     }
 
     fn record_i64(&mut self, field: &Field, value: i64) {
-        self.insert(field, || value.into());
+        self.insert(field, value.into());
     }
 
     fn record_u64(&mut self, field: &Field, value: u64) {
-        self.insert(field, || value.into());
+        self.insert(field, value.into());
     }
 
     fn record_i128(&mut self, field: &Field, value: i128) {
-        self.insert(field, || {
-            serde_json::to_value(value).unwrap_or_else(|_| value.to_string().into())
-        });
+        self.insert(field, to_json(&value));
     }
 
     fn record_u128(&mut self, field: &Field, value: u128) {
-        self.insert(field, || {
-            serde_json::to_value(value).unwrap_or_else(|_| value.to_string().into())
-        });
+        self.insert(field, to_json(&value));
     }
 
     fn record_bool(&mut self, field: &Field, value: bool) {
-        self.insert(field, || value.into());
+        self.insert(field, value.into());
     }
 
     fn record_str(&mut self, field: &Field, value: &str) {
-        self.insert(field, || value.into());
+        self.insert(field, value.into());
     }
 
     fn record_error(&mut self, field: &Field, value: &(dyn std::error::Error + 'static)) {
-        self.insert(field, || value.to_string().into());
+        self.insert(field, to_json(&format_args!("{value}")));
         if self.error.is_none() && !(field.name() == "message" && self.message_field.is_some()) {
             self.error = Some(field.name());
         }
     }
 
     fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
-        self.insert(field, || format!("{value:?}").into());
-    }
-}
-
-struct Keys(Vec<&'static str>);
-
-impl Visit for Keys {
-    fn record_debug(&mut self, field: &Field, _: &dyn fmt::Debug) {
-        self.0.push(field.name());
+        self.insert(field, to_json(&format_args!("{value:?}")));
     }
 }
 
 struct ActiveSpan {
     scope: Scope,
+    context: Context,
+    parent: Option<SpanIds>,
+    time: Timestamp,
+    started: Instant,
 }
 
 impl ActiveSpan {
-    fn emit(&self, name: &'static str, meta: &Metadata<'_>, fields: &Recorded) {
-        let Some(pending) = self.scope.prepare(name) else {
+    fn emit(self, meta: &Metadata<'_>, mut fields: Recorded) {
+        let duration = self.started.elapsed();
+        let Some(pending) = self.scope.prepare("span") else {
             return;
         };
-        let kind = fields.tag(
+        let kind = fields.take_tag(
             "otel.kind",
             &["internal", "client", "server", "producer", "consumer"],
         );
-        let ended = name == "span.ended";
-        let status = if ended {
-            fields.tag("otel.status_code", &["unset", "ok", "error"])
-        } else {
-            None
-        };
-        let message = fields
+        let status = fields.take_tag("otel.status_code", &["unset", "ok", "error"]);
+        let mut body = Body::from([
+            ("span_name", meta.name().into()),
+            ("kind", kind.unwrap_or("internal").into()),
+            ("duration_s", duration.as_secs_f64().into()),
+            ("status", status.unwrap_or("unset").into()),
+        ]);
+        if fields
             .values
             .get("otel.status_message")
-            .and_then(JsonValue::as_str)
-            .filter(|_| ended);
-        let filtered;
-        let attributes = if kind.is_some() || status.is_some() || message.is_some() {
-            filtered = fields
-                .values
-                .iter()
-                .filter(|(key, _)| match **key {
-                    "otel.kind" => kind.is_none(),
-                    "otel.status_code" => status.is_none(),
-                    "otel.status_message" => message.is_none(),
-                    _ => true,
-                })
-                .collect::<BTreeMap<_, _>>();
-            Value::serde(&filtered)
-        } else {
-            Value::serde(&fields.values)
-        };
-        let mut body = vec![
-            ("span_name", Value::Str(meta.name())),
-            ("kind", Value::Str(kind.unwrap_or("internal"))),
-            ("attributes", attributes),
-        ];
-        if ended {
-            body.push(("status", Value::Str(status.unwrap_or("unset"))));
-            if let Some(message) = message {
-                body.push(("status_message", Value::Str(message)));
-            }
+            .is_some_and(JsonValue::is_string)
+            && let Some(message) = fields.values.remove("otel.status_message")
+        {
+            body.insert("status_message".into(), message);
         }
-        monotelemetry_core::__private::emit_record(
-            pending,
-            Origin::Event,
-            meta.target(),
-            meta.module_path(),
-            meta.file(),
-            meta.line(),
-            Fields(&body),
+        body.insert("attributes".into(), fields.values.into_iter().collect());
+        pending.emit_record(
+            Origin::Span(self.parent),
+            self.time,
+            (meta.target(), meta.module_path()),
+            (meta.file(), meta.line()),
+            body,
+            Some(self.context),
         );
     }
 }
@@ -276,10 +252,15 @@ where
         if span.extensions().get::<Recorded>().is_some() {
             return;
         }
+        let active = ActiveSpan {
+            context: event_context(&scope),
+            parent: SpanIds::capture(),
+            scope,
+            time: Timestamp::now(),
+            started: Instant::now(),
+        };
         let mut fields = Recorded::default();
         Scope::suppress(|| attrs.record(&mut fields));
-        let active = ActiveSpan { scope };
-        active.emit("span.started", span.metadata(), &fields);
         let mut extensions = span.extensions_mut();
         extensions.insert(active);
         extensions.insert(fields);
@@ -295,7 +276,7 @@ where
         };
         let fields = extensions.remove::<Recorded>().unwrap_or_default();
         drop(extensions);
-        active.emit("span.ended", span.metadata(), &fields);
+        active.emit(span.metadata(), fields);
     }
 
     fn on_record(&self, id: &span::Id, values: &span::Record<'_>, ctx: layer::Context<'_, S>) {
@@ -303,10 +284,10 @@ where
             return;
         };
         if current_or_parent(|| span_scope(ctx.span(id))).is_none() {
-            let mut keys = Keys(Vec::new());
-            values.record(&mut keys);
+            let mut keys = Vec::new();
+            values.record(&mut |field: &Field, _: &dyn fmt::Debug| keys.push(field.name()));
             if let Some(fields) = span.extensions_mut().get_mut::<Recorded>() {
-                for key in keys.0 {
+                for key in keys {
                     fields.values.remove(key);
                 }
             }
@@ -349,41 +330,22 @@ where
                 }
             }
         }
-        let mut body = Vec::with_capacity(fields.values.len() + 1);
-        let formatted_message = fields.message_field.and_then(|message| {
-            let original = fields.values.insert("message", message)?;
-            original.as_str().map(Into::into)
-        });
-        for (&key, value) in &fields.values {
-            body.push((key, Value::from(value)));
-        }
-        let level = match *meta.level() {
-            Level::ERROR => "error",
-            Level::WARN => "warn",
-            Level::INFO => "info",
-            Level::DEBUG => "debug",
-            Level::TRACE => "trace",
-        };
-        let explicit_level = fields.values.contains_key("level");
-        if !explicit_level {
-            body.push(("level", Value::Str(level)));
-        }
-        monotelemetry_core::__private::emit_record(
-            pending,
-            Origin::Log {
-                level: meta.level().as_str(),
-                explicit_level,
-                formatted_message,
-                error_key: fields
-                    .error
-                    .filter(|key| fields.values.contains_key(key))
-                    .map(Into::into),
-            },
-            meta.target(),
-            meta.module_path(),
-            meta.file(),
-            meta.line(),
-            Fields(&body),
+        let message = fields
+            .message_field
+            .and_then(|value| fields.values.insert("message", value));
+        let mut body: Body = fields.values.into_iter().collect();
+        let error_key = fields
+            .error
+            .filter(|key| body.contains_key(key))
+            .map(Into::into);
+        let origin = Origin::log(&mut body, meta.level().as_str(), message, error_key);
+        pending.emit_record(
+            origin,
+            Timestamp::now(),
+            (meta.target(), meta.module_path()),
+            (meta.file(), meta.line()),
+            body,
+            None,
         );
     }
 }

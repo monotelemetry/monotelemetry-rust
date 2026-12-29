@@ -97,15 +97,17 @@ impl Middleware for Inject {
         extensions: &mut Extensions,
         next: Next<'_>,
     ) -> Result<Response> {
-        let scope = Scope::current();
-        let headers = request.headers_mut();
-        let outgoing = propagation::inject(&scope, |name| {
-            headers.get_all(name).into_iter().map(HeaderValue::as_bytes)
-        });
-        for (name, value, sensitive) in outgoing.iter() {
-            let mut value = HeaderValue::try_from(value).unwrap();
-            value.set_sensitive(sensitive);
-            headers.insert(name, value);
+        {
+            let scope = Scope::current();
+            let headers = request.headers_mut();
+            let outgoing = propagation::inject(&scope, |name| {
+                headers.get_all(name).into_iter().map(HeaderValue::as_bytes)
+            });
+            for (name, value, sensitive) in outgoing.iter() {
+                let mut value = HeaderValue::try_from(value).unwrap();
+                value.set_sensitive(sensitive);
+                headers.insert(name, value);
+            }
         }
         next.run(request, extensions).await
     }

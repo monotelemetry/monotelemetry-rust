@@ -112,9 +112,9 @@ async fn round_trip(
     let key = monotelemetry::Timestamp::now().as_nanosecond().to_string();
     {
         let _scope = app.scope().with("request_id", &key).enter();
-        monotelemetry::event!("comment.posted", data = ["中文", true, 42]);
+        monotelemetry::event!("comment.posted", data = ("中文", true, 42));
         monotelemetry::event!("oversized", payload = "x".repeat(10_000_000));
-        monotelemetry::event!("comment.indexed", data = ["中文", true, 42]);
+        monotelemetry::event!("comment.indexed", data = ("中文", true, 42));
     }
     app.shutdown().await;
 

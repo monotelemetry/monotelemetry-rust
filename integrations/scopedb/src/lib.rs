@@ -17,6 +17,7 @@
 #![doc = include_str!("../README.md")]
 
 use std::io;
+use std::sync::Arc;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -49,7 +50,9 @@ use tokio::runtime::Builder;
 /// }
 /// ```
 #[derive(Clone)]
-pub struct ScopeDBSink {
+pub struct ScopeDBSink(Arc<Writer>);
+
+struct Writer {
     stream: AppendStream,
     stop: tokio::sync::mpsc::Sender<()>,
 }
@@ -136,44 +139,19 @@ impl ScopeDBSink {
                 })
             })?;
         let stream = started.recv().map_err(io::Error::other)??;
-        Ok(Self { stream, stop })
-    }
-
-    /// Waits for earlier write attempts and keeps the sink open. A completed flush does not confirm
-    /// delivery.
-    ///
-    /// ```rust
-    /// async fn checkpoint(output: &monotelemetry_scopedb::ScopeDBSink) {
-    ///     output.flush().await;
-    /// }
-    /// ```
-    pub async fn flush(&self) {
-        if self.stream.flush().await.is_err() {
-            warn("ScopeDB", "flush failed");
-        }
-    }
-
-    /// Stops accepting events through any clone and waits for pending writes. A separate flush is
-    /// unnecessary.
-    ///
-    /// ```rust
-    /// async fn finish(output: &monotelemetry_scopedb::ScopeDBSink) {
-    ///     output.shutdown().await;
-    /// }
-    /// ```
-    pub async fn shutdown(&self) {
-        let _ = self.stop.try_send(());
-        self.stop.closed().await;
+        Ok(Self(Arc::new(Writer { stream, stop })))
     }
 }
 
 impl Sink for ScopeDBSink {
     fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
-        drain.add(self, |shutdown| {
+        let writer = self.0.as_ref();
+        drain.add(writer, |shutdown| async move {
             if shutdown {
-                Box::pin(self.shutdown())
-            } else {
-                Box::pin(self.flush())
+                let _ = writer.stop.try_send(());
+                writer.stop.closed().await;
+            } else if writer.stream.flush().await.is_err() {
+                warn("ScopeDB", "flush failed");
             }
         });
     }
@@ -187,7 +165,7 @@ impl Sink for ScopeDBSink {
                 encode_integers(value);
             }
         }
-        if let Err(error) = self.stream.try_send(&row) {
+        if let Err(error) = self.0.stream.try_send(&row) {
             report_rejection(error);
         }
     }

@@ -26,13 +26,13 @@ use monotelemetry_core::Sink;
 /// A sink whose clones share the same recorded events.
 ///
 /// ```rust
+/// use monotelemetry_core::Body;
 /// use monotelemetry_core::Emitter;
-/// use monotelemetry_core::Fields;
 /// use monotelemetry_test::Recorder;
 ///
 /// let output = Recorder::default();
 /// let app = Emitter::builder().sink(output.clone()).build();
-/// app.scope().emit("file.uploaded", Fields::default());
+/// app.scope().emit("file.uploaded", Body::default);
 /// assert_eq!(output.take()[0].name, "file.uploaded");
 /// ```
 #[derive(Clone, Default)]
@@ -42,13 +42,13 @@ impl Recorder {
     /// Returns the events in arrival order and clears the shared buffer.
     ///
     /// ```rust
+    /// use monotelemetry_core::Body;
     /// use monotelemetry_core::Emitter;
-    /// use monotelemetry_core::Fields;
     /// use monotelemetry_test::Recorder;
     ///
     /// let output = Recorder::default();
     /// let app = Emitter::builder().sink(output.clone()).build();
-    /// app.scope().emit("file.indexed", Fields::default());
+    /// app.scope().emit("file.indexed", Body::default);
     /// assert_eq!(output.take().len(), 1);
     /// assert!(output.take().is_empty());
     /// ```

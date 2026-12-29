@@ -25,11 +25,9 @@ use syn::Result;
 use syn::ReturnType;
 use syn::Signature;
 use syn::Stmt;
-use syn::Token;
 use syn::Type;
 use syn::TypeParamBound;
 use syn::parse;
-use syn::parse::ParseStream;
 use syn::parse::Parser;
 use syn::parse_quote;
 use syn::visit_mut::VisitMut;
@@ -37,7 +35,7 @@ use syn::visit_mut::visit_block_mut;
 use syn::visit_mut::visit_pat_ident_mut;
 use syn::visit_mut::visit_type_mut;
 
-use crate::key;
+use crate::parse_fields;
 use crate::sdk;
 
 pub fn expand(
@@ -45,25 +43,10 @@ pub fn expand(
     item: proc_macro::TokenStream,
 ) -> Result<TokenStream> {
     let sdk = sdk();
-    let bindings = |input: ParseStream| -> Result<TokenStream> {
-        let mut scope = quote!(#sdk::Scope::current());
-        while !input.is_empty() {
-            let (name, shorthand) = key(input)?;
-            let value = match shorthand {
-                Some(expr) => expr,
-                None => {
-                    input.parse::<Token![=]>()?;
-                    input.parse()?
-                }
-            };
-            scope = quote!(#scope.with(#name, &(#value)));
-            if !input.is_empty() {
-                input.parse::<Token![,]>()?;
-            }
-        }
-        Ok(scope)
-    };
-    let bindings = bindings.parse(fields)?;
+    let mut bindings = quote!(#sdk::Scope::current());
+    for (name, value) in parse_fields.parse(fields)? {
+        bindings = quote!(#bindings.with(#name,&(#value)));
+    }
     let mut function: ItemFn = parse(item)?;
     let local = Ident::new("__monotelemetry_scope", Span::mixed_site());
     if function.sig.asyncness.is_some() {

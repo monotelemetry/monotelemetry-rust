@@ -17,8 +17,8 @@ use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::Scope;
 use monotelemetry::TraceContext;
-use monotelemetry::scopes::Key;
 use monotelemetry_test::Recorder;
+use scopes::Key;
 
 #[test]
 fn global_emitter_does_not_capture_the_installing_threads_context() {

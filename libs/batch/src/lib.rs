@@ -25,6 +25,7 @@ use std::thread;
 use std::time::Duration;
 use std::time::Instant;
 
+use flume::Receiver;
 use flume::RecvTimeoutError;
 use flume::Sender;
 use flume::TrySendError;
@@ -34,8 +35,6 @@ use monotelemetry_core::Drain;
 use monotelemetry_core::Event;
 use monotelemetry_core::Scope;
 use monotelemetry_core::Sink;
-use tokio::sync::oneshot;
-use tokio::sync::watch;
 
 /// A bounded background writer. Clones share the queue and its lifecycle.
 ///
@@ -109,7 +108,7 @@ struct State {
     queue: Mutex<Queue>,
     max_buffered_bytes: usize,
     name: &'static str,
-    finished: watch::Receiver<()>,
+    finished: Receiver<()>,
 }
 
 #[expect(
@@ -118,7 +117,7 @@ struct State {
 )]
 enum Message {
     Row(Event, usize),
-    Flush(oneshot::Sender<()>),
+    Flush(Sender<()>),
 }
 
 impl Batch {
@@ -170,7 +169,7 @@ impl Batch {
             ));
         }
         let (tx, rx) = flume::bounded(config.max_queue_size);
-        let (done, finished) = watch::channel(());
+        let (done, finished) = flume::bounded(0);
         let state = Arc::new(State {
             queue: Mutex::new(Queue {
                 sender: Some(tx),
@@ -189,46 +188,24 @@ impl Batch {
         })?;
         Ok(Self(state))
     }
-
-    /// Waits for previously queued batches to finish their write attempts. The queue stays open.
-    ///
-    /// ```rust
-    /// async fn checkpoint(output: &monotelemetry_batch::Batch) {
-    ///     output.flush().await;
-    /// }
-    /// ```
-    pub async fn flush(&self) {
-        let queue = self.0.queue.lock().unwrap().sender.clone();
-        let Some(queue) = queue else { return };
-        let (reply, result) = oneshot::channel();
-        if queue.into_send_async(Message::Flush(reply)).await.is_err() || result.await.is_err() {
-            warn(
-                self.0.name,
-                "writer stopped before finishing pending writes",
-            );
-        }
-    }
-
-    /// Closes the queue for all clones and waits for pending writes. No prior flush is needed.
-    ///
-    /// ```rust
-    /// async fn finish(output: &monotelemetry_batch::Batch) {
-    ///     output.shutdown().await;
-    /// }
-    /// ```
-    pub async fn shutdown(&self) {
-        self.0.queue.lock().unwrap().sender.take();
-        let _ = self.0.finished.clone().changed().await;
-    }
 }
 
 impl Sink for Batch {
     fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
-        drain.add(self.0.as_ref(), |shutdown| {
+        let state = self.0.as_ref();
+        drain.add(state, |shutdown| async move {
             if shutdown {
-                Box::pin(self.shutdown())
-            } else {
-                Box::pin(self.flush())
+                state.queue.lock().unwrap().sender.take();
+                let _ = state.finished.recv_async().await;
+                return;
+            }
+            let queue = state.queue.lock().unwrap().sender.clone();
+            let Some(queue) = queue else { return };
+            let (reply, result) = flume::bounded(1);
+            if queue.into_send_async(Message::Flush(reply)).await.is_err()
+                || result.recv_async().await.is_err()
+            {
+                warn(state.name, "writer stopped before finishing pending writes");
             }
         });
     }
@@ -263,7 +240,7 @@ impl Sink for Batch {
 }
 
 fn run(
-    rx: flume::Receiver<Message>,
+    rx: Receiver<Message>,
     name: &str,
     state: Weak<State>,
     mut write: impl FnMut(&[Event]) -> io::Result<()>,
@@ -321,7 +298,7 @@ fn run(
             return;
         }
         if let Some(reply) = barrier {
-            let _ = reply.send(());
+            let _ = reply.try_send(());
         }
     }
 }

@@ -20,8 +20,12 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
+use monotelemetry_core::__private::CAPTURE_SPAN;
 use monotelemetry_core::__private::Origin;
 use monotelemetry_core::__private::Route;
+use monotelemetry_core::__private::SpanIds;
+use monotelemetry_core::__private::origin;
+use monotelemetry_core::Context;
 use monotelemetry_core::Drain;
 use monotelemetry_core::Event;
 use monotelemetry_core::Sink;
@@ -29,11 +33,15 @@ pub use opentelemetry;
 use opentelemetry::InstrumentationScope;
 use opentelemetry::Key;
 use opentelemetry::KeyValue;
+use opentelemetry::SpanId;
+use opentelemetry::TraceFlags;
+use opentelemetry::TraceId;
 use opentelemetry::logs::AnyValue;
 use opentelemetry::logs::LogRecord as _;
 use opentelemetry::logs::Logger as _;
 use opentelemetry::logs::LoggerProvider as _;
 use opentelemetry::logs::Severity;
+use opentelemetry::trace::SpanContext;
 use opentelemetry::trace::TraceContextExt as _;
 pub use opentelemetry_sdk;
 use opentelemetry_sdk::Resource;
@@ -47,45 +55,98 @@ mod span;
 #[cfg(feature = "trace")]
 pub use self::span::SpanEvents;
 
-/// Fills a missing `context.trace_id` from the active OpenTelemetry span for one destination.
-/// Without a valid active span the event is unchanged.
+fn register_span_capture() {
+    let _ = CAPTURE_SPAN.set(|| {
+        opentelemetry::Context::map_current(|cx| {
+            let span = cx.span();
+            let active = span.span_context();
+            active.is_valid().then(|| SpanIds {
+                trace_id: active.trace_id().to_bytes(),
+                span_id: active.span_id().to_bytes(),
+                flags: active.trace_flags().to_u8(),
+            })
+        })
+    });
+}
+
+fn original_span(origin: &Origin) -> Option<SpanContext> {
+    match origin {
+        Origin::Span(Some(ids)) => Some(SpanContext::new(
+            TraceId::from_bytes(ids.trace_id),
+            SpanId::from_bytes(ids.span_id),
+            TraceFlags::new(ids.flags),
+            false,
+            Default::default(),
+        )),
+        Origin::Span(None) => Some(SpanContext::NONE),
+        _ => None,
+    }
+}
+
+fn current_span_ids(fields: Context) -> Context {
+    opentelemetry::Context::map_current(|cx| with_span_ids(fields, cx.span().span_context()))
+}
+
+fn with_span_ids(fields: Context, span: &SpanContext) -> Context {
+    if !span.is_valid() {
+        return fields;
+    }
+    match (fields.get("trace_id"), fields.get("span_id")) {
+        (None, None) => fields
+            .with("trace_id", span.trace_id())
+            .with("span_id", span.span_id()),
+        (Some(id), None) if id == span.trace_id().to_string() => {
+            fields.with("span_id", span.span_id())
+        }
+        (None, Some(id)) if id == span.span_id().to_string() => {
+            fields.with("trace_id", span.trace_id())
+        }
+        _ => fields,
+    }
+}
+
+/// Fills missing `context.trace_id` and `context.span_id` from the active OpenTelemetry span.
+/// If either ID conflicts or the span is invalid, both fields stay unchanged.
 ///
 /// ```rust
 /// use monotelemetry::TerminalSink;
-/// use monotelemetry_opentelemetry::TraceIdSink;
+/// use monotelemetry_opentelemetry::SpanContextSink;
 ///
-/// let output = TraceIdSink::new(TerminalSink::new());
+/// let output = SpanContextSink::new(TerminalSink::new());
 /// monotelemetry::init("uploads", output).unwrap();
 /// ```
 #[derive(Clone, Debug)]
-pub struct TraceIdSink<S>(S);
+pub struct SpanContextSink<S>(S);
 
-impl<S: Sink> TraceIdSink<S> {
+impl<S: Sink> SpanContextSink<S> {
     /// Wraps a sink. If wrappers are nested, the outer one gets the first opportunity to add a
     /// trace ID.
     ///
     /// ```rust
     /// use monotelemetry::TerminalSink;
-    /// use monotelemetry_opentelemetry::TraceIdSink;
+    /// use monotelemetry_opentelemetry::SpanContextSink;
     ///
-    /// let output = TraceIdSink::new(TerminalSink::new());
+    /// let output = SpanContextSink::new(TerminalSink::new());
     /// let prefer_incoming = monotelemetry::TraceIdSink::new(output);
     /// ```
     pub fn new(sink: S) -> Self {
+        register_span_capture();
         Self(sink)
     }
 
     fn enrich(event: &mut Event) {
-        let context = opentelemetry::Context::current();
-        let span = context.span();
-        let sc = span.span_context();
-        if sc.is_valid() {
-            event.add_context("trace_id", sc.trace_id());
+        if event.context.get("trace_id").is_some() && event.context.get("span_id").is_some() {
+            return;
         }
+        let fields = std::mem::take(&mut event.context);
+        event.context = match original_span(&origin()) {
+            Some(span) => with_span_ids(fields, &span),
+            None => current_span_ids(fields),
+        };
     }
 }
 
-impl<S: Sink> Sink for TraceIdSink<S> {
+impl<S: Sink> Sink for SpanContextSink<S> {
     fn enabled(&self, name: &str) -> bool {
         self.0.enabled(name)
     }
@@ -160,6 +221,7 @@ impl OpenTelemetrySink {
     /// provider.shutdown().unwrap();
     /// ```
     pub fn with_scope(scope: InstrumentationScope, provider: SdkLoggerProvider) -> Self {
+        register_span_capture();
         Self {
             logger: provider.logger_with_scope(scope),
             #[cfg(feature = "trace")]
@@ -261,7 +323,8 @@ impl Sink for OpenTelemetrySink {
     fn emit(&self, event: Event) {
         const MAX_DEPTH: u8 = 24;
 
-        let origin = monotelemetry_core::__private::origin();
+        let origin = origin();
+        let saved = original_span(&origin);
         if matches!(origin, Origin::Log { .. })
             && std::thread::current().name() == Some("reqwest-internal-sync-runtime")
         {
@@ -269,7 +332,9 @@ impl Sink for OpenTelemetrySink {
         }
         let mut record = self.logger.create_log_record();
         record.set_timestamp(event.time.into());
-        record.set_event_name(event.name);
+        if let Cow::Borrowed(name) = event.name {
+            record.set_event_name(name);
+        }
         record.set_body(event.name.into());
 
         let mut body = HashMap::with_capacity(event.body.len());
@@ -343,34 +408,50 @@ impl Sink for OpenTelemetrySink {
             {
                 source.remove("component");
             }
-            if original.is_event {
-                if let Some(name) = body.remove("event_name") {
-                    record.set_body(name);
+            let reserved = |name: &str| {
+                matches!(name, "" | "body" | "source" | "context" | "body.attributes")
+                    || name
+                        .strip_prefix("source.")
+                        .is_some_and(|k| source.contains_key(k))
+                    || name
+                        .strip_prefix("context.")
+                        .is_some_and(|k| event.context.get(k).is_some())
+            };
+            match original.kind {
+                span::Kind::Span => {
+                    if context.span().span_context().is_valid() {
+                        body.remove("trace_flags");
+                    }
+                    let mut captured = body.remove("attributes");
+                    if let Some(AnyValue::Map(items)) = &mut captured {
+                        attrs.extend(items.extract_if(|key, _| {
+                            let name = key.as_str();
+                            !reserved(name)
+                                && !name
+                                    .strip_prefix("body.")
+                                    .is_some_and(|k| body.contains_key(k))
+                        }));
+                        if items.is_empty() {
+                            captured = None;
+                        }
+                    }
+                    if let Some(value) = captured {
+                        body.insert(Key::new("attributes"), value);
+                    }
                 }
-            } else if context.span().span_context().is_valid() {
-                body.remove("trace_flags");
-            }
-            let mut captured = body.remove("attributes");
-            if let Some(AnyValue::Map(items)) = &mut captured {
-                attrs.extend(items.extract_if(|key, _| {
-                    let name = key.as_str();
-                    !matches!(name, "" | "body" | "source" | "context" | "body.attributes")
-                        && !name
-                            .strip_prefix("body.")
-                            .is_some_and(|k| body.contains_key(k))
-                        && !name
-                            .strip_prefix("source.")
-                            .is_some_and(|k| source.contains_key(k))
-                        && !name
-                            .strip_prefix("context.")
-                            .is_some_and(|k| event.context.get(k).is_some())
-                }));
-                if items.is_empty() {
-                    captured = None;
+                span::Kind::Event { dropped_attributes } => {
+                    if dropped_attributes > 0 {
+                        attrs.insert(
+                            Key::new("dropped_attributes_count"),
+                            AnyValue::Int(i64::from(dropped_attributes)),
+                        );
+                    }
+                    attrs.extend(body.extract_if(|key, _| {
+                        !reserved(key.as_str())
+                            && (dropped_attributes == 0
+                                || key.as_str() != "dropped_attributes_count")
+                    }));
                 }
-            }
-            if let Some(value) = captured {
-                body.insert(Key::new("attributes"), value);
             }
         }
         if let Some(AnyValue::String(location)) = source.get("code_location")
@@ -403,15 +484,17 @@ impl Sink for OpenTelemetrySink {
             }
         }
         for (key, value) in body {
-            attrs
-                .entry(Key::new(format!("body.{}", key.as_str())))
-                .or_insert(value);
+            let mut name = format!("body.{}", key.as_str());
+            while attrs.contains_key(name.as_str()) {
+                name.insert_str(0, "body.");
+            }
+            attrs.insert(Key::new(name), value);
         }
         for (key, value) in source {
             attrs.insert(Key::new(format!("source.{}", key.as_str())), value);
         }
         let span = context.span();
-        let active = span.span_context();
+        let active = saved.as_ref().unwrap_or_else(|| span.span_context());
         for (key, value) in event.context.iter() {
             if active.is_valid()
                 && ((key == "trace_id" && value == active.trace_id().to_string())

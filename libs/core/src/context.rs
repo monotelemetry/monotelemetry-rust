@@ -17,8 +17,6 @@ use std::fmt;
 
 use baggage::Baggage;
 use scopes::ScopeGuard;
-use serde::Deserialize;
-use serde::Deserializer;
 use serde::Serialize;
 
 use crate::scope::CONTEXT;
@@ -173,12 +171,6 @@ where
 {
     fn from_iter<I: IntoIterator<Item = (K, V)>>(pairs: I) -> Self {
         Self::from(Baggage::from_iter(pairs))
-    }
-}
-
-impl<'de> Deserialize<'de> for Context {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Baggage::deserialize(deserializer).map(Self::from)
     }
 }
 

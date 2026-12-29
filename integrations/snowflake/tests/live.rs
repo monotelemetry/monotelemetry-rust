@@ -15,6 +15,7 @@
 use std::env;
 
 use monotelemetry::Emitter;
+use monotelemetry::Sink as _;
 use monotelemetry::Timestamp;
 use monotelemetry_snowflake::SnowflakeConfig;
 use monotelemetry_snowflake::SnowflakeSink;
@@ -44,7 +45,7 @@ async fn writes_to_an_existing_table() -> Result<(), Box<dyn std::error::Error>>
             "comment.posted",
             mentions = 2,
             tags = ["a", "中文"],
-            stats = { score: 0.125, ids: [7, u64::MAX], enabled: true },
+            stats = serde_json::json!({"score": 0.125, "ids": [7, u64::MAX], "enabled": true}),
             missing = None::<u32>
         );
         monotelemetry::event!("notification.sent", recipient_id = "U8");
