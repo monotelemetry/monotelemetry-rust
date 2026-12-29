@@ -200,7 +200,8 @@ pub trait Sink: Send + Sync + 'static {
     fn drain<'a>(&'a self, _drain: &mut Drain<'a>) {}
 }
 
-/// Adds the incoming W3C trace ID to this output’s `context.trace_id` when the field is missing.
+/// Adds the incoming W3C trace ID to this output’s `context.trace_id` when both
+/// `trace_id` and `span_id` are absent from the event context.
 /// Other outputs keep the original event.
 ///
 /// ```rust
@@ -226,7 +227,9 @@ impl<S: Sink> TraceIdSink<S> {
     }
 
     fn enrich(event: &mut Event) {
-        if let Some(trace) = Scope::current().trace_context() {
+        if event.context.get("span_id").is_none()
+            && let Some(trace) = Scope::current().trace_context()
+        {
             event.add_context("trace_id", trace.trace_id());
         }
     }

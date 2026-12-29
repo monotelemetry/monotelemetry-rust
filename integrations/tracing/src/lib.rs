@@ -18,6 +18,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::time::Instant;
 
 use monotelemetry_core::__private::Origin;
 use monotelemetry_core::__private::current_or_parent;
@@ -199,6 +200,7 @@ impl Visit for Keys {
 
 struct ActiveSpan {
     scope: Scope,
+    started: Instant,
 }
 
 impl ActiveSpan {
@@ -243,6 +245,10 @@ impl ActiveSpan {
             ("attributes", attributes),
         ];
         if ended {
+            body.push((
+                "duration_s",
+                Value::from(self.started.elapsed().as_secs_f64()),
+            ));
             body.push(("status", Value::Str(status.unwrap_or("unset"))));
             if let Some(message) = message {
                 body.push(("status_message", Value::Str(message)));
@@ -278,7 +284,10 @@ where
         }
         let mut fields = Recorded::default();
         Scope::suppress(|| attrs.record(&mut fields));
-        let active = ActiveSpan { scope };
+        let active = ActiveSpan {
+            scope,
+            started: Instant::now(),
+        };
         active.emit("span.started", span.metadata(), &fields);
         let mut extensions = span.extensions_mut();
         extensions.insert(active);

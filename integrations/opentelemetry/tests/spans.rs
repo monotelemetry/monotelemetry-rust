@@ -109,6 +109,7 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
     child.set_attribute(KeyValue::new("body", "reserved"));
     child.set_attribute(KeyValue::new("context.user_id", "from-span"));
     child.set_attribute(KeyValue::new("rows", 0_i64));
+    child.set_attribute(KeyValue::new("body.duration_s", 42_i64));
     let unrelated = app.scope().with("user_id", "U8");
     std::thread::spawn(move || {
         let _scope = unrelated.enter();
@@ -150,6 +151,8 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
         events[1].body["attributes"]["mentions"],
         serde_json::json!([1, 2])
     );
+    assert!(!events[0].body.contains_key("duration_s"));
+    assert_eq!(events[2].body["duration_s"], 2e-9);
     assert_eq!(events[2].body["span_name"], "insert");
     assert_eq!(events[2].body["attributes"]["rows"], 0);
     assert_eq!(events[2].body["status"], "error");
@@ -173,7 +176,9 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
     let AnyValue::Map(original) = attrs(2)["body.attributes"] else {
         panic!()
     };
-    assert_eq!(original.len(), 2);
+    assert_eq!(original.len(), 3);
+    assert_eq!(attrs(2)["body.duration_s"], &AnyValue::Double(2e-9));
+    assert_eq!(original["body.duration_s"], AnyValue::Int(42));
     assert_eq!(original["body"], AnyValue::from("reserved"));
     assert_eq!(original["context.user_id"], AnyValue::from("from-span"));
     assert_eq!(attrs(2)["context.user_id"], &AnyValue::from("U7"));
@@ -233,6 +238,30 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
     }
     provider.shutdown().unwrap();
     logs.shutdown().unwrap();
+}
+
+#[test]
+fn captured_spans_keep_conflicting_ids_without_filling_the_other_id() {
+    let output = Recorder::default();
+    let app = Emitter::builder().sink(output.clone()).build();
+    let provider = SdkTracerProvider::builder()
+        .with_span_processor(SpanEvents::default())
+        .build();
+    let tracer = provider.tracer("app");
+    for key in ["trace_id", "span_id"] {
+        let scope = app.scope().with(key, "local");
+        let mut span = {
+            let _guard = scope.enter();
+            tracer.start("job")
+        };
+        span.add_event("step", vec![]);
+        span.end();
+        let events = output.take();
+        assert_eq!(events.len(), 3);
+        for event in events {
+            assert_eq!(event.context, scope.context());
+        }
+    }
 }
 
 #[test]

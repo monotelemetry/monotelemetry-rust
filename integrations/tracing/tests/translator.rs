@@ -230,6 +230,8 @@ fn events_inherit_span_fields_with_the_nearest_value_taking_precedence() {
     assert_eq!(events[1].context, events[2].context);
     assert_eq!(events[1].context, events[4].context);
     assert_eq!(events[0].context, events[5].context);
+    assert!(!events[1].body.contains_key("duration_s"));
+    assert!(events[4].body["duration_s"].as_f64().unwrap() >= 0.0);
     assert_eq!(events[4].body["attributes"]["order"], 2);
     let body = &events[2].body;
     assert_eq!(body["request_id"], "r1");

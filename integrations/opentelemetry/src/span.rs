@@ -38,6 +38,8 @@ use serde_json::Map;
 use serde_json::Value as Json;
 use serde_json::json;
 
+use crate::with_span_ids;
+
 const SPAN_EVENT: &str = "span.event";
 
 pub struct Original {
@@ -75,7 +77,7 @@ impl fmt::Debug for SpanEvents {
 
 impl SpanProcessor for SpanEvents {
     fn on_start(&self, span: &mut Span, _: &Context) {
-        let Some(mut scope) = Scope::current_if_enabled() else {
+        let Some(scope) = Scope::current_if_enabled() else {
             return;
         };
         let Some(data) = span.exported_data() else {
@@ -83,12 +85,7 @@ impl SpanProcessor for SpanEvents {
         };
         let context = &data.span_context;
         let key = (context.trace_id(), context.span_id());
-        if scope.get("trace_id").is_none() {
-            scope = scope.with("trace_id", key.0);
-        }
-        if scope.get("span_id").is_none() {
-            scope = scope.with("span_id", key.1);
-        }
+        let scope = scope.with_context(with_span_ids(scope.context(), context));
         let started = Started {
             scope,
             initial: data,
@@ -121,6 +118,9 @@ impl SpanProcessor for SpanEvents {
             emit(&scope, &span, SPAN_EVENT, event.timestamp, body);
         }
         let mut body = details(&span);
+        if let Ok(duration) = span.end_time.duration_since(span.start_time) {
+            body.insert("duration_s".into(), duration.as_secs_f64().into());
+        }
         let status = match &span.status {
             Status::Unset => "unset",
             Status::Ok => "ok",

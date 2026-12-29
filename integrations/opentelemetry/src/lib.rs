@@ -22,6 +22,7 @@ use std::collections::HashMap;
 
 use monotelemetry_core::__private::Origin;
 use monotelemetry_core::__private::Route;
+use monotelemetry_core::Context;
 use monotelemetry_core::Drain;
 use monotelemetry_core::Event;
 use monotelemetry_core::Sink;
@@ -34,6 +35,7 @@ use opentelemetry::logs::LogRecord as _;
 use opentelemetry::logs::Logger as _;
 use opentelemetry::logs::LoggerProvider as _;
 use opentelemetry::logs::Severity;
+use opentelemetry::trace::SpanContext;
 use opentelemetry::trace::TraceContextExt as _;
 pub use opentelemetry_sdk;
 use opentelemetry_sdk::Resource;
@@ -47,28 +49,46 @@ mod span;
 #[cfg(feature = "trace")]
 pub use self::span::SpanEvents;
 
-/// Fills a missing `context.trace_id` from the active OpenTelemetry span for one destination.
-/// Without a valid active span the event is unchanged.
+fn with_span_ids(fields: Context, span: &SpanContext) -> Context {
+    if !span.is_valid() {
+        return fields;
+    }
+    match (fields.get("trace_id"), fields.get("span_id")) {
+        (None, None) => fields
+            .with("trace_id", span.trace_id())
+            .with("span_id", span.span_id()),
+        (Some(id), None) if id == span.trace_id().to_string() => {
+            fields.with("span_id", span.span_id())
+        }
+        (None, Some(id)) if id == span.span_id().to_string() => {
+            fields.with("trace_id", span.trace_id())
+        }
+        _ => fields,
+    }
+}
+
+/// Fills missing `context.trace_id` and `context.span_id` from the active OpenTelemetry span.
+/// If either ID conflicts or the span is invalid, both fields stay unchanged.
 ///
 /// ```rust
 /// use monotelemetry::TerminalSink;
-/// use monotelemetry_opentelemetry::TraceIdSink;
+/// use monotelemetry_opentelemetry::SpanContextSink;
 ///
-/// let output = TraceIdSink::new(TerminalSink::new());
+/// let output = SpanContextSink::new(TerminalSink::new());
 /// monotelemetry::init("uploads", output).unwrap();
 /// ```
 #[derive(Clone, Debug)]
-pub struct TraceIdSink<S>(S);
+pub struct SpanContextSink<S>(S);
 
-impl<S: Sink> TraceIdSink<S> {
+impl<S: Sink> SpanContextSink<S> {
     /// Wraps a sink. If wrappers are nested, the outer one gets the first opportunity to add a
     /// trace ID.
     ///
     /// ```rust
     /// use monotelemetry::TerminalSink;
-    /// use monotelemetry_opentelemetry::TraceIdSink;
+    /// use monotelemetry_opentelemetry::SpanContextSink;
     ///
-    /// let output = TraceIdSink::new(TerminalSink::new());
+    /// let output = SpanContextSink::new(TerminalSink::new());
     /// let prefer_incoming = monotelemetry::TraceIdSink::new(output);
     /// ```
     pub fn new(sink: S) -> Self {
@@ -78,14 +98,11 @@ impl<S: Sink> TraceIdSink<S> {
     fn enrich(event: &mut Event) {
         let context = opentelemetry::Context::current();
         let span = context.span();
-        let sc = span.span_context();
-        if sc.is_valid() {
-            event.add_context("trace_id", sc.trace_id());
-        }
+        event.context = with_span_ids(std::mem::take(&mut event.context), span.span_context());
     }
 }
 
-impl<S: Sink> Sink for TraceIdSink<S> {
+impl<S: Sink> Sink for SpanContextSink<S> {
     fn enabled(&self, name: &str) -> bool {
         self.0.enabled(name)
     }

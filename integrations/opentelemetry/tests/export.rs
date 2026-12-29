@@ -24,6 +24,7 @@ use monotelemetry::Sink;
 use monotelemetry::TraceContext;
 use monotelemetry::Value;
 use monotelemetry_opentelemetry::OpenTelemetrySink;
+use monotelemetry_opentelemetry::SpanContextSink;
 use monotelemetry_test::Recorder;
 use opentelemetry::InstrumentationScope;
 use opentelemetry::Key;
@@ -714,10 +715,41 @@ fn mapping_preserves_literal_names_for_opentelemetry() {
 }
 
 #[test]
-fn trace_id_sinks_fill_missing_ids_in_delivery_order() {
+fn span_context_fills_only_compatible_ids() {
+    let output = Recorder::default();
+    let app = Emitter::builder()
+        .sink(SpanContextSink::new(output.clone()))
+        .build();
+    let provider = SdkTracerProvider::builder().build();
+    let span = provider.tracer("app").start("job");
+    let ids = span.span_context();
+    let empty = monotelemetry::Context::new();
+    let trace = empty.clone().with("trace_id", ids.trace_id());
+    let span_only = empty.clone().with("span_id", ids.span_id());
+    let pair = trace.clone().with("span_id", ids.span_id());
+    let _active = opentelemetry::Context::current_with_span(span).attach();
+    for fields in [empty.clone(), trace, span_only, pair.clone()] {
+        let _scope = app.scope().with_context(fields).enter();
+        monotelemetry::event!("job.started");
+        assert_eq!(output.take()[0].context, pair);
+    }
+    for fields in [
+        empty.clone().with("trace_id", "other"),
+        empty.clone().with("span_id", ""),
+        pair.with("span_id", "other"),
+    ] {
+        let _scope = app.scope().with_context(fields.clone()).enter();
+        monotelemetry::event!("job.started");
+        assert_eq!(output.take()[0].context, fields);
+    }
+}
+
+#[test]
+fn incoming_and_active_ids_follow_wrapper_order() {
     let provider = SdkTracerProvider::builder().build();
     let span = provider.tracer("app").start("job");
     let local = span.span_context().trace_id().to_string();
+    let id = span.span_context().span_id().to_string();
     let _active = opentelemetry::Context::current_with_span(span).attach();
     let parent = "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01";
     let remote = TraceContext::from_headers(parent, None).unwrap();
@@ -726,29 +758,43 @@ fn trace_id_sinks_fill_missing_ids_in_delivery_order() {
     let otel = Recorder::default();
     let app = Emitter::builder()
         .sink(plain.clone())
-        .sink(monotelemetry::TraceIdSink::new(
-            monotelemetry_opentelemetry::TraceIdSink::new(mtel.clone()),
-        ))
-        .sink(monotelemetry_opentelemetry::TraceIdSink::new(
-            monotelemetry::TraceIdSink::new(otel.clone()),
-        ))
+        .sink(monotelemetry::TraceIdSink::new(SpanContextSink::new(
+            mtel.clone(),
+        )))
+        .sink(SpanContextSink::new(monotelemetry::TraceIdSink::new(
+            otel.clone(),
+        )))
         .build();
     let _guard = app.bind();
     monotelemetry::event!("scheduled");
     let _scope = Scope::current().with_trace_context(remote).enter();
     monotelemetry::event!("received");
+    {
+        let _guard = Scope::current().with("span_id", "other").enter();
+        monotelemetry::event!("conflicting");
+    }
+    {
+        let _guard = Scope::current().with("span_id", &id).enter();
+        monotelemetry::event!("matching");
+    }
     let _empty = Scope::current().with("trace_id", "").enter();
     monotelemetry::event!("explicit");
+    let pair = (Some(local.as_str()), Some(id.as_str()));
+    let explicit = (Some(""), None);
+    let other = (None, Some("other"));
+    let matching = (None, Some(id.as_str()));
+    let missing = (None, None);
+    let incoming = (Some(&parent[3..35]), None);
     for (sink, expected) in [
-        (plain, [None, None, Some("")]),
-        (mtel, [Some(local.as_str()), Some(&parent[3..35]), Some("")]),
-        (otel, [Some(local.as_str()), Some(local.as_str()), Some("")]),
+        (plain, [missing, missing, other, matching, explicit]),
+        (mtel, [pair, incoming, other, pair, explicit]),
+        (otel, [pair, pair, other, pair, explicit]),
     ] {
         let events = sink.take();
         assert_eq!(
             events
                 .iter()
-                .map(|e| e.context.get("trace_id"))
+                .map(|e| (e.context.get("trace_id"), e.context.get("span_id")))
                 .collect::<Vec<_>>(),
             expected
         );
