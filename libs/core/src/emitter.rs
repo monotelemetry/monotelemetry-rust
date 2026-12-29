@@ -23,6 +23,7 @@ use serde_json::Map;
 use serde_json::Value as Json;
 
 use crate::Body;
+use crate::Context;
 use crate::Event;
 use crate::Fields;
 use crate::Scope;
@@ -38,6 +39,18 @@ use crate::sink::Route;
 use crate::sink::warn;
 
 pub(crate) static GLOBAL: OnceLock<Emitter> = OnceLock::new();
+
+#[doc(hidden)]
+pub static SPAN_CONTEXT: OnceLock<fn(Context) -> Context> = OnceLock::new();
+
+#[doc(hidden)]
+pub fn event_context(scope: &Scope) -> Context {
+    let fields = scope.context();
+    match SPAN_CONTEXT.get() {
+        Some(enrich) => enrich(fields),
+        None => fields,
+    }
+}
 
 /// An emitter has already been installed for this process.
 ///
@@ -243,7 +256,14 @@ pub struct PendingEvent<'a> {
 #[doc(hidden)]
 impl PendingEvent<'_> {
     pub fn emit(self, body: Fields<'_>) {
-        self.dispatch(None, None, || body.into(), Timestamp::now(), Origin::Event);
+        self.dispatch(
+            None,
+            None,
+            || body.into(),
+            Timestamp::now(),
+            Origin::Event,
+            None,
+        );
     }
 
     fn dispatch(
@@ -253,6 +273,7 @@ impl PendingEvent<'_> {
         body: impl FnOnce() -> Body,
         time: Timestamp,
         origin: Origin,
+        context: Option<Context>,
     ) {
         let Some(_guard) = Emitting::enter(origin) else {
             return;
@@ -262,7 +283,7 @@ impl PendingEvent<'_> {
             time,
             name: self.name,
             source: Source::at(self.source, component, location),
-            context: self.scope.context(),
+            context: context.unwrap_or_else(|| event_context(self.scope)),
             body: body(),
         };
         self.route.deliver(self.sinks, event);
@@ -282,12 +303,14 @@ pub fn emit_static(
         || Body::from_static(body),
         Timestamp::now(),
         Origin::Event,
+        None,
     );
 }
 
 #[doc(hidden)]
 pub fn emit_at(
     pending: PendingEvent<'_>,
+    context: Context,
     time: Timestamp,
     component: &str,
     location: Option<String>,
@@ -299,6 +322,7 @@ pub fn emit_at(
         || body.into(),
         time,
         Origin::Event,
+        Some(context),
     );
 }
 
@@ -329,6 +353,7 @@ pub fn emit_record(
         || body.into(),
         Timestamp::now(),
         origin,
+        None,
     );
 }
 

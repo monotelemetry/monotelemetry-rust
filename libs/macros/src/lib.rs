@@ -56,8 +56,10 @@ fn key(input: ParseStream) -> Result<(LitStr, Option<Expr>)> {
 
 /// Records an event with the current context and call site.
 ///
-/// Use a string literal for the name. Body fields accept `key = value`, a
-/// variable shorthand, or a quoted key. Nested objects use `key: value`.
+/// Use a string literal or `name: expression` for the event name.
+///
+/// Body fields accept `key = value`, a variable shorthand, or a quoted key.
+/// Nested objects use `key: value`.
 /// Fields are evaluated once in source order. Within each object only
 /// the last value of a repeated key is recorded.
 ///

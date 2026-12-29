@@ -299,7 +299,7 @@ impl Scope {
     ///     );
     /// }
     /// ```
-    pub fn emit(&self, name: &'static str, body: Fields<'_>) {
+    pub fn emit(&self, name: impl Into<Cow<'static, str>>, body: Fields<'_>) {
         if let Some(pending) = self.prepare(name) {
             pending.emit(body);
         }

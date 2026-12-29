@@ -16,6 +16,8 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::SystemTime;
 
@@ -40,7 +42,11 @@ use serde_json::Map;
 use serde_json::Value as Json;
 use serde_json::json;
 
+use crate::current_span_ids;
 use crate::with_span_ids;
+
+static PROCESSORS: AtomicUsize = AtomicUsize::new(0);
+type Scopes = HashMap<(TraceId, SpanId), Scope>;
 
 pub enum Kind {
     Span,
@@ -53,7 +59,8 @@ pub struct Original {
 }
 
 /// Records completed spans at their start time and span events at their own timestamps, using
-/// the scope active at span creation. Enable the `trace` feature.
+/// the scope active at span creation. While installed, native events and captured logs also
+/// include the active span IDs. Enable the `trace` feature.
 ///
 /// ```rust
 /// use monotelemetry_opentelemetry::SpanEvents;
@@ -64,9 +71,29 @@ pub struct Original {
 ///     .build();
 /// provider.shutdown().unwrap();
 /// ```
-#[derive(Default)]
 pub struct SpanEvents {
-    scopes: Mutex<HashMap<(TraceId, SpanId), Scope>>,
+    scopes: Mutex<Option<Scopes>>,
+}
+
+impl Default for SpanEvents {
+    fn default() -> Self {
+        let _ = monotelemetry_core::__private::SPAN_CONTEXT.set(|fields| {
+            if PROCESSORS.load(Ordering::Relaxed) == 0 {
+                return fields;
+            }
+            current_span_ids(fields)
+        });
+        PROCESSORS.fetch_add(1, Ordering::Relaxed);
+        Self {
+            scopes: Mutex::new(Some(HashMap::new())),
+        }
+    }
+}
+
+impl Drop for SpanEvents {
+    fn drop(&mut self) {
+        let _ = self.shutdown();
+    }
 }
 
 impl fmt::Debug for SpanEvents {
@@ -85,13 +112,20 @@ impl SpanProcessor for SpanEvents {
         }
         let context = span.span_context();
         let key = (context.trace_id(), context.span_id());
-        let scope = scope.with_context(with_span_ids(scope.context(), context));
-        self.scopes.lock().unwrap().insert(key, scope);
+        if let Some(scopes) = self.scopes.lock().unwrap().as_mut() {
+            scopes.insert(key, scope);
+        }
     }
 
     fn on_end(&self, mut span: SpanData) {
         let key = (span.span_context.trace_id(), span.span_context.span_id());
-        let Some(scope) = self.scopes.lock().unwrap().remove(&key) else {
+        let Some(scope) = self
+            .scopes
+            .lock()
+            .unwrap()
+            .as_mut()
+            .and_then(|scopes| scopes.remove(&key))
+        else {
             return;
         };
         let mut body = details(&span);
@@ -170,7 +204,9 @@ impl SpanProcessor for SpanEvents {
     }
 
     fn shutdown_with_timeout(&self, _: Duration) -> OTelSdkResult {
-        self.scopes.lock().unwrap().clear();
+        if self.scopes.lock().unwrap().take().is_some() {
+            PROCESSORS.fetch_sub(1, Ordering::Relaxed);
+        }
         Ok(())
     }
 }
@@ -271,6 +307,7 @@ fn emit(
         .attach();
     monotelemetry_core::__private::emit_at(
         pending,
+        with_span_ids(scope.context(), &span.span_context),
         time,
         span.instrumentation_scope.name(),
         location,

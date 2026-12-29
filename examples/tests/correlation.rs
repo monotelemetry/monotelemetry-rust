@@ -1,0 +1,92 @@
+// Copyright 2026 MonoTelemetry Developers
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use monotelemetry::Emitter;
+use monotelemetry::Scope;
+use monotelemetry::event;
+use monotelemetry_opentelemetry::SpanEvents;
+use monotelemetry_opentelemetry::opentelemetry::Context;
+use monotelemetry_opentelemetry::opentelemetry::trace::Span as _;
+use monotelemetry_opentelemetry::opentelemetry::trace::TraceContextExt as _;
+use monotelemetry_opentelemetry::opentelemetry::trace::Tracer as _;
+use monotelemetry_opentelemetry::opentelemetry::trace::TracerProvider as _;
+use monotelemetry_opentelemetry::opentelemetry_sdk::trace::Sampler;
+use monotelemetry_opentelemetry::opentelemetry_sdk::trace::SdkTracerProvider;
+use monotelemetry_test::Recorder;
+
+#[test]
+fn native_events_and_logs_follow_the_current_unsampled_span() {
+    let records = Recorder::default();
+    let app = Emitter::builder().sink(records.clone()).build();
+    let _scope = app.scope().with("file_id", "F42").enter();
+    monotelemetry_tracing::Translator::new().install().unwrap();
+    let provider = SdkTracerProvider::builder()
+        .with_sampler(Sampler::AlwaysOff)
+        .with_span_processor(SpanEvents::default())
+        .build();
+    let tracer = provider.tracer("storage");
+    let parent = tracer.start("read");
+    let trace = parent.span_context().trace_id().to_string();
+    let outer = parent.span_context().span_id().to_string();
+    let _parent = Context::current_with_span(parent).attach();
+    event!("file.opened");
+    let inner;
+    let local;
+    {
+        let child = tracer.start("lookup");
+        inner = child.span_context().span_id().to_string();
+        assert_ne!(outer, inner);
+        let _child = Context::current_with_span(child).attach();
+        event!(name: String::from("cache.miss"));
+        tracing::info!("miss");
+        log::Log::log(
+            &monotelemetry_log::Translator::new(),
+            &log::Record::builder()
+                .level(log::Level::Warn)
+                .args(format_args!("retry"))
+                .build(),
+        );
+        local = tracing::info_span!("lookup");
+        let mut request = http::Request::new(());
+        monotelemetry_tower::propagate().inject_request(&mut request);
+        assert_eq!(request.headers()["baggage"], "file_id=F42");
+        let _override = Scope::current().with("trace_id", "local").enter();
+        event!("explicit");
+    }
+    drop(local);
+    let other = SpanEvents::default();
+    provider.shutdown().unwrap();
+    event!("file.read");
+    drop(other);
+    event!("detached");
+
+    let events = records.take();
+    assert_eq!(events.len(), 8);
+    for (index, id) in [
+        (0, &outer),
+        (1, &inner),
+        (2, &inner),
+        (3, &inner),
+        (5, &inner),
+        (6, &outer),
+    ] {
+        assert_eq!(events[index].context.get("file_id"), Some("F42"));
+        assert_eq!(events[index].context.get("trace_id"), Some(trace.as_str()));
+        assert_eq!(events[index].context.get("span_id"), Some(id.as_str()));
+    }
+    assert_eq!(events[4].context.get("trace_id"), Some("local"));
+    assert_eq!(events[4].context.get("span_id"), None);
+    assert_eq!(events[5].name, "span");
+    assert_eq!(events[7].context, Scope::current().context());
+}

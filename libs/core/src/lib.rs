@@ -28,9 +28,11 @@ pub mod propagation;
 #[doc(hidden)]
 pub mod __private {
     pub use crate::emitter::PendingEvent;
+    pub use crate::emitter::SPAN_CONTEXT;
     pub use crate::emitter::emit_at;
     pub use crate::emitter::emit_record;
     pub use crate::emitter::emit_static;
+    pub use crate::emitter::event_context;
     pub use crate::json::write_value;
     pub use crate::scope::Origin;
     pub use crate::scope::current_or_parent;

@@ -13,6 +13,8 @@
 // limitations under the License.
 
 use monotelemetry::Emitter;
+use monotelemetry::Fields;
+use monotelemetry::FilterSink;
 use monotelemetry::ScopedExt;
 use monotelemetry::event;
 use monotelemetry_test::Recorder;
@@ -82,4 +84,32 @@ fn array_items_do_not_consume_the_callers_macro_recursion_limit() {
     let items = events[0].body["items"].as_array().unwrap();
     assert_eq!(items.len(), 18);
     assert_eq!(items[17], json!({"id":18, "value":18}));
+}
+
+#[test]
+fn runtime_names_select_sinks_before_body_evaluation() {
+    let records = Recorder::default();
+    let app = Emitter::builder()
+        .sink(FilterSink::by_name(records.clone(), |name| {
+            name == "cache.miss"
+        }))
+        .build();
+    let scope = app.scope().with("file_id", "F42");
+    let _guard = scope.enter();
+    let mut seen = Vec::new();
+    for result in ["hit", "miss"] {
+        event!(name: format!("cache.{result}"), name = { seen.push(result); result });
+    }
+    event!(app, name: String::from("cache.miss"), cache = "memory");
+    scope.emit(String::from("cache.miss"), Fields::default());
+
+    assert_eq!(seen, ["miss"]);
+    let events = records.take();
+    assert_eq!(events.len(), 3);
+    assert_eq!(events[0].body["name"], "miss");
+    assert_eq!(events[1].body["cache"], "memory");
+    for event in events {
+        assert_eq!(event.name, "cache.miss");
+        assert_eq!(event.context.get("file_id"), Some("F42"));
+    }
 }

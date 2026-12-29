@@ -33,19 +33,28 @@ use syn::token;
 use crate::key;
 use crate::sdk;
 
+mod kw {
+    syn::custom_keyword!(name);
+}
+
 pub fn parse(input: ParseStream) -> Result<TokenStream> {
     let sdk = sdk();
     let scope = Ident::new("__monotelemetry_scope", Span::mixed_site());
     let pending = Ident::new("__monotelemetry_pending", Span::mixed_site());
     let emitter = Ident::new("__monotelemetry_emitter", Span::mixed_site());
-    let explicit = if input.peek(LitStr) {
+    let named = input.peek(kw::name) && input.peek2(Token![:]) && !input.peek2(Token![::]);
+    let explicit = if input.peek(LitStr) || named {
         None
     } else {
         let expr: Expr = input.parse()?;
         input.parse::<Token![,]>()?;
         Some(expr)
     };
-    let name: LitStr = input.parse()?;
+    if !input.peek(LitStr) {
+        input.parse::<kw::name>()?;
+        input.parse::<Token![:]>()?;
+    }
+    let name: Expr = input.parse()?;
     let (bind, prepare) = match explicit {
         Some(expr) => (
             quote!(let #emitter = &(#expr);),

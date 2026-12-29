@@ -22,6 +22,7 @@ use std::time::Instant;
 
 use monotelemetry_core::__private::Origin;
 use monotelemetry_core::__private::current_or_parent;
+use monotelemetry_core::Context;
 use monotelemetry_core::Fields;
 use monotelemetry_core::Scope;
 use monotelemetry_core::Timestamp;
@@ -204,6 +205,7 @@ impl Visit for Keys {
 
 struct ActiveSpan {
     scope: Scope,
+    context: Context,
     time: Timestamp,
     started: Instant,
 }
@@ -248,7 +250,14 @@ impl ActiveSpan {
             (Some(file), None) if !file.is_empty() => Some(file.to_owned()),
             _ => None,
         };
-        monotelemetry_core::__private::emit_at(pending, self.time, component, location, body);
+        monotelemetry_core::__private::emit_at(
+            pending,
+            self.context,
+            self.time,
+            component,
+            location,
+            body,
+        );
     }
 }
 
@@ -269,6 +278,7 @@ where
             return;
         }
         let active = ActiveSpan {
+            context: monotelemetry_core::__private::event_context(&scope),
             scope,
             time: Timestamp::now(),
             started: Instant::now(),

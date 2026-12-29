@@ -49,6 +49,11 @@ mod span;
 #[cfg(feature = "trace")]
 pub use self::span::SpanEvents;
 
+fn current_span_ids(fields: Context) -> Context {
+    let context = opentelemetry::Context::current();
+    with_span_ids(fields, context.span().span_context())
+}
+
 fn with_span_ids(fields: Context, span: &SpanContext) -> Context {
     if !span.is_valid() {
         return fields;
@@ -96,9 +101,7 @@ impl<S: Sink> SpanContextSink<S> {
     }
 
     fn enrich(event: &mut Event) {
-        let context = opentelemetry::Context::current();
-        let span = context.span();
-        event.context = with_span_ids(std::mem::take(&mut event.context), span.span_context());
+        event.context = current_span_ids(std::mem::take(&mut event.context));
     }
 }
 
