@@ -27,16 +27,16 @@ rust-version = "1.91.0"
 
 [workspace.dependencies]
 monotelemetry = { path = "libs/monotelemetry" }
-monotelemetry-actix = { version = "0.0.2", path = "integrations/actix" }
-monotelemetry-batch = { version = "0.0.2", path = "libs/batch" }
-monotelemetry-core = { version = "0.0.2", path = "libs/core" }
+monotelemetry-actix = { version = "0.0.3", path = "integrations/actix" }
+monotelemetry-batch = { version = "0.0.3", path = "libs/batch" }
+monotelemetry-core = { version = "0.0.3", path = "libs/core" }
 monotelemetry-log = { path = "integrations/log" }
-monotelemetry-macros = { version = "0.0.2", path = "libs/macros" }
-monotelemetry-opentelemetry = { version = "0.0.2", path = "integrations/opentelemetry" }
-monotelemetry-poem = { version = "0.0.2", path = "integrations/poem" }
-monotelemetry-reqwest = { version = "0.0.2", path = "integrations/reqwest" }
+monotelemetry-macros = { version = "0.0.3", path = "libs/macros" }
+monotelemetry-opentelemetry = { version = "0.0.3", path = "integrations/opentelemetry" }
+monotelemetry-poem = { version = "0.0.3", path = "integrations/poem" }
+monotelemetry-reqwest = { version = "0.0.3", path = "integrations/reqwest" }
 monotelemetry-test = { path = "test-support" }
-monotelemetry-tower = { version = "0.0.2", path = "integrations/tower" }
+monotelemetry-tower = { version = "0.0.3", path = "integrations/tower" }
 monotelemetry-tracing = { path = "integrations/tracing" }
 
 actix-http = { version = "3.22.0", default-features = false }

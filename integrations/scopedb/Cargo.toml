@@ -14,7 +14,7 @@
 
 [package]
 name = "monotelemetry-scopedb"
-version = "0.0.2"
+version = "0.0.3"
 
 description = "Write MonoTelemetry events to ScopeDB."
 documentation = "https://docs.rs/monotelemetry-scopedb"

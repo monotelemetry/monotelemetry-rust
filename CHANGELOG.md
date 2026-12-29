@@ -1,5 +1,81 @@
 # Changelog
 
+## monotelemetry-core-v0.0.3 (2026-12-30)
+
+- Pass a closure returning `Body` to `Scope::emit`. Use JSON values in place of the borrowed `Fields`, `Value` and `ValueVisitor` APIs. `Event::name` accepts owned names through `Cow<'static, str>`.
+- Use the `Sink` trait for flushing and shutdown. Wrappers can forward both operations through `drain`.
+- Copy the incoming W3C trace ID only when both `trace_id` and `span_id` are absent.
+
+## monotelemetry-macros-v0.0.3 (2026-12-30)
+
+- Use a string literal for the `event!` name and serializable Rust expressions for field values. Replace nested object literals with a serializable struct or map. Pass `&value` to retain ownership of a `String`.
+
+## monotelemetry-v0.0.3 (2026-12-30)
+
+- Pass serializable values to `event!`. Use a string literal for the name and borrow owned strings that you need after the call. For direct emission, pass a closure returning `Body` to `Scope::emit`.
+- Import `monotelemetry::Sink` when calling `flush` or `shutdown` directly on a database sink.
+
+## monotelemetry-batch-v0.0.3 (2026-12-30)
+
+- Use `Sink::flush` and `Sink::shutdown` to drain a batch. Clones share one worker and a single drain operation.
+
+## monotelemetry-actix-v0.0.3 (2026-12-30)
+
+- Use the 0.0.3 core for request scopes in Actix Web and awc.
+
+## monotelemetry-poem-v0.0.3 (2026-12-30)
+
+- Carry the local scope through Poem requests and response bodies with the 0.0.3 core.
+
+## monotelemetry-reqwest-v0.0.3 (2026-12-30)
+
+- Use the 0.0.3 core when injecting the active scope into outgoing requests.
+
+## monotelemetry-tower-v0.0.3 (2026-12-30)
+
+- Use the 0.0.3 core for server scope extraction and client header injection.
+
+## monotelemetry-log-v0.0.3 (2026-12-30)
+
+- Capture log messages and key-value fields in the 0.0.3 event body while retaining the original level and error information.
+
+## monotelemetry-opentelemetry-v0.0.3 (2026-12-30)
+
+- Replace `monotelemetry_opentelemetry::TraceIdSink` with `SpanContextSink`. Fill missing `context.trace_id` and `context.span_id` from the active span. If either ID conflicts, keep both fields unchanged.
+- Span capture emits one `span` event on completion. Update queries that use `span.started` or `span.ended`. Its `time` is the start time and `body.duration_s` is elapsed time in seconds.
+- Events recorded on a span keep their own names and timestamps. Read their attributes directly from `body`.
+
+## monotelemetry-tracing-v0.0.3 (2026-12-30)
+
+- Read one `span` event when the last handle closes. It carries the creation time, final fields and elapsed seconds in `body.duration_s`.
+
+## monotelemetry-bigquery-v0.0.3 (2026-12-30)
+
+- Import `monotelemetry::Sink` to call `flush` and `shutdown` directly on the sink.
+
+## monotelemetry-clickhouse-v0.0.3 (2026-12-30)
+
+- Partition the bundled table by month, order rows by time and index context values with a Bloom filter.
+- Import `monotelemetry::Sink` to call `flush` and `shutdown` directly on the sink.
+
+## monotelemetry-duckdb-v0.0.3 (2026-12-30)
+
+- Import `monotelemetry::Sink` to call `flush` and `shutdown` directly on the sink.
+
+## monotelemetry-postgres-v0.0.3 (2026-12-30)
+
+- Add a BRIN index on time and a GIN index on context to the bundled schema.
+- Import `monotelemetry::Sink` to call `flush` and `shutdown` directly on the sink.
+
+## monotelemetry-scopedb-v0.0.3 (2026-12-30)
+
+- Partition the bundled catalog by day, cluster by name and time, and index body, source and context for search.
+- Import `monotelemetry::Sink` to call `flush` and `shutdown` directly on the sink.
+
+## monotelemetry-snowflake-v0.0.3 (2026-12-30)
+
+- Import `monotelemetry::Sink` to call `flush` and `shutdown` directly on the sink.
+
 ## monotelemetry-core-v0.0.2 (2026-12-28)
 
 - Skip invalid local Baggage keys during injection while preserving valid members and their properties.

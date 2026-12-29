@@ -14,7 +14,7 @@
 
 [package]
 name = "monotelemetry-bigquery"
-version = "0.0.2"
+version = "0.0.3"
 
 description = "Write MonoTelemetry events to BigQuery."
 documentation = "https://docs.rs/monotelemetry-bigquery"
