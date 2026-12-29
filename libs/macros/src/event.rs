@@ -17,6 +17,7 @@ use std::collections::HashSet;
 use proc_macro2::Span;
 use proc_macro2::TokenStream;
 use quote::quote;
+use syn::Error;
 use syn::Expr;
 use syn::Ident;
 use syn::Index;
@@ -28,28 +29,21 @@ use syn::parse::ParseStream;
 use crate::parse_fields;
 use crate::sdk;
 
-mod kw {
-    syn::custom_keyword!(name);
-}
-
 pub fn parse(input: ParseStream) -> Result<TokenStream> {
     let sdk = sdk();
     let scope = Ident::new("__monotelemetry_scope", Span::mixed_site());
     let pending = Ident::new("__monotelemetry_pending", Span::mixed_site());
     let emitter = Ident::new("__monotelemetry_emitter", Span::mixed_site());
-    let named = input.peek(kw::name) && input.peek2(Token![:]) && !input.peek2(Token![::]);
-    let explicit = if input.peek(LitStr) || named {
+    let explicit = if input.peek(LitStr) {
         None
     } else {
         let expr: Expr = input.parse()?;
-        input.parse::<Token![,]>()?;
+        input
+            .parse::<Token![,]>()
+            .map_err(|_| Error::new_spanned(&expr, "event name must be a string literal"))?;
         Some(expr)
     };
-    if !input.peek(LitStr) {
-        input.parse::<kw::name>()?;
-        input.parse::<Token![:]>()?;
-    }
-    let name: Expr = input.parse()?;
+    let name: LitStr = input.parse()?;
     let (bind, prepare) = match explicit {
         Some(expr) => (
             quote!(let #emitter = &(#expr);),

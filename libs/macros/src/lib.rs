@@ -65,7 +65,7 @@ fn parse_fields(input: ParseStream) -> Result<Punctuated<(LitStr, Expr), Token![
 
 /// Records an event with the current context and call site.
 ///
-/// Use a string literal or `name: expression` for the event name.
+/// The event name must be a string literal.
 ///
 /// Body fields accept `key = value`, a variable
 /// shorthand, or a quoted key. Values are Rust expressions that implement

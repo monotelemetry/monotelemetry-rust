@@ -454,22 +454,6 @@ fn typed_fields_and_trace_context_reach_the_exporter_without_duplicate_keys() {
 }
 
 #[test]
-fn runtime_event_names_keep_their_body_and_static_names_fill_event_name() {
-    let records = capture(|ctx| {
-        let _scope = ctx.enter();
-        let name = "cache.miss";
-        monotelemetry::event!(name: name);
-        monotelemetry::event!(name: name.to_owned());
-    });
-    assert_eq!(records.len(), 2);
-    assert_eq!(records[0].event_name(), Some("cache.miss"));
-    assert_eq!(records[1].event_name(), None);
-    for record in records {
-        assert_eq!(record.body(), Some(&AnyValue::from("cache.miss")));
-    }
-}
-
-#[test]
 fn only_the_active_span_is_linked_regardless_of_event_fields() {
     let provider = SdkTracerProvider::builder().build();
     let span = provider.tracer("app").start("request");

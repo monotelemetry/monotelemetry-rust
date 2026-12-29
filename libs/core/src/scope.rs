@@ -325,7 +325,7 @@ impl Scope {
     ///     });
     /// }
     /// ```
-    pub fn emit(&self, name: impl Into<Cow<'static, str>>, body: impl FnOnce() -> Body) {
+    pub fn emit(&self, name: &'static str, body: impl FnOnce() -> Body) {
         if let Some(pending) = self.prepare(name) {
             pending.emit(None, None, body, Timestamp::now(), Origin::Event, None);
         }
