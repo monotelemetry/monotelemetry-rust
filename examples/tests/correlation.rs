@@ -53,7 +53,7 @@ fn native_events_and_logs_follow_the_current_unsampled_span() {
         inner = child.span_context().span_id().to_string();
         assert_ne!(outer, inner);
         let _child = Context::current_with_span(child).attach();
-        event!(name: String::from("cache.miss"));
+        event!("cache.miss");
         tracing::info!("miss");
         log::Log::log(
             &monotelemetry_log::Translator::new(),

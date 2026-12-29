@@ -97,7 +97,7 @@ fn capture_moves_strings_and_borrows_other_values() {
 }
 
 #[test]
-fn runtime_names_select_sinks_before_body_evaluation() {
+fn name_filter_uses_the_event_name_before_evaluating_body_fields() {
     let records = Recorder::default();
     let app = Emitter::builder()
         .sink(FilterSink::by_name(records.clone(), |name| {
@@ -106,14 +106,19 @@ fn runtime_names_select_sinks_before_body_evaluation() {
         .build();
     let scope = app.scope().with("file_id", "F42");
     let _guard = scope.enter();
-    let mut seen = Vec::new();
-    for result in ["hit", "miss"] {
-        event!(name: format!("cache.{result}"), name = { seen.push(result); result });
-    }
-    event!(app, name: String::from("cache.miss"), cache = "memory");
-    scope.emit(String::from("cache.miss"), monotelemetry::Body::default);
+    let mut evaluated = false;
+    event!(
+        "cache.hit",
+        name = {
+            evaluated = true;
+            "cache.miss"
+        }
+    );
+    event!("cache.miss", name = "miss");
+    event!(app, "cache.miss", cache = "memory");
+    scope.emit("cache.miss", monotelemetry::Body::default);
 
-    assert_eq!(seen, ["miss"]);
+    assert!(!evaluated);
     let events = records.take();
     assert_eq!(events.len(), 3);
     assert_eq!(events[0].body["name"], "miss");
