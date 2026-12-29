@@ -71,7 +71,7 @@ async fn postgres_round_trip() {
         .await
         .unwrap();
     let ddl = include_str!("../schema.sql").replace("CREATE TABLE", "CREATE TEMP TABLE");
-    sqlx::query(AssertSqlSafe(ddl))
+    sqlx::raw_sql(AssertSqlSafe(ddl))
         .execute(&pool)
         .await
         .unwrap();
