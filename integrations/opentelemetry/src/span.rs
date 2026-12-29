@@ -27,6 +27,7 @@ use opentelemetry::KeyValue;
 use opentelemetry::SpanId;
 use opentelemetry::TraceId;
 use opentelemetry::Value as Attribute;
+use opentelemetry::trace::Span as _;
 use opentelemetry::trace::SpanKind;
 use opentelemetry::trace::Status;
 use opentelemetry::trace::TraceContextExt as _;
@@ -47,13 +48,8 @@ pub struct Original {
     pub is_event: bool,
 }
 
-struct Started {
-    scope: Scope,
-    initial: SpanData,
-}
-
-/// A span processor that records span boundaries and span events using the scope active at span
-/// creation. Enable the `trace` feature.
+/// Records completed spans at their start time and span events at their own timestamps, using
+/// the scope active at span creation. Enable the `trace` feature.
 ///
 /// ```rust
 /// use monotelemetry_opentelemetry::SpanEvents;
@@ -66,7 +62,7 @@ struct Started {
 /// ```
 #[derive(Default)]
 pub struct SpanEvents {
-    scopes: Mutex<HashMap<(TraceId, SpanId), Started>>,
+    scopes: Mutex<HashMap<(TraceId, SpanId), Scope>>,
 }
 
 impl fmt::Debug for SpanEvents {
@@ -80,43 +76,20 @@ impl SpanProcessor for SpanEvents {
         let Some(scope) = Scope::current_if_enabled() else {
             return;
         };
-        let Some(data) = span.exported_data() else {
+        if !span.is_recording() {
             return;
-        };
-        let context = &data.span_context;
+        }
+        let context = span.span_context();
         let key = (context.trace_id(), context.span_id());
         let scope = scope.with_context(with_span_ids(scope.context(), context));
-        let started = Started {
-            scope,
-            initial: data,
-        };
-        self.scopes.lock().unwrap().insert(key, started);
+        self.scopes.lock().unwrap().insert(key, scope);
     }
 
     fn on_end(&self, span: SpanData) {
         let key = (span.span_context.trace_id(), span.span_context.span_id());
-        let Some(Started { scope, initial }) = self.scopes.lock().unwrap().remove(&key) else {
+        let Some(scope) = self.scopes.lock().unwrap().remove(&key) else {
             return;
         };
-        emit(
-            &scope,
-            &initial,
-            "span.started",
-            initial.start_time,
-            details(&initial),
-        );
-        for event in span.events.iter() {
-            let mut body = Map::new();
-            body.insert("event_name".into(), event.name.as_ref().into());
-            body.insert("attributes".into(), attributes(&event.attributes).into());
-            if event.dropped_attributes_count > 0 {
-                body.insert(
-                    "dropped_attributes_count".into(),
-                    event.dropped_attributes_count.into(),
-                );
-            }
-            emit(&scope, &span, SPAN_EVENT, event.timestamp, body);
-        }
         let mut body = details(&span);
         if let Ok(duration) = span.end_time.duration_since(span.start_time) {
             body.insert("duration_s".into(), duration.as_secs_f64().into());
@@ -166,7 +139,19 @@ impl SpanProcessor for SpanEvents {
                 span.links.dropped_count.into(),
             );
         }
-        emit(&scope, &span, "span.ended", span.end_time, body);
+        emit(&scope, &span, "span", span.start_time, body);
+        for event in span.events.iter() {
+            let mut body = Map::new();
+            body.insert("event_name".into(), event.name.as_ref().into());
+            body.insert("attributes".into(), attributes(&event.attributes).into());
+            if event.dropped_attributes_count > 0 {
+                body.insert(
+                    "dropped_attributes_count".into(),
+                    event.dropped_attributes_count.into(),
+                );
+            }
+            emit(&scope, &span, SPAN_EVENT, event.timestamp, body);
+        }
     }
 
     fn force_flush(&self) -> OTelSdkResult {

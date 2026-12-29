@@ -251,10 +251,9 @@ async fn main() {
     let expected = [
         ("ingest.started", ""),
         ("log", "INFO"),
-        ("span.started", ""),
+        ("span", ""),
         ("retry", "WARN"),
         ("log", "WARN"),
-        ("span.ended", ""),
         ("ingest.finished", ""),
     ];
     assert_eq!(records.len(), expected.len());
@@ -263,7 +262,7 @@ async fn main() {
     assert_eq!(events[1].body["level"], "info");
     assert_eq!(events[3].body["level"], "warn");
     assert_eq!(events[4].body["level"], "warn");
-    assert!(events[6].body.get("level").is_none());
+    assert!(events[5].body.get("level").is_none());
     assert_eq!(events[1].body["rows"], 1_000);
     assert_eq!(events[3].body["pool"], "ingest");
     assert_eq!(events[3].body["cause"], "offline");
@@ -274,7 +273,8 @@ async fn main() {
     assert!(records[3].attributes.iter().all(|a| a.key != "error.type"));
     assert_eq!(events[2].body["span_name"], "refresh");
     assert_eq!(events[2].context, events[3].context);
-    assert_eq!(events[2].context, events[5].context);
+    assert_eq!(events[2].context, events[4].context);
+    assert!(events[2].body["duration_s"].as_f64().unwrap() >= 0.0);
     assert_eq!(
         attribute(&records[1].attributes, "body.rows"),
         &Value::IntValue(1_000)

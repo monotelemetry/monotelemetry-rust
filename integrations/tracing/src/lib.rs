@@ -24,7 +24,9 @@ use monotelemetry_core::__private::Origin;
 use monotelemetry_core::__private::current_or_parent;
 use monotelemetry_core::Fields;
 use monotelemetry_core::Scope;
+use monotelemetry_core::Timestamp;
 use monotelemetry_core::Value;
+use serde_json::Map;
 use serde_json::Value as JsonValue;
 use tracing_core::Dispatch;
 use tracing_core::Level;
@@ -44,7 +46,7 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::registry::SpanRef;
 
-/// Capture `tracing` events and span boundaries using the active MonoTelemetry emitter.
+/// Capture `tracing` events and completed spans using the active MonoTelemetry emitter.
 ///
 /// ```rust
 /// use monotelemetry_tracing::Translator;
@@ -83,7 +85,7 @@ impl Translator {
         TranslationLayer.with_filter(dynamic_filter_fn(enabled))
     }
 
-    /// Installs a global registry that forwards events and span boundaries. Returns an error if a
+    /// Installs a global registry that forwards events and completed spans. Returns an error if a
     /// global subscriber already exists.
     ///
     /// ```rust
@@ -124,12 +126,14 @@ struct Recorded {
 }
 
 impl Recorded {
-    fn tag(&self, key: &str, values: &[&'static str]) -> Option<&'static str> {
+    fn take_tag(&mut self, key: &str, values: &[&'static str]) -> Option<&'static str> {
         let text = self.values.get(key)?.as_str()?;
-        values
+        let value = values
             .iter()
             .copied()
-            .find(|value| value.eq_ignore_ascii_case(text))
+            .find(|value| value.eq_ignore_ascii_case(text))?;
+        self.values.remove(key);
+        Some(value)
     }
 
     fn insert(&mut self, field: &Field, value: impl FnOnce() -> JsonValue) {
@@ -200,69 +204,51 @@ impl Visit for Keys {
 
 struct ActiveSpan {
     scope: Scope,
+    time: Timestamp,
     started: Instant,
 }
 
 impl ActiveSpan {
-    fn emit(&self, name: &'static str, meta: &Metadata<'_>, fields: &Recorded) {
-        let Some(pending) = self.scope.prepare(name) else {
+    fn emit(self, meta: &Metadata<'_>, mut fields: Recorded) {
+        let duration = self.started.elapsed();
+        let Some(pending) = self.scope.prepare("span") else {
             return;
         };
-        let kind = fields.tag(
+        let kind = fields.take_tag(
             "otel.kind",
             &["internal", "client", "server", "producer", "consumer"],
         );
-        let ended = name == "span.ended";
-        let status = if ended {
-            fields.tag("otel.status_code", &["unset", "ok", "error"])
-        } else {
-            None
-        };
-        let message = fields
+        let status = fields.take_tag("otel.status_code", &["unset", "ok", "error"]);
+        let mut body = Map::new();
+        body.insert("span_name".into(), meta.name().into());
+        body.insert("kind".into(), kind.unwrap_or("internal").into());
+        body.insert("duration_s".into(), duration.as_secs_f64().into());
+        body.insert("status".into(), status.unwrap_or("unset").into());
+        if fields
             .values
             .get("otel.status_message")
-            .and_then(JsonValue::as_str)
-            .filter(|_| ended);
-        let filtered;
-        let attributes = if kind.is_some() || status.is_some() || message.is_some() {
-            filtered = fields
-                .values
-                .iter()
-                .filter(|(key, _)| match **key {
-                    "otel.kind" => kind.is_none(),
-                    "otel.status_code" => status.is_none(),
-                    "otel.status_message" => message.is_none(),
-                    _ => true,
-                })
-                .collect::<BTreeMap<_, _>>();
-            Value::serde(&filtered)
-        } else {
-            Value::serde(&fields.values)
-        };
-        let mut body = vec![
-            ("span_name", Value::Str(meta.name())),
-            ("kind", Value::Str(kind.unwrap_or("internal"))),
-            ("attributes", attributes),
-        ];
-        if ended {
-            body.push((
-                "duration_s",
-                Value::from(self.started.elapsed().as_secs_f64()),
-            ));
-            body.push(("status", Value::Str(status.unwrap_or("unset"))));
-            if let Some(message) = message {
-                body.push(("status_message", Value::Str(message)));
-            }
+            .is_some_and(JsonValue::is_string)
+            && let Some(message) = fields.values.remove("otel.status_message")
+        {
+            body.insert("status_message".into(), message);
         }
-        monotelemetry_core::__private::emit_record(
-            pending,
-            Origin::Event,
-            meta.target(),
-            meta.module_path(),
-            meta.file(),
-            meta.line(),
-            Fields(&body),
-        );
+        let attributes = fields
+            .values
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v))
+            .collect();
+        body.insert("attributes".into(), JsonValue::Object(attributes));
+        let component = if meta.target().is_empty() {
+            meta.module_path().unwrap_or_default()
+        } else {
+            meta.target()
+        };
+        let location = match (meta.file(), meta.line()) {
+            (file, Some(line)) => Some(format!("{}:{line}", file.unwrap_or_default())),
+            (Some(file), None) if !file.is_empty() => Some(file.to_owned()),
+            _ => None,
+        };
+        monotelemetry_core::__private::emit_at(pending, self.time, component, location, body);
     }
 }
 
@@ -282,13 +268,13 @@ where
         if span.extensions().get::<Recorded>().is_some() {
             return;
         }
-        let mut fields = Recorded::default();
-        Scope::suppress(|| attrs.record(&mut fields));
         let active = ActiveSpan {
             scope,
+            time: Timestamp::now(),
             started: Instant::now(),
         };
-        active.emit("span.started", span.metadata(), &fields);
+        let mut fields = Recorded::default();
+        Scope::suppress(|| attrs.record(&mut fields));
         let mut extensions = span.extensions_mut();
         extensions.insert(active);
         extensions.insert(fields);
@@ -304,7 +290,7 @@ where
         };
         let fields = extensions.remove::<Recorded>().unwrap_or_default();
         drop(extensions);
-        active.emit("span.ended", span.metadata(), &fields);
+        active.emit(span.metadata(), fields);
     }
 
     fn on_record(&self, id: &span::Id, values: &span::Record<'_>, ctx: layer::Context<'_, S>) {

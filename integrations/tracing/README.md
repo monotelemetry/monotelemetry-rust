@@ -1,6 +1,6 @@
 # monotelemetry-tracing
 
-Capture `tracing` events and span boundaries using the active MonoTelemetry emitter.
+Capture `tracing` events and completed spans using the active MonoTelemetry emitter. When a span closes, its `span` event carries the creation time, final fields and elapsed seconds in `body.duration_s`.
 
 ```sh
 cargo add monotelemetry monotelemetry-tracing tracing

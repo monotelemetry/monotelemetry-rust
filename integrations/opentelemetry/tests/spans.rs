@@ -62,9 +62,9 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
         .with_attributes([KeyValue::new("area", "feed")])
         .build();
     let tracer = provider.tracer_with_scope(scope.clone());
-    let start = UNIX_EPOCH + Duration::new(1_790_000_000, 42);
-    let at = start + Duration::from_nanos(1);
-    let end = start + Duration::from_nanos(2);
+    let start = UNIX_EPOCH + Duration::new(1_790_000_000, 42_300);
+    let at = start + Duration::from_nanos(100);
+    let end = start + Duration::from_nanos(200);
     let parent = {
         let _scope = app
             .scope()
@@ -80,7 +80,7 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
     let mut child = {
         let _scope = app.scope().with("user_id", "U7").enter();
         tracer
-            .span_builder("insert")
+            .span_builder("prepare")
             .with_start_time(start)
             .with_kind(SpanKind::Client)
             .with_attributes([KeyValue::new("table", "comments")])
@@ -90,6 +90,7 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
     provider.force_flush().unwrap();
     provider.force_flush().unwrap();
     assert!(exporter.get_emitted_logs().unwrap().is_empty());
+    child.update_name("insert");
     child.add_link(
         root.span().span_context().clone(),
         vec![KeyValue::new("stale", false)],
@@ -130,19 +131,16 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
     );
     root.span().end();
     let events = memory.take();
-    assert_eq!(events.len(), 6);
-    assert_eq!(events[3].name, "span.started");
-    assert_eq!(events[0].name, "span.started");
-    assert_eq!(events[2].name, "span.ended");
-    assert_eq!(events[4].name, "span.event");
-    assert_eq!(events[4].body["event_name"], "log");
-    assert_eq!(events[4].body["attributes"]["level"], "error");
-    assert_eq!(events[4].body["attributes"]["message"], "queued");
-    assert_eq!(events[5].name, "span.ended");
-    assert_eq!(events[4].context.get("post_id"), Some("P42"));
+    assert_eq!(events.len(), 4);
+    assert_eq!(events[0].name, "span");
+    assert_eq!(events[2].name, "span");
+    assert_eq!(events[3].name, "span.event");
+    assert_eq!(events[3].body["event_name"], "log");
+    assert_eq!(events[3].body["attributes"]["level"], "error");
+    assert_eq!(events[3].body["attributes"]["message"], "queued");
+    assert_eq!(events[3].context.get("post_id"), Some("P42"));
     assert_eq!(events[0].body["kind"], "client");
     assert_eq!(events[0].body["trace_flags"], trace.trace_flags().to_u8());
-    assert_eq!(events[2].body["trace_flags"], trace.trace_flags().to_u8());
     assert_eq!(events[0].body["parent_span_id"], parent_id);
     assert_eq!(events[0].body["attributes"]["table"], "comments");
     assert_eq!(events[1].name, "span.event");
@@ -151,16 +149,16 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
         events[1].body["attributes"]["mentions"],
         serde_json::json!([1, 2])
     );
-    assert!(!events[0].body.contains_key("duration_s"));
-    assert_eq!(events[2].body["duration_s"], 2e-9);
-    assert_eq!(events[2].body["span_name"], "insert");
-    assert_eq!(events[2].body["attributes"]["rows"], 0);
-    assert_eq!(events[2].body["status"], "error");
-    assert_eq!(events[2].body["status_message"], "conflict");
-    assert_eq!(events[2].body["dropped_events_count"], 1);
-    assert_eq!(events[2].body["links"][0]["span_id"], parent_id);
-    assert_eq!(events[2].body["links"][0]["trace_flags"], 1);
-    assert_eq!(events[2].body["links"][0]["attributes"]["stale"], false);
+    assert!(!events[1].body.contains_key("duration_s"));
+    assert_eq!(events[0].body["duration_s"], 2e-7);
+    assert_eq!(events[0].body["span_name"], "insert");
+    assert_eq!(events[0].body["attributes"]["rows"], 0);
+    assert_eq!(events[0].body["status"], "error");
+    assert_eq!(events[0].body["status_message"], "conflict");
+    assert_eq!(events[0].body["dropped_events_count"], 1);
+    assert_eq!(events[0].body["links"][0]["span_id"], parent_id);
+    assert_eq!(events[0].body["links"][0]["trace_flags"], 1);
+    assert_eq!(events[0].body["links"][0]["attributes"]["stale"], false);
     let records = exporter.get_emitted_logs().unwrap();
     assert_eq!(records.len(), events.len());
     assert!(records.iter().all(|log| log.instrumentation == scope));
@@ -171,31 +169,31 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
         }
         attrs
     };
-    assert_eq!(attrs(2)["error.type"], &AnyValue::from("Conflict"));
-    assert_eq!(attrs(2)["http.response.status_code"], &AnyValue::Int(409));
-    let AnyValue::Map(original) = attrs(2)["body.attributes"] else {
+    assert_eq!(attrs(0)["error.type"], &AnyValue::from("Conflict"));
+    assert_eq!(attrs(0)["http.response.status_code"], &AnyValue::Int(409));
+    let AnyValue::Map(original) = attrs(0)["body.attributes"] else {
         panic!()
     };
     assert_eq!(original.len(), 3);
-    assert_eq!(attrs(2)["body.duration_s"], &AnyValue::Double(2e-9));
+    assert_eq!(attrs(0)["body.duration_s"], &AnyValue::Double(2e-7));
     assert_eq!(original["body.duration_s"], AnyValue::Int(42));
     assert_eq!(original["body"], AnyValue::from("reserved"));
     assert_eq!(original["context.user_id"], AnyValue::from("from-span"));
-    assert_eq!(attrs(2)["context.user_id"], &AnyValue::from("U7"));
-    assert!(!attrs(4).keys().any(|key| key.starts_with("body.")));
-    assert_eq!(attrs(4)["source.service"], &AnyValue::from("comments"));
-    assert_eq!(events[2].body["attributes"]["body"], "reserved");
+    assert_eq!(attrs(0)["context.user_id"], &AnyValue::from("U7"));
+    assert!(!attrs(3).keys().any(|key| key.starts_with("body.")));
+    assert_eq!(attrs(3)["source.service"], &AnyValue::from("comments"));
+    assert_eq!(events[0].body["attributes"]["body"], "reserved");
     assert_eq!(
-        events[4].source.get_str("code_location").unwrap(),
+        events[3].source.get_str("code_location").unwrap(),
         "src/lib.rs:44"
     );
-    assert_eq!(attrs(4)["level"], &AnyValue::from("error"));
-    assert_eq!(attrs(4)["message"], &AnyValue::from("queued"));
-    assert_eq!(attrs(4)["exception.type"], &AnyValue::from("QueueFull"));
-    assert_eq!(attrs(4)["exception.message"], &AnyValue::from("full"));
-    assert_eq!(attrs(4)["code.line.number"], &AnyValue::Int(44));
-    assert!(!attrs(4).contains_key("error.type"));
-    for (i, time) in [(0, start), (1, at), (2, end)] {
+    assert_eq!(attrs(3)["level"], &AnyValue::from("error"));
+    assert_eq!(attrs(3)["message"], &AnyValue::from("queued"));
+    assert_eq!(attrs(3)["exception.type"], &AnyValue::from("QueueFull"));
+    assert_eq!(attrs(3)["exception.message"], &AnyValue::from("full"));
+    assert_eq!(attrs(3)["code.line.number"], &AnyValue::Int(44));
+    assert!(!attrs(3).contains_key("error.type"));
+    for (i, time) in [(0, start), (1, at)] {
         assert_eq!(events[i].source.get_str("component").unwrap(), "publish");
         assert_eq!(events[i].context.get("user_id"), Some("U7"));
         assert!(!attrs(i).contains_key("context.trace_id"));
@@ -215,7 +213,7 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
         assert_eq!(linked.trace_id, trace.trace_id());
         assert_eq!(linked.span_id, trace.span_id());
     }
-    for i in [3, 4, 5] {
+    for i in [2, 3] {
         assert_eq!(events[i].context.get("trace_id"), Some("application-trace"));
         assert_eq!(
             attrs(i)["context.trace_id"],
@@ -233,7 +231,7 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
         assert!(record.severity_number().is_none());
         assert!(record.severity_text().is_none());
         assert_eq!(record.event_name(), Some(events[i].name));
-        let body = if i == 4 { "log" } else { events[i].name };
+        let body = if i == 3 { "log" } else { events[i].name };
         assert_eq!(record.body(), Some(&AnyValue::from(body)));
     }
     provider.shutdown().unwrap();
@@ -257,7 +255,7 @@ fn captured_spans_keep_conflicting_ids_without_filling_the_other_id() {
         span.add_event("step", vec![]);
         span.end();
         let events = output.take();
-        assert_eq!(events.len(), 3);
+        assert_eq!(events.len(), 2);
         for event in events {
             assert_eq!(event.context, scope.context());
         }
@@ -299,7 +297,7 @@ fn span_events_keep_their_original_names_separate_from_attributes() {
     assert_eq!(events[1].body["attributes"]["event_name"], "from-user");
     assert_eq!(events[2].body["attributes"]["count"], 1);
     let rows = exporter.get_emitted_logs().unwrap();
-    assert_eq!(rows.len(), 4);
+    assert_eq!(rows.len(), 3);
     for row in &rows[1..=2] {
         assert_eq!(row.record.event_name(), Some("span.event"));
         assert_eq!(row.record.body(), Some(&AnyValue::from("job.sent")));

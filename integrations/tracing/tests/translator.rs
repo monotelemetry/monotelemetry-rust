@@ -211,36 +211,39 @@ fn events_inherit_span_fields_with_the_nearest_value_taking_precedence() {
         .entered();
         let _detail =
             tracing::debug_span!("detail", order = 2, region = "eu", message = "scope").entered();
+        assert!(memory.take().is_empty());
         tracing::warn!(target: "db", tenant = "event", attempt = 2);
         monotelemetry::event!("app.finished");
     });
     let events = memory.take();
-    assert_eq!(events.len(), 6);
-    assert_eq!(events[0].name, "span.started");
-    assert_eq!(events[0].body["attributes"]["level"], "info");
-    assert_eq!(events[1].name, "span.started");
-    assert_eq!(events[4].name, "span.ended");
-    assert_eq!(events[5].name, "span.ended");
+    assert_eq!(events.len(), 4);
+    assert_eq!(events[0].name, "log");
+    assert_eq!(events[1].name, "app.finished");
+    assert_eq!(events[2].name, "span");
+    assert_eq!(events[2].body["span_name"], "detail");
+    assert_eq!(events[3].name, "span");
+    assert_eq!(events[3].body["span_name"], "request");
+    assert_eq!(events[3].body["attributes"]["level"], "info");
+    assert!(events[3].time <= events[2].time);
+    assert!(events[2].time <= events[0].time);
     for event in &events {
         assert!(event.context.get("span_id").is_none());
         assert!(event.context.get("trace_id").is_none());
         assert!(!event.body.contains_key("parent_span_id"));
         assert!(!event.body.contains_key("links"));
     }
-    assert_eq!(events[1].context, events[2].context);
-    assert_eq!(events[1].context, events[4].context);
-    assert_eq!(events[0].context, events[5].context);
-    assert!(!events[1].body.contains_key("duration_s"));
-    assert!(events[4].body["duration_s"].as_f64().unwrap() >= 0.0);
-    assert_eq!(events[4].body["attributes"]["order"], 2);
-    let body = &events[2].body;
+    assert_eq!(events[0].context, events[2].context);
+    assert_eq!(events[2].context, events[3].context);
+    assert!(events[2].body["duration_s"].as_f64().unwrap() >= 0.0);
+    assert_eq!(events[2].body["attributes"]["order"], 2);
+    let body = &events[0].body;
     assert_eq!(body["request_id"], "r1");
     assert_eq!(body["level"], "warn");
     assert_eq!(body["order"], 2);
     assert_eq!(body["region"], "eu");
     assert_eq!(body["tenant"], "event");
     assert!(!body.contains_key("message"));
-    assert!(events[3].body.is_empty());
+    assert!(events[1].body.is_empty());
 }
 
 #[test]
@@ -260,13 +263,12 @@ fn explicit_span_kind_and_status_survive_capture() {
         span.record("otel.status_message", "missing table");
     });
     let events = memory.take();
-    assert_eq!(events.len(), 2);
-    for event in &events {
-        assert_eq!(event.body["kind"], "client");
-        assert_eq!(event.body["attributes"], serde_json::json!({"rows": 0}));
-    }
-    assert_eq!(events[1].body["status"], "error");
-    assert_eq!(events[1].body["status_message"], "missing table");
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].name, "span");
+    assert_eq!(events[0].body["kind"], "client");
+    assert_eq!(events[0].body["attributes"], serde_json::json!({"rows": 0}));
+    assert_eq!(events[0].body["status"], "error");
+    assert_eq!(events[0].body["status_message"], "missing table");
 }
 
 #[test]
@@ -291,13 +293,13 @@ fn instrumented_work_inherits_scope_when_no_local_scope_is_bound() {
         tracing::info!("local");
     });
     let events = memory.take();
-    assert_eq!(events.len(), 6);
+    assert_eq!(events.len(), 4);
     for (index, event) in events.iter().enumerate() {
-        let expected = if index == 3 { "R2" } else { "R1" };
+        let expected = if index == 1 { "R2" } else { "R1" };
         assert_eq!(event.context.get("request_id"), Some(expected));
     }
-    assert_eq!(events[2].body["message"], "slow query");
-    assert_eq!(events[3].body["message"], "local");
+    assert_eq!(events[0].body["message"], "slow query");
+    assert_eq!(events[1].body["message"], "local");
 }
 
 #[test]
@@ -315,12 +317,12 @@ fn inherited_fields_follow_the_event_parent() {
         tracing::info!(parent: None, "detached");
     });
     let events = memory.take();
-    assert_eq!(events.len(), 7);
-    assert_eq!(events[6].body["attributes"]["request_id"], "r2");
-    assert_eq!(events[2].context, events[0].context);
-    assert_eq!(events[3].context, events[0].context);
-    assert!(events[4].context.get("span_id").is_none());
-    let events = &events[2..5];
+    assert_eq!(events.len(), 5);
+    assert_eq!(events[4].body["attributes"]["request_id"], "r2");
+    assert_eq!(events[0].context, events[4].context);
+    assert_eq!(events[1].context, events[4].context);
+    assert!(events[2].context.get("span_id").is_none());
+    let events = &events[..3];
     assert_eq!(events[0].body["request_id"], "r1");
     assert_eq!(events[1].body["request_id"], "r2");
     assert!(!events[2].body.contains_key("request_id"));
@@ -338,7 +340,7 @@ fn tracing_keeps_the_application_span_id() {
         tracing::warn!("missing");
     });
     let events = memory.take();
-    assert_eq!(events.len(), 3);
+    assert_eq!(events.len(), 2);
     for event in events {
         assert_eq!(event.context.get("span_id"), Some("local"));
     }
@@ -366,10 +368,10 @@ fn suppressed_span_updates_clear_stale_values_without_formatting() {
         tracing::info!(target: "shop::orders", "finished");
     });
     let events = memory.take();
-    assert_eq!(events.len(), 3);
-    assert_eq!(events[0].body["attributes"]["order"], "A");
-    assert!(events[2].body["attributes"].get("order").is_none());
-    let events = &events[1..2];
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[1].name, "span");
+    assert_eq!(events[1].body["attributes"]["keep"], "yes");
+    assert!(events[1].body["attributes"].get("order").is_none());
     assert_eq!(events[0].name, "log");
     assert_eq!(
         events[0].source.get_str("component").unwrap(),
