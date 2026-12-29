@@ -14,7 +14,7 @@
 
 [package]
 name = "monotelemetry-macros"
-version = "0.0.2"
+version = "0.0.3"
 
 description = "Event and scope macros for MonoTelemetry."
 documentation = "https://docs.rs/monotelemetry-macros"

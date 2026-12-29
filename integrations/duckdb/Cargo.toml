@@ -14,7 +14,7 @@
 
 [package]
 name = "monotelemetry-duckdb"
-version = "0.0.2"
+version = "0.0.3"
 
 description = "Write MonoTelemetry events to DuckDB."
 documentation = "https://docs.rs/monotelemetry-duckdb"
