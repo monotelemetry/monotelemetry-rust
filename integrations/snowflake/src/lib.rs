@@ -143,7 +143,7 @@ impl SnowflakeSink {
             for event in events {
                 rows.push(Row {
                     time: event.time.as_nanosecond(),
-                    name: event.name,
+                    name: &event.name,
                     body: &event.body,
                     source: &event.source,
                     context: &event.context,

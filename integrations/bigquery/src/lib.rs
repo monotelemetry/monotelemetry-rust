@@ -193,7 +193,7 @@ impl BigQuerySink {
                 let row = serde_json::to_vec(&Row {
                     json: Fields {
                         time: format!("{:.6}", event.time),
-                        name: event.name,
+                        name: &event.name,
                         body: serde_json::to_string(&event.body)?,
                         source: serde_json::to_string(&event.source)?,
                         context: serde_json::to_string(&event.context)?,

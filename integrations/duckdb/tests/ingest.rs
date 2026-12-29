@@ -41,7 +41,7 @@ async fn preserves_typed_events_and_supports_field_queries() {
     });
     let event = Event {
         time: "2026-03-12T09:30:00.123456789Z".parse().unwrap(),
-        name: "comment.posted",
+        name: "comment.posted".into(),
         source: Fields(&[
             ("service", "comments".into()),
             ("service_version", "1.0".into()),

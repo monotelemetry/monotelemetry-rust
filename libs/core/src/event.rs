@@ -580,7 +580,7 @@ impl Serialize for Source {
 /// # use monotelemetry_core::{Event, Timestamp, Body, Source, Context};
 /// let event = Event {
 ///     time: Timestamp::now(),
-///     name: "file.uploaded",
+///     name: "file.uploaded".into(),
 ///     body: Body::default(),
 ///     source: Source::default(),
 ///     context: Context::new().with("file_id", "F42"),
@@ -592,7 +592,7 @@ pub struct Event {
     /// When the event occurred.
     pub time: Timestamp,
     /// The kind of occurrence, shared by events of the same kind.
-    pub name: &'static str,
+    pub name: Cow<'static, str>,
     /// Details specific to this occurrence.
     pub body: Body,
     /// Where the event was emitted.
@@ -608,7 +608,7 @@ impl Event {
     /// # use monotelemetry_core::{Event, Timestamp, Body, Source, Context};
     /// # let mut event = Event {
     /// #     time: Timestamp::now(),
-    /// #     name: "file.uploaded",
+    /// #     name: "file.uploaded".into(),
     /// #     body: Body::default(),
     /// #     source: Source::default(),
     /// #     context: Context::new(),
@@ -648,6 +648,9 @@ impl Event {
                 .sum()
         }
         let mut bytes = size_of::<Self>();
+        if let Cow::Owned(name) = &self.name {
+            bytes += name.capacity();
+        }
         if self.body.0.spilled() {
             bytes += self.body.0.capacity() * size_of::<(Cow<'static, str>, Json)>();
         }

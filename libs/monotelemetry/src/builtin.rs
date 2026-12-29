@@ -77,7 +77,7 @@ impl<S: Sink, F: Fn(&str) -> bool + Send + Sync + 'static> Sink for FilterSink<S
     }
 
     fn emit(&self, event: Event) {
-        if (self.accepts)(event.name) {
+        if (self.accepts)(&event.name) {
             self.sink.emit(event);
         }
     }
@@ -171,7 +171,7 @@ impl<S: Sink, F: Fn(Event) -> Event + Send + Sync + 'static> MapSink<S, F> {
     /// let files = FilterSink::by_name(TerminalSink::new(), |name| name == "file.uploaded");
     /// let sink = MapSink::new(files, |mut event| {
     ///     if event.name == "upload.completed" {
-    ///         event.name = "file.uploaded";
+    ///         event.name = "file.uploaded".into();
     ///     }
     ///     event
     /// });
@@ -190,7 +190,7 @@ impl<S: Sink, F: Fn(Event) -> Event + Send + Sync + 'static> Sink for MapSink<S,
 
     fn deliver(&self, event: Event, route: &mut Route) {
         let event = (self.map)(event);
-        if self.sink.select(event.name, route) {
+        if self.sink.select(&event.name, route) {
             self.sink.deliver(event, route);
         }
     }
@@ -334,7 +334,7 @@ impl TerminalSink {
             ("", "", "")
         };
         let _ = write!(line, "{dim}{:.3}{reset} {accent}", event.time);
-        write_label(line, event.name);
+        write_label(line, &event.name);
         line.extend_from_slice(reset.as_bytes());
 
         let write_key = |line: &mut Vec<u8>, name: &str| {

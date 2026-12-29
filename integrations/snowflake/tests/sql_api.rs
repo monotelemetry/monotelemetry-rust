@@ -80,7 +80,7 @@ fn config(endpoint: &str) -> SnowflakeConfig<'_> {
 fn event() -> Event {
     Event {
         time: Timestamp::from_nanosecond(-1).unwrap(),
-        name: "comment.posted",
+        name: "comment.posted".into(),
         source: Default::default(),
         context: Context::new(),
         body: Default::default(),
@@ -101,7 +101,7 @@ async fn binds_the_table_and_typed_events_in_one_insert() {
     let time: Timestamp = "2026-01-02T03:04:05.123456789+08:00".parse().unwrap();
     sink.emit(Event {
         time,
-        name: "comment.'posted?",
+        name: "comment.'posted?".into(),
         source: Fields(&[
             ("service", "comments".into()),
             ("service_version", "v2".into()),

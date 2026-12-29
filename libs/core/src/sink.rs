@@ -72,7 +72,7 @@ impl Route {
         };
         for next in index + 1..sinks.len() {
             let mut route = Self::default();
-            if sinks[next].select(event.name, &mut route) {
+            if sinks[next].select(&event.name, &mut route) {
                 sinks[index].deliver(event.clone(), self);
                 *self = route;
                 index = next;
@@ -161,7 +161,7 @@ pub trait Sink: Send + Sync + 'static {
     /// ```rust
     /// # use monotelemetry_core::{Sink, Event};
     /// fn forward(output: &impl Sink, event: Event) {
-    ///     if output.enabled(event.name) {
+    ///     if output.enabled(&event.name) {
     ///         output.emit(event);
     ///     }
     /// }
@@ -310,7 +310,7 @@ impl<A: Sink, B: Sink> Sink for (A, B) {
 
     fn emit(&self, event: Event) {
         let mut route = Route::default();
-        if self.select(event.name, &mut route) {
+        if self.select(&event.name, &mut route) {
             self.deliver(event, &mut route);
         }
     }
@@ -336,7 +336,7 @@ impl Sink for Vec<Box<dyn Sink>> {
 
     fn emit(&self, event: Event) {
         let mut route = Route::default();
-        if self.select(event.name, &mut route) {
+        if self.select(&event.name, &mut route) {
             self.deliver(event, &mut route);
         }
     }

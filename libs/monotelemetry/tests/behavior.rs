@@ -244,7 +244,7 @@ fn both_filters_apply_to_direct_emissions() {
     ] {
         let event = Event {
             time: monotelemetry::Timestamp::now(),
-            name,
+            name: name.into(),
             source: Default::default(),
             context: context.clone(),
             body: Default::default(),
@@ -1132,7 +1132,7 @@ fn nested_and_duplicate_fields_have_one_json_representation() {
     ];
     let event = Event {
         time: monotelemetry::Timestamp::UNIX_EPOCH,
-        name: "test\n\"event",
+        name: "test\n\"event".into(),
         source: Default::default(),
         context: attrs,
         body: Fields(&fields).into(),
@@ -1326,7 +1326,7 @@ fn a_map_can_rewrite_all_fields_without_affecting_siblings() {
         ),
         |mut event| {
             event.time = monotelemetry::Timestamp::UNIX_EPOCH;
-            event.name = "public";
+            event.name = "public".into();
             event.body.remove("secret");
             event.source.insert("service".into(), "external".into());
             event.context = event.context.with("redacted", "yes");

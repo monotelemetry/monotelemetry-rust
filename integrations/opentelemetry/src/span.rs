@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::Mutex;
@@ -41,11 +42,14 @@ use serde_json::json;
 
 use crate::with_span_ids;
 
-const SPAN_EVENT: &str = "span.event";
+pub enum Kind {
+    Span,
+    Event { dropped_attributes: u32 },
+}
 
 pub struct Original {
     pub scope: InstrumentationScope,
-    pub is_event: bool,
+    pub kind: Kind,
 }
 
 /// Records completed spans at their start time and span events at their own timestamps, using
@@ -85,7 +89,7 @@ impl SpanProcessor for SpanEvents {
         self.scopes.lock().unwrap().insert(key, scope);
     }
 
-    fn on_end(&self, span: SpanData) {
+    fn on_end(&self, mut span: SpanData) {
         let key = (span.span_context.trace_id(), span.span_context.span_id());
         let Some(scope) = self.scopes.lock().unwrap().remove(&key) else {
             return;
@@ -139,18 +143,25 @@ impl SpanProcessor for SpanEvents {
                 span.links.dropped_count.into(),
             );
         }
-        emit(&scope, &span, "span", span.start_time, body);
-        for event in span.events.iter() {
-            let mut body = Map::new();
-            body.insert("event_name".into(), event.name.as_ref().into());
-            body.insert("attributes".into(), attributes(&event.attributes).into());
-            if event.dropped_attributes_count > 0 {
-                body.insert(
-                    "dropped_attributes_count".into(),
-                    event.dropped_attributes_count.into(),
-                );
-            }
-            emit(&scope, &span, SPAN_EVENT, event.timestamp, body);
+        emit(
+            &scope,
+            &span,
+            Kind::Span,
+            "span".into(),
+            span.start_time,
+            body,
+        );
+        for event in std::mem::take(&mut span.events) {
+            emit(
+                &scope,
+                &span,
+                Kind::Event {
+                    dropped_attributes: event.dropped_attributes_count,
+                },
+                event.name,
+                event.timestamp,
+                attributes(&event.attributes),
+            );
         }
     }
 
@@ -226,7 +237,8 @@ fn attributes(fields: &[KeyValue]) -> Map<String, Json> {
 fn emit(
     scope: &Scope,
     span: &SpanData,
-    name: &'static str,
+    kind: Kind,
+    name: Cow<'static, str>,
     time: SystemTime,
     body: Map<String, Json>,
 ) {
@@ -236,7 +248,10 @@ fn emit(
     let Ok(time) = Timestamp::try_from(time) else {
         return;
     };
-    let attrs = body.get("attributes").and_then(Json::as_object);
+    let attrs = match kind {
+        Kind::Span => body.get("attributes").and_then(Json::as_object),
+        Kind::Event { .. } => Some(&body),
+    };
     let location = if let Some(attrs) = attrs
         && let Some(Json::String(file)) = attrs.get("code.file.path")
         && !file.is_empty()
@@ -251,7 +266,7 @@ fn emit(
         .with_remote_span_context(span.span_context.clone())
         .with_value(Original {
             scope: span.instrumentation_scope.clone(),
-            is_event: name == SPAN_EVENT,
+            kind,
         })
         .attach();
     monotelemetry_core::__private::emit_at(

@@ -210,10 +210,15 @@ impl Emitter {
     }
 
     #[doc(hidden)]
-    pub fn prepare<'a>(&'a self, scope: &'a Scope, name: &'static str) -> Option<PendingEvent<'a>> {
+    pub fn prepare<'a>(
+        &'a self,
+        scope: &'a Scope,
+        name: impl Into<Cow<'static, str>>,
+    ) -> Option<PendingEvent<'a>> {
         let _guard = Emitting::enter(Origin::Event)?;
+        let name = name.into();
         let mut route = Route::default();
-        if !route.select(&self.0.sinks, name) {
+        if !route.select(&self.0.sinks, &name) {
             return None;
         }
         Some(PendingEvent {
@@ -228,7 +233,7 @@ impl Emitter {
 
 #[doc(hidden)]
 pub struct PendingEvent<'a> {
-    name: &'static str,
+    name: Cow<'static, str>,
     source: &'a Arc<Map<String, Json>>,
     scope: &'a Scope,
     route: Route,

@@ -66,8 +66,8 @@ fn delivers_on_interval_and_on_last_drop_without_a_runtime() {
 async fn reports_each_write_failure_and_keeps_accepting_events() {
     let (sent, received) = mpsc::channel();
     let batch = Batch::new("test-writer", move |events| {
-        sent.send(events[0].name).unwrap();
-        match events[0].name {
+        sent.send(events[0].name.clone()).unwrap();
+        match events[0].name.as_ref() {
             "comment.posted" => Err(io::Error::other("rejected")),
             "comment.indexed" => Ok(()),
             _ => Err(io::ErrorKind::TimedOut.into()),
@@ -98,7 +98,7 @@ async fn size_budget_includes_the_active_batch_and_releases_it_after_failure() {
     };
     let batch = Batch::with_queue("bytes", limits, move |events| {
         for event in events {
-            sent.send(event.name).unwrap();
+            sent.send(event.name.clone()).unwrap();
         }
         if events[0].name == "first" {
             gate.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -162,7 +162,7 @@ async fn emitter_drains_all_outputs_after_a_failure() {
     let (sent, received) = mpsc::channel();
     let bad = Batch::new("bad", |_| Err(io::Error::other("rejected"))).unwrap();
     let good = Batch::new("good", move |events| {
-        sent.send(events[0].name).unwrap();
+        sent.send(events[0].name.clone()).unwrap();
         Ok(())
     })
     .unwrap();
@@ -230,7 +230,7 @@ async fn mapped_batches_receive_renamed_rows_and_follow_emitter_lifecycle() {
     let (sent, received) = mpsc::channel();
     let batch = Batch::new("mapped", move |events| {
         for event in events {
-            sent.send((event.name, event.body["seq"].as_u64().unwrap()))
+            sent.send((event.name.clone(), event.body["seq"].as_u64().unwrap()))
                 .unwrap();
         }
         Ok(())
@@ -240,17 +240,17 @@ async fn mapped_batches_receive_renamed_rows_and_follow_emitter_lifecycle() {
     let with_sequence = FilterSink::by_event(selected, |event| event.body.get("seq").is_some());
     let app = Emitter::builder()
         .sink(MapSink::new(with_sequence, |mut event| {
-            event.name = "stored";
+            event.name = "stored".into();
             event
         }))
         .build();
     monotelemetry::event!(app, "ignored");
     monotelemetry::event!(app, "input", seq = 1);
     app.flush().await;
-    assert_eq!(received.try_recv().unwrap(), ("stored", 1));
+    assert_eq!(received.try_recv().unwrap(), ("stored".into(), 1));
     monotelemetry::event!(app, "input", seq = 2);
     app.shutdown().await;
-    assert_eq!(received.try_recv().unwrap(), ("stored", 2));
+    assert_eq!(received.try_recv().unwrap(), ("stored".into(), 2));
 }
 
 #[tokio::test]
@@ -271,7 +271,7 @@ async fn wrapped_outputs_share_a_writer_and_suppress_recursive_events() {
     let nested = sent.clone();
     let audit = Batch::new("audit", move |events| {
         for event in events {
-            nested.send(event.name).unwrap();
+            nested.send(event.name.clone()).unwrap();
         }
         Ok(())
     })
@@ -280,7 +280,7 @@ async fn wrapped_outputs_share_a_writer_and_suppress_recursive_events() {
     let writer = Batch::new("shared", move |events| {
         monotelemetry::event!(audit, "writer.flush");
         for event in events {
-            sent.send(event.name).unwrap();
+            sent.send(event.name.clone()).unwrap();
         }
         Ok(())
     })

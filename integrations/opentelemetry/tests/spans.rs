@@ -18,6 +18,7 @@ use std::time::Duration;
 use std::time::UNIX_EPOCH;
 
 use monotelemetry::Emitter;
+use monotelemetry::FilterSink;
 use monotelemetry::Timestamp;
 use monotelemetry_opentelemetry::OpenTelemetrySink;
 use monotelemetry_opentelemetry::SpanEvents;
@@ -134,21 +135,16 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
     assert_eq!(events.len(), 4);
     assert_eq!(events[0].name, "span");
     assert_eq!(events[2].name, "span");
-    assert_eq!(events[3].name, "span.event");
-    assert_eq!(events[3].body["event_name"], "log");
-    assert_eq!(events[3].body["attributes"]["level"], "error");
-    assert_eq!(events[3].body["attributes"]["message"], "queued");
+    assert_eq!(events[3].name, "log");
+    assert_eq!(events[3].body["level"], "error");
+    assert_eq!(events[3].body["message"], "queued");
     assert_eq!(events[3].context.get("post_id"), Some("P42"));
     assert_eq!(events[0].body["kind"], "client");
     assert_eq!(events[0].body["trace_flags"], trace.trace_flags().to_u8());
     assert_eq!(events[0].body["parent_span_id"], parent_id);
     assert_eq!(events[0].body["attributes"]["table"], "comments");
-    assert_eq!(events[1].name, "span.event");
-    assert_eq!(events[1].body["event_name"], "comment.posted");
-    assert_eq!(
-        events[1].body["attributes"]["mentions"],
-        serde_json::json!([1, 2])
-    );
+    assert_eq!(events[1].name, "comment.posted");
+    assert_eq!(events[1].body["mentions"], serde_json::json!([1, 2]));
     assert!(!events[1].body.contains_key("duration_s"));
     assert_eq!(events[0].body["duration_s"], 2e-7);
     assert_eq!(events[0].body["span_name"], "insert");
@@ -230,9 +226,8 @@ fn a_child_closed_on_another_thread_keeps_its_start_scope_and_otel_links() {
         assert_eq!(linked.span_id.to_string(), parent_id);
         assert!(record.severity_number().is_none());
         assert!(record.severity_text().is_none());
-        assert_eq!(record.event_name(), Some(events[i].name));
-        let body = if i == 3 { "log" } else { events[i].name };
-        assert_eq!(record.body(), Some(&AnyValue::from(body)));
+        assert_eq!(record.event_name(), Some(events[i].name.as_ref()));
+        assert_eq!(record.body(), Some(&AnyValue::from(events[i].name.clone())));
     }
     provider.shutdown().unwrap();
     logs.shutdown().unwrap();
@@ -270,7 +265,9 @@ fn span_events_keep_their_original_names_separate_from_attributes() {
         .build();
     let memory = Recorder::default();
     let app = Emitter::builder()
-        .sink(memory.clone())
+        .sink(FilterSink::by_name(memory.clone(), |name| {
+            name == "job.sent"
+        }))
         .sink(OpenTelemetrySink::with_scope(
             InstrumentationScope::builder("app").build(),
             logs.clone(),
@@ -290,16 +287,16 @@ fn span_events_keep_their_original_names_separate_from_attributes() {
         span.end();
     }
     let events = memory.take();
-    for event in &events[1..=2] {
-        assert_eq!(event.name, "span.event");
-        assert_eq!(event.body["event_name"], "job.sent");
-    }
-    assert_eq!(events[1].body["attributes"]["event_name"], "from-user");
-    assert_eq!(events[2].body["attributes"]["count"], 1);
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].name, "job.sent");
+    assert_eq!(events[1].name, "job.sent");
+    assert_eq!(events[0].body["event_name"], "from-user");
+    assert_eq!(events[1].body["count"], 1);
     let rows = exporter.get_emitted_logs().unwrap();
     assert_eq!(rows.len(), 3);
+    assert_eq!(rows[1].record.event_name(), None);
+    assert_eq!(rows[2].record.event_name(), Some("job.sent"));
     for row in &rows[1..=2] {
-        assert_eq!(row.record.event_name(), Some("span.event"));
         assert_eq!(row.record.body(), Some(&AnyValue::from("job.sent")));
     }
     let sent = &rows[1].record;
@@ -316,6 +313,66 @@ fn span_events_keep_their_original_names_separate_from_attributes() {
             .attributes_iter()
             .any(|(k, _)| k.as_str() == "event_name")
     );
+    provider.shutdown().unwrap();
+    logs.shutdown().unwrap();
+}
+
+#[test]
+fn span_event_fields_survive_name_and_attribute_conflicts() {
+    let exporter = InMemoryLogExporter::default();
+    let logs = SdkLoggerProvider::builder()
+        .with_simple_exporter(exporter.clone())
+        .build();
+    let memory = Recorder::default();
+    let app = Emitter::builder()
+        .source("service", "storage")
+        .sink(memory.clone())
+        .sink(OpenTelemetrySink::new(logs.clone()))
+        .build();
+    let provider = SdkTracerProvider::builder()
+        .with_max_attributes_per_event(7)
+        .with_span_processor(SpanEvents::default())
+        .build();
+    {
+        let _guard = app.scope().with("file_id", "F42").enter();
+        let mut span = provider.tracer("worker").start("sync");
+        span.add_event(
+            "span",
+            vec![
+                KeyValue::new("attributes", "original"),
+                KeyValue::new("trace_flags", 7_i64),
+                KeyValue::new("context.file_id", "other"),
+                KeyValue::new("source.service", "custom"),
+                KeyValue::new("body", "reserved"),
+                KeyValue::new("body.body", "literal"),
+                KeyValue::new("dropped_attributes_count", 99_i64),
+                KeyValue::new("discarded", 0_i64),
+            ],
+        );
+        span.end();
+    }
+    let events = memory.take();
+    assert_eq!(events.len(), 2);
+    let event = &events[1];
+    assert_eq!(event.name, "span");
+    assert_eq!(event.body["attributes"], "original");
+    assert_eq!(event.body["dropped_attributes_count"], 99);
+    assert!(!event.body.contains_key("discarded"));
+    let rows = exporter.get_emitted_logs().unwrap();
+    let mut attrs = std::collections::HashMap::new();
+    for (key, value) in rows[1].record.attributes_iter() {
+        assert!(attrs.insert(key.as_str(), value).is_none());
+    }
+    assert_eq!(attrs["attributes"], &AnyValue::from("original"));
+    assert_eq!(attrs["trace_flags"], &AnyValue::Int(7));
+    assert_eq!(attrs["context.file_id"], &AnyValue::from("F42"));
+    assert_eq!(attrs["body.context.file_id"], &AnyValue::from("other"));
+    assert_eq!(attrs["source.service"], &AnyValue::from("storage"));
+    assert_eq!(attrs["body.source.service"], &AnyValue::from("custom"));
+    assert_eq!(attrs["body.body"], &AnyValue::from("literal"));
+    assert_eq!(attrs["body.body.body"], &AnyValue::from("reserved"));
+    assert_eq!(attrs["dropped_attributes_count"], &AnyValue::Int(1));
+    assert_eq!(attrs["body.dropped_attributes_count"], &AnyValue::Int(99));
     provider.shutdown().unwrap();
     logs.shutdown().unwrap();
 }

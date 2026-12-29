@@ -286,7 +286,9 @@ impl Sink for OpenTelemetrySink {
         }
         let mut record = self.logger.create_log_record();
         record.set_timestamp(event.time.into());
-        record.set_event_name(event.name);
+        if let Cow::Borrowed(name) = event.name {
+            record.set_event_name(name);
+        }
         record.set_body(event.name.into());
 
         let mut body = HashMap::with_capacity(event.body.len());
@@ -360,34 +362,50 @@ impl Sink for OpenTelemetrySink {
             {
                 source.remove("component");
             }
-            if original.is_event {
-                if let Some(name) = body.remove("event_name") {
-                    record.set_body(name);
+            let reserved = |name: &str| {
+                matches!(name, "" | "body" | "source" | "context" | "body.attributes")
+                    || name
+                        .strip_prefix("source.")
+                        .is_some_and(|k| source.contains_key(k))
+                    || name
+                        .strip_prefix("context.")
+                        .is_some_and(|k| event.context.get(k).is_some())
+            };
+            match original.kind {
+                span::Kind::Span => {
+                    if context.span().span_context().is_valid() {
+                        body.remove("trace_flags");
+                    }
+                    let mut captured = body.remove("attributes");
+                    if let Some(AnyValue::Map(items)) = &mut captured {
+                        attrs.extend(items.extract_if(|key, _| {
+                            let name = key.as_str();
+                            !reserved(name)
+                                && !name
+                                    .strip_prefix("body.")
+                                    .is_some_and(|k| body.contains_key(k))
+                        }));
+                        if items.is_empty() {
+                            captured = None;
+                        }
+                    }
+                    if let Some(value) = captured {
+                        body.insert(Key::new("attributes"), value);
+                    }
                 }
-            } else if context.span().span_context().is_valid() {
-                body.remove("trace_flags");
-            }
-            let mut captured = body.remove("attributes");
-            if let Some(AnyValue::Map(items)) = &mut captured {
-                attrs.extend(items.extract_if(|key, _| {
-                    let name = key.as_str();
-                    !matches!(name, "" | "body" | "source" | "context" | "body.attributes")
-                        && !name
-                            .strip_prefix("body.")
-                            .is_some_and(|k| body.contains_key(k))
-                        && !name
-                            .strip_prefix("source.")
-                            .is_some_and(|k| source.contains_key(k))
-                        && !name
-                            .strip_prefix("context.")
-                            .is_some_and(|k| event.context.get(k).is_some())
-                }));
-                if items.is_empty() {
-                    captured = None;
+                span::Kind::Event { dropped_attributes } => {
+                    if dropped_attributes > 0 {
+                        attrs.insert(
+                            Key::new("dropped_attributes_count"),
+                            AnyValue::Int(i64::from(dropped_attributes)),
+                        );
+                    }
+                    attrs.extend(body.extract_if(|key, _| {
+                        !reserved(key.as_str())
+                            && (dropped_attributes == 0
+                                || key.as_str() != "dropped_attributes_count")
+                    }));
                 }
-            }
-            if let Some(value) = captured {
-                body.insert(Key::new("attributes"), value);
             }
         }
         if let Some(AnyValue::String(location)) = source.get("code_location")
@@ -420,9 +438,11 @@ impl Sink for OpenTelemetrySink {
             }
         }
         for (key, value) in body {
-            attrs
-                .entry(Key::new(format!("body.{}", key.as_str())))
-                .or_insert(value);
+            let mut name = format!("body.{}", key.as_str());
+            while attrs.contains_key(name.as_str()) {
+                name.insert_str(0, "body.");
+            }
+            attrs.insert(Key::new(name), value);
         }
         for (key, value) in source {
             attrs.insert(Key::new(format!("source.{}", key.as_str())), value);

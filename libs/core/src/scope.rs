@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::fmt;
 use std::sync::Arc;
@@ -282,7 +283,7 @@ impl Scope {
     }
 
     #[doc(hidden)]
-    pub fn prepare(&self, name: &'static str) -> Option<PendingEvent<'_>> {
+    pub fn prepare(&self, name: impl Into<Cow<'static, str>>) -> Option<PendingEvent<'_>> {
         self.emitter()?.prepare(self, name)
     }
 
