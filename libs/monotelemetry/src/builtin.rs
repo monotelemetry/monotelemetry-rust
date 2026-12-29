@@ -19,9 +19,10 @@ use std::io::Write as _;
 use std::sync::Mutex;
 use std::sync::PoisonError;
 
-use crate::__private::Route;
-use crate::__private::warn;
-use crate::__private::warn_with_detail;
+use monotelemetry_core::__private::Route;
+use monotelemetry_core::__private::warn;
+use monotelemetry_core::__private::warn_with_detail;
+
 use crate::Drain;
 use crate::Event;
 use crate::Scope;

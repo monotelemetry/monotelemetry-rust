@@ -44,6 +44,11 @@ pub use monotelemetry_core::*;
 pub use monotelemetry_macros::event;
 pub use monotelemetry_macros::scope;
 
+#[doc(hidden)]
+pub mod __private {
+    pub use monotelemetry_core::__private::Input;
+}
+
 mod builtin;
 pub use self::builtin::FilterSink;
 pub use self::builtin::JsonSink;
