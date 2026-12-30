@@ -2646,12 +2646,10 @@ dependencies = [
  "monotelemetry-core",
  "monotelemetry-log",
  "monotelemetry-test",
- "opentelemetry",
  "serde_json",
  "tracing",
  "tracing-core",
  "tracing-log",
- "tracing-opentelemetry",
  "tracing-subscriber",
 ]
 

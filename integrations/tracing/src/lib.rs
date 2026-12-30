@@ -14,14 +14,13 @@
 
 #![deny(missing_docs)]
 #![forbid(unsafe_code)]
-#![cfg_attr(docsrs, feature(doc_cfg))]
 #![doc = include_str!("../README.md")]
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
-#[cfg(feature = "opentelemetry")]
 use std::sync::OnceLock;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
@@ -33,17 +32,11 @@ use monotelemetry_core::__private::PendingEvent;
 use monotelemetry_core::__private::current_or_parent;
 use monotelemetry_core::Body;
 use monotelemetry_core::Scope;
-#[cfg(feature = "opentelemetry")]
-use opentelemetry::trace::SpanContext;
-#[cfg(feature = "opentelemetry")]
-use opentelemetry::trace::TraceContextExt as _;
 use serde_json::Value as JsonValue;
 use tracing_core::Dispatch;
 use tracing_core::Metadata;
 use tracing_core::Subscriber;
 use tracing_core::dispatcher::SetGlobalDefaultError;
-#[cfg(feature = "opentelemetry")]
-use tracing_core::dispatcher::WeakDispatch;
 use tracing_core::field::Field;
 use tracing_core::field::Visit;
 use tracing_core::span;
@@ -93,7 +86,19 @@ impl Translator {
     where
         S: Subscriber + for<'a> LookupSpan<'a> + 'static,
     {
-        let layer = TranslationLayer::default();
+        self.layer_with_span_context(|_| UnboundSpan::enter)
+    }
+
+    #[doc(hidden)]
+    pub fn layer_with_span_context<S, F, G>(
+        self,
+        register: impl Fn(&Dispatch) -> F + Send + Sync + 'static,
+    ) -> impl Layer<S>
+    where
+        S: Subscriber + for<'a> LookupSpan<'a> + 'static,
+        F: Fn(&span::Id) -> G + Send + Sync + 'static,
+    {
+        let layer = TranslationLayer::new(register);
         let active = layer.active.clone();
         layer.with_filter(dynamic_filter_fn(move |meta, _| enabled(meta, &active)))
     }
@@ -107,7 +112,7 @@ impl Translator {
     /// tracing::info!(size_bytes = 4096, "upload accepted");
     /// ```
     pub fn install(self) -> Result<(), SetGlobalDefaultError> {
-        let layer = TranslationLayer::default();
+        let layer = TranslationLayer::new(|_| UnboundSpan::enter);
         let active = layer.active.clone();
         let subscriber = tracing_subscriber::registry()
             .with(layer)
@@ -277,20 +282,53 @@ impl ActiveSpan {
     }
 }
 
-#[derive(Default)]
-struct TranslationLayer {
-    active: Arc<AtomicUsize>,
-    #[cfg(feature = "opentelemetry")]
-    dispatch: OnceLock<WeakDispatch>,
+thread_local! {
+    static UNBOUND_SPAN: Cell<bool> = const { Cell::new(false) };
 }
 
-impl<S> Layer<S> for TranslationLayer
+#[doc(hidden)]
+pub fn is_unbound_span() -> bool {
+    UNBOUND_SPAN.get()
+}
+
+struct UnboundSpan(bool);
+
+impl UnboundSpan {
+    fn enter(_: &span::Id) -> Self {
+        Self(UNBOUND_SPAN.replace(true))
+    }
+}
+
+impl Drop for UnboundSpan {
+    fn drop(&mut self) {
+        UNBOUND_SPAN.set(self.0);
+    }
+}
+
+struct TranslationLayer<R, F> {
+    active: Arc<AtomicUsize>,
+    register: R,
+    enter: OnceLock<F>,
+}
+
+impl<R: Fn(&Dispatch) -> F, F> TranslationLayer<R, F> {
+    fn new(register: R) -> Self {
+        Self {
+            active: Arc::default(),
+            register,
+            enter: OnceLock::new(),
+        }
+    }
+}
+
+impl<S, R, F, G> Layer<S> for TranslationLayer<R, F>
 where
     S: Subscriber + for<'a> LookupSpan<'a>,
+    R: Fn(&Dispatch) -> F + 'static,
+    F: Fn(&span::Id) -> G + 'static,
 {
-    #[cfg(feature = "opentelemetry")]
     fn on_register_dispatch(&self, dispatch: &Dispatch) {
-        self.dispatch.get_or_init(|| dispatch.downgrade());
+        self.enter.get_or_init(|| (self.register)(dispatch));
     }
 
     fn on_new_span(&self, attrs: &span::Attributes<'_>, id: &span::Id, ctx: layer::Context<'_, S>) {
@@ -331,23 +369,7 @@ where
             return;
         };
 
-        #[cfg(feature = "opentelemetry")]
-        let _guard = {
-            let context = self
-                .dispatch
-                .get()
-                .and_then(WeakDispatch::upgrade)
-                .and_then(|dispatch| {
-                    Scope::suppress(|| tracing_opentelemetry::get_otel_context(&id, &dispatch))
-                });
-            let ids = match context {
-                Some(cx) => cx.span().span_context().clone(),
-                None => SpanContext::NONE,
-            };
-            let current = opentelemetry::Context::current();
-            (ids.is_valid() || current.has_active_span())
-                .then(|| current.with_remote_span_context(ids).attach())
-        };
+        let _guard = self.enter.get().map(|enter| enter(&id));
         emit_record(pending, active.time, span.metadata(), body, None);
     }
 

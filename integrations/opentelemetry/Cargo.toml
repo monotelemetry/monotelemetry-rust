@@ -40,7 +40,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
 monotelemetry = { workspace = true }
-monotelemetry-tracing = { workspace = true, features = ["opentelemetry"] }
+monotelemetry-tracing = { workspace = true }
 opentelemetry = { workspace = true, features = ["trace"] }
 opentelemetry_sdk = { workspace = true }
 serde_json = { workspace = true }
