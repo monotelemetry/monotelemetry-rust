@@ -2,7 +2,7 @@
 
 Write batches of events to a ClickHouse table in the client’s selected database.
 
-[Create the events table](https://monotelemetry.io/docs/clickhouse#table) before running this example. Set `CLICKHOUSE_URL` to the HTTP endpoint. The example uses the default user and database. Configure authentication and the database on the client when needed.
+[Create the events table](https://monotelemetry.io/docs/clickhouse#create-the-table) before running this example. Set `CLICKHOUSE_URL` to the HTTP endpoint. The example uses the default user and database. Configure authentication and the database on the client when needed.
 
 ```sh
 cargo add monotelemetry monotelemetry-clickhouse
@@ -30,4 +30,4 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Run `cargo run` and [verify delivery](https://monotelemetry.io/docs/clickhouse#delivery). Both events carry `project_id="P7"` and `file_id="F42"`. Shutdown waits for pending write attempts. Delivery failures go to standard error.
+Run `cargo run` and [verify delivery](https://monotelemetry.io/docs/clickhouse#verify-both-events). Both events carry `project_id="P7"` and `file_id="F42"`. Shutdown waits for pending write attempts. Delivery failures go to standard error.

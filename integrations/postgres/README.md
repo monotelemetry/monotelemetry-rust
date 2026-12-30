@@ -2,7 +2,7 @@
 
 Write events in batches through a SQLx PostgreSQL pool.
 
-[Create the events table](https://monotelemetry.io/docs/postgresql#table) before running this example. Use Rust 1.94 or later and set `DATABASE_URL` to a PostgreSQL connection URL. Create the sink inside a Tokio runtime and keep the runtime and pool alive through shutdown.
+[Create the events table](https://monotelemetry.io/docs/postgresql#create-the-table) before running this example. Use Rust 1.94 or later and set `DATABASE_URL` to a PostgreSQL connection URL. Create the sink inside a Tokio runtime and keep the runtime and pool alive through shutdown.
 
 ```sh
 cargo add monotelemetry
@@ -32,4 +32,4 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Run `cargo run` and [verify delivery](https://monotelemetry.io/docs/postgresql#delivery). Both events carry `project_id="P7"` and `file_id="F42"`. Shutdown waits for pending write attempts. Delivery failures go to standard error.
+Run `cargo run` and [verify delivery](https://monotelemetry.io/docs/postgresql#verify-both-events). Both events carry `project_id="P7"` and `file_id="F42"`. Shutdown waits for pending write attempts. Delivery failures go to standard error.

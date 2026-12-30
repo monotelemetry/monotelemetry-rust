@@ -13,4 +13,4 @@ use monotelemetry_actix::propagate;
 let internal = App::new().wrap(propagate());
 ```
 
-Enable the `awc` feature for outgoing propagation. Build each client inside its worker with `propagate().client()`. Automatic redirects are disabled. See the [Rust guide](https://monotelemetry.io/docs/sdk/rust#actix-propagation) for a complete integration.
+Enable the `awc` feature for outgoing propagation. Build each client inside its worker with `propagate().client()`. Automatic redirects are disabled. See the [Rust guide](https://monotelemetry.io/docs/sdk/rust#actix-web-and-awc) for a complete integration.

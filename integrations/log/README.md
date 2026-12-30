@@ -20,4 +20,4 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-If the application already installs a logger, integrate the translator with that logger. A process can only install one global logger. Check for [overlapping capture paths](https://monotelemetry.io/docs/log-and-span-capture#duplicates) before enabling another bridge.
+If the application already installs a logger, integrate the translator with that logger. A process can only install one global logger. Check for [overlapping capture paths](https://monotelemetry.io/docs/log-and-span-capture#avoiding-duplicate-delivery) before enabling another bridge.

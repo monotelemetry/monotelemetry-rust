@@ -14,4 +14,4 @@ let inbound = ServiceBuilder::new().layer(propagate().server_layer());
 let outbound = ServiceBuilder::new().layer(propagate().client_layer());
 ```
 
-Place the client layer before any queue or task boundary so it can read the caller’s scope. See the [Rust guide](https://monotelemetry.io/docs/sdk/rust#tower-propagation) for a complete integration.
+Place the client layer before any queue or task boundary so it can read the caller’s scope. See the [Rust guide](https://monotelemetry.io/docs/sdk/rust#tower-axum-and-reqwest) for a complete integration.

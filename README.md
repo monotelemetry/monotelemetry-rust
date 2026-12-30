@@ -95,7 +95,7 @@ To store events, choose a database sink below and create its table first.
 
 For a buffered sink, save the emitter with `let app = monotelemetry::init("uploads", sink)?;`. Finish active tasks and call `app.shutdown().await` before closing database connections. Use `app.flush().await` when you need to wait for pending writes and continue recording. Delivery failures are reported on standard error.
 
-See [custom emitters and routing](https://monotelemetry.io/docs/sdk/rust#local-emitter) to select a different output for one event, filter by name or send events to multiple destinations.
+See [custom emitters and routing](https://monotelemetry.io/docs/sdk/rust#custom-emitters-and-routing) to select a different output for one event, filter by name or send events to multiple destinations.
 
 ## Integrations
 
@@ -104,7 +104,7 @@ Install middleware only on [trusted routes and clients](https://monotelemetry.io
 - **HTTP and gRPC** — [Actix Web and awc](integrations/actix/README.md), [Poem](integrations/poem/README.md), [reqwest](integrations/reqwest/README.md), [Tower, Axum and tonic](integrations/tower/README.md).
 - **Databases** — [BigQuery](integrations/bigquery/README.md), [ClickHouse](integrations/clickhouse/README.md), [DuckDB](integrations/duckdb/README.md), [PostgreSQL](integrations/postgres/README.md), [ScopeDB](integrations/scopedb/README.md), [Snowflake](integrations/snowflake/README.md).
 - **Log and span capture** — [log](integrations/log/README.md), [tracing](integrations/tracing/README.md), [OpenTelemetry](integrations/opentelemetry/README.md).
-- **Export** — [Use an existing OpenTelemetry provider](integrations/opentelemetry/README.md) or [set up an OTLP exporter](https://monotelemetry.io/docs/sdk/rust#export-logs).
+- **Export** — [Use an existing OpenTelemetry provider](integrations/opentelemetry/README.md) or [set up an OTLP exporter](https://monotelemetry.io/docs/sdk/rust#otlp-over-http).
 
 For custom integrations, see the [core types and sink interface](libs/core/README.md) and [batch writer](libs/batch/README.md).
 

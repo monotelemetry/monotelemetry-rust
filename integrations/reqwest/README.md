@@ -16,4 +16,4 @@ async fn upload_status() -> Result<reqwest::StatusCode, Box<dyn std::error::Erro
 }
 ```
 
-Replace `files.internal` with your trusted service. The middleware reads the active scope when the request runs. The client follows only same-origin redirects. See the [Rust guide](https://monotelemetry.io/docs/sdk/rust#poem-reqwest-propagation) for a complete integration.
+Replace `files.internal` with your trusted service. The middleware reads the active scope when the request runs. The client follows only same-origin redirects. See the [Rust guide](https://monotelemetry.io/docs/sdk/rust#tower-axum-and-reqwest) for a complete integration.

@@ -24,4 +24,4 @@ For an existing `tracing_subscriber` registry, attach `Translator::new().layer()
 
 If you export spans with `tracing-opentelemetry`, call `.with(Translator::new().layer()).with(otel)` in that order. You can also use `.with(monotelemetry_opentelemetry::tracing_layer(otel))` to register both layers in that order.
 
-Check for [overlapping capture paths](https://monotelemetry.io/docs/log-and-span-capture#duplicates) before enabling another bridge.
+Check for [overlapping capture paths](https://monotelemetry.io/docs/log-and-span-capture#avoiding-duplicate-delivery) before enabling another bridge.

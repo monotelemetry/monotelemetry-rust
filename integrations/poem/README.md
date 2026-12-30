@@ -13,4 +13,4 @@ use poem::{EndpointExt, Route};
 let internal = Route::new().with(propagate());
 ```
 
-Apply the middleware only to routes whose callers may supply context. See the [Rust guide](https://monotelemetry.io/docs/sdk/rust#poem-reqwest-propagation) for a complete integration.
+Apply the middleware only to routes whose callers may supply context. See the [Rust guide](https://monotelemetry.io/docs/sdk/rust#poem) for a complete integration.

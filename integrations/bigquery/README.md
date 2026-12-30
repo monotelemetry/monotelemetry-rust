@@ -2,7 +2,7 @@
 
 Stream event batches to BigQuery.
 
-[Create the events table](https://monotelemetry.io/docs/bigquery#table) before running this example. Set `BIGQUERY_TABLE` to `project.dataset.events` and configure Google Application Default Credentials for streaming inserts.
+[Create the events table](https://monotelemetry.io/docs/bigquery#create-the-table) before running this example. Set `BIGQUERY_TABLE` to `project.dataset.events` and configure Google Application Default Credentials for streaming inserts.
 
 ```sh
 cargo add monotelemetry monotelemetry-bigquery
@@ -30,4 +30,4 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Run `cargo run` and [verify delivery](https://monotelemetry.io/docs/bigquery#delivery). Both events carry `project_id="P7"` and `file_id="F42"`. Shutdown waits for pending write attempts. Delivery failures go to standard error.
+Run `cargo run` and [verify delivery](https://monotelemetry.io/docs/bigquery#verify-both-events). Both events carry `project_id="P7"` and `file_id="F42"`. Shutdown waits for pending write attempts. Delivery failures go to standard error.

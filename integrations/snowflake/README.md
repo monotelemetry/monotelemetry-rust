@@ -2,7 +2,7 @@
 
 Insert event batches using the Snowflake SQL API.
 
-[Create the events table](https://monotelemetry.io/docs/snowflake#table) before running this example. Set the five `SNOWFLAKE_` environment variables below. Use your account’s HTTPS origin as the endpoint and supply the token without a `Bearer` prefix.
+[Create the events table](https://monotelemetry.io/docs/snowflake#create-the-table) before running this example. Set the five `SNOWFLAKE_` environment variables below. Use your account’s HTTPS origin as the endpoint and supply the token without a `Bearer` prefix.
 
 ```sh
 cargo add monotelemetry monotelemetry-snowflake
@@ -37,4 +37,4 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Run `cargo run` and [verify delivery](https://monotelemetry.io/docs/snowflake#delivery). Both events carry `project_id="P7"` and `file_id="F42"`. Shutdown waits for pending write attempts. Delivery failures go to standard error.
+Run `cargo run` and [verify delivery](https://monotelemetry.io/docs/snowflake#verify-both-events). Both events carry `project_id="P7"` and `file_id="F42"`. Shutdown waits for pending write attempts. Delivery failures go to standard error.
