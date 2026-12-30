@@ -47,8 +47,9 @@ use tracing_subscriber::Layer;
 use tracing_subscriber::registry::LookupSpan;
 
 /// Combines MonoTelemetry capture with an existing `tracing-opentelemetry` layer.
-/// Register the pair once. [SpanContextSink] and [OpenTelemetrySink] see the closing
-/// span’s own IDs during delivery, or no active IDs if the layer filtered it out.
+/// Registers the translator first so [SpanContextSink] and [OpenTelemetrySink] can
+/// read the closing span’s IDs before the OpenTelemetry layer removes its context.
+/// If registering separately, use `.with(Translator::new().layer()).with(otel)`.
 ///
 /// ```rust
 /// use monotelemetry_opentelemetry::opentelemetry;
@@ -68,30 +69,14 @@ pub fn tracing_layer<S>(otel: impl Layer<S>) -> impl Layer<S>
 where
     S: Subscriber + for<'a> LookupSpan<'a> + 'static,
 {
-    Translator::new()
-        .layer_with_span_context(|dispatch| {
-            let dispatch = dispatch.downgrade();
-            move |id| {
-                let context = dispatch.upgrade().and_then(|dispatch| {
-                    Scope::suppress(|| tracing_opentelemetry::get_otel_context(id, &dispatch))
-                });
-                let ids = match context {
-                    Some(cx) => cx.span().span_context().clone(),
-                    None => SpanContext::NONE,
-                };
-                let current = opentelemetry::Context::current();
-                (ids.is_valid() || current.has_active_span())
-                    .then(|| current.with_remote_span_context(ids).attach())
-            }
-        })
-        .and_then(otel)
+    Translator::new().layer().and_then(otel)
 }
 
-fn current_span_ids(fields: Context) -> Context {
-    if monotelemetry_tracing::is_unbound_span() {
-        return fields;
-    }
-    opentelemetry::Context::map_current(|cx| with_span_ids(fields, cx.span().span_context()))
+fn event_context() -> opentelemetry::Context {
+    let Some((id, dispatch)) = monotelemetry_tracing::closing_span() else {
+        return opentelemetry::Context::current();
+    };
+    Scope::suppress(|| tracing_opentelemetry::get_otel_context(&id, &dispatch)).unwrap_or_default()
 }
 
 fn with_span_ids(fields: Context, span: &SpanContext) -> Context {
@@ -148,7 +133,10 @@ impl<S: Sink> Sink for SpanContextSink<S> {
 
     fn emit(&self, mut event: Event) {
         if event.context.get("trace_id").is_none() || event.context.get("span_id").is_none() {
-            event.context = current_span_ids(std::mem::take(&mut event.context));
+            event.context = with_span_ids(
+                std::mem::take(&mut event.context),
+                event_context().span().span_context(),
+            );
         }
         self.0.emit(event);
     }
@@ -393,13 +381,9 @@ impl Sink for OpenTelemetrySink {
             set_source(&mut record, target, key, value.clone());
         }
 
-        let context = opentelemetry::Context::current();
+        let context = event_context();
         let span = context.span();
-        let active = if monotelemetry_tracing::is_unbound_span() {
-            &SpanContext::NONE
-        } else {
-            span.span_context()
-        };
+        let active = span.span_context();
         for (key, value) in event.context.iter() {
             if active.is_valid()
                 && ((key == "trace_id" && value == active.trace_id().to_string())
@@ -416,7 +400,7 @@ impl Sink for OpenTelemetrySink {
                 active.span_id(),
                 Some(active.trace_flags()),
             );
-        } else if context.has_active_span() {
+        } else if opentelemetry::Context::map_current(|cx| cx.has_active_span()) {
             _guard = opentelemetry::Context::new().attach();
         }
         self.logger.emit(record);

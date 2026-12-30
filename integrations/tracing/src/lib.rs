@@ -17,7 +17,7 @@
 #![doc = include_str!("../README.md")]
 
 use std::borrow::Cow;
-use std::cell::Cell;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
@@ -37,6 +37,7 @@ use tracing_core::Dispatch;
 use tracing_core::Metadata;
 use tracing_core::Subscriber;
 use tracing_core::dispatcher::SetGlobalDefaultError;
+use tracing_core::dispatcher::WeakDispatch;
 use tracing_core::field::Field;
 use tracing_core::field::Visit;
 use tracing_core::span;
@@ -86,19 +87,7 @@ impl Translator {
     where
         S: Subscriber + for<'a> LookupSpan<'a> + 'static,
     {
-        self.layer_with_span_context(|_| UnboundSpan::enter)
-    }
-
-    #[doc(hidden)]
-    pub fn layer_with_span_context<S, F, G>(
-        self,
-        register: impl Fn(&Dispatch) -> F + Send + Sync + 'static,
-    ) -> impl Layer<S>
-    where
-        S: Subscriber + for<'a> LookupSpan<'a> + 'static,
-        F: Fn(&span::Id) -> G + Send + Sync + 'static,
-    {
-        let layer = TranslationLayer::new(register);
+        let layer = TranslationLayer::default();
         let active = layer.active.clone();
         layer.with_filter(dynamic_filter_fn(move |meta, _| enabled(meta, &active)))
     }
@@ -112,7 +101,7 @@ impl Translator {
     /// tracing::info!(size_bytes = 4096, "upload accepted");
     /// ```
     pub fn install(self) -> Result<(), SetGlobalDefaultError> {
-        let layer = TranslationLayer::new(|_| UnboundSpan::enter);
+        let layer = TranslationLayer::default();
         let active = layer.active.clone();
         let subscriber = tracing_subscriber::registry()
             .with(layer)
@@ -283,52 +272,34 @@ impl ActiveSpan {
 }
 
 thread_local! {
-    static UNBOUND_SPAN: Cell<bool> = const { Cell::new(false) };
+    static CLOSING_SPAN: RefCell<Option<(span::Id, Dispatch)>> = const { RefCell::new(None) };
 }
 
 #[doc(hidden)]
-pub fn is_unbound_span() -> bool {
-    UNBOUND_SPAN.get()
+pub fn closing_span() -> Option<(span::Id, Dispatch)> {
+    CLOSING_SPAN.with_borrow(Clone::clone)
 }
 
-struct UnboundSpan(bool);
+struct ClosingSpanGuard(Option<(span::Id, Dispatch)>);
 
-impl UnboundSpan {
-    fn enter(_: &span::Id) -> Self {
-        Self(UNBOUND_SPAN.replace(true))
-    }
-}
-
-impl Drop for UnboundSpan {
+impl Drop for ClosingSpanGuard {
     fn drop(&mut self) {
-        UNBOUND_SPAN.set(self.0);
+        CLOSING_SPAN.set(self.0.take());
     }
 }
 
-struct TranslationLayer<R, F> {
+#[derive(Default)]
+struct TranslationLayer {
     active: Arc<AtomicUsize>,
-    register: R,
-    enter: OnceLock<F>,
+    dispatch: OnceLock<WeakDispatch>,
 }
 
-impl<R: Fn(&Dispatch) -> F, F> TranslationLayer<R, F> {
-    fn new(register: R) -> Self {
-        Self {
-            active: Arc::default(),
-            register,
-            enter: OnceLock::new(),
-        }
-    }
-}
-
-impl<S, R, F, G> Layer<S> for TranslationLayer<R, F>
+impl<S> Layer<S> for TranslationLayer
 where
     S: Subscriber + for<'a> LookupSpan<'a>,
-    R: Fn(&Dispatch) -> F + 'static,
-    F: Fn(&span::Id) -> G + 'static,
 {
     fn on_register_dispatch(&self, dispatch: &Dispatch) {
-        self.enter.get_or_init(|| (self.register)(dispatch));
+        self.dispatch.get_or_init(|| dispatch.downgrade());
     }
 
     fn on_new_span(&self, attrs: &span::Attributes<'_>, id: &span::Id, ctx: layer::Context<'_, S>) {
@@ -369,7 +340,12 @@ where
             return;
         };
 
-        let _guard = self.enter.get().map(|enter| enter(&id));
+        let dispatch = self
+            .dispatch
+            .get()
+            .and_then(WeakDispatch::upgrade)
+            .unwrap_or_else(Dispatch::none);
+        let _guard = ClosingSpanGuard(CLOSING_SPAN.replace(Some((id, dispatch))));
         emit_record(pending, active.time, span.metadata(), body, None);
     }
 

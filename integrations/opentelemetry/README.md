@@ -18,4 +18,6 @@ fn install(provider: &SdkLoggerProvider) -> Result<(), monotelemetry::emitter::S
 
 Call `install(&provider)?` once at startup. For a new pipeline, follow the [OTLP exporter setup](https://monotelemetry.io/docs/sdk/rust#export-logs).
 
-If you export spans with `tracing-opentelemetry`, pass your existing layer to `monotelemetry_opentelemetry::tracing_layer(otel)` and register the pair once. This lets `OpenTelemetrySink` and `SpanContextSink` read each closing span’s own IDs. The integration includes MonoTelemetry’s tracing adapter automatically.
+If you export spans with `tracing-opentelemetry`, use `.with(monotelemetry_opentelemetry::tracing_layer(otel))` to register both layers. This lets `OpenTelemetrySink` and `SpanContextSink` read each closing span’s own IDs.
+
+If you register the layers separately, call `.with(Translator::new().layer()).with(otel)` in that order. Registering `otel` first removes the span context before MonoTelemetry can read it, so completed span events receive no automatic IDs.

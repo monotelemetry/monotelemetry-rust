@@ -32,6 +32,7 @@ use monotelemetry_opentelemetry::tracing_layer;
 use monotelemetry_opentelemetry::tracing_opentelemetry;
 use monotelemetry_opentelemetry::tracing_opentelemetry::OpenTelemetrySpanExt as _;
 use monotelemetry_test::Recorder;
+use monotelemetry_tracing::Translator;
 use opentelemetry_sdk::logs::InMemoryLogExporter;
 use opentelemetry_sdk::logs::SdkLoggerProvider;
 use opentelemetry_sdk::trace::InMemorySpanExporter;
@@ -48,8 +49,7 @@ fn only_wrapped_sinks_follow_the_current_unsampled_span() {
         .sink(SpanContextSink::new(records.clone()))
         .build();
     let _scope = app.scope().with("file_id", "F42").enter();
-    let subscriber =
-        tracing_subscriber::registry().with(monotelemetry_tracing::Translator::new().layer());
+    let subscriber = tracing_subscriber::registry().with(Translator::new().layer());
     let _subscriber = tracing::subscriber::set_default(subscriber);
     let provider = SdkTracerProvider::builder()
         .with_sampler(Sampler::AlwaysOff)
@@ -120,8 +120,7 @@ fn only_wrapped_sinks_follow_the_current_unsampled_span() {
 
 #[test]
 fn tracing_summaries_never_inherit_the_span_active_at_close() {
-    let subscriber =
-        tracing_subscriber::registry().with(monotelemetry_tracing::Translator::new().layer());
+    let subscriber = tracing_subscriber::registry().with(Translator::new().layer());
     let _subscriber = tracing::subscriber::set_default(subscriber);
     let exporter = InMemoryLogExporter::default();
     let logs = SdkLoggerProvider::builder()
@@ -178,8 +177,7 @@ fn tracing_summaries_never_inherit_the_span_active_at_close() {
 fn replay_uses_the_delivered_fields_after_capture() {
     let events = Recorder::default();
     let app = Emitter::builder().sink(events.clone()).build();
-    let subscriber =
-        tracing_subscriber::registry().with(monotelemetry_tracing::Translator::new().layer());
+    let subscriber = tracing_subscriber::registry().with(Translator::new().layer());
     tracing::subscriber::with_default(subscriber, || {
         let _guard = app.bind();
         tracing::warn!(name: "file.failed", level = 42, "log.level" = "business", message = "explicit", "retry");
@@ -301,6 +299,48 @@ fn tracing_preserves_nested_span_correlation() {
 }
 
 #[test]
+fn closing_after_the_otel_layer_does_not_link_a_child_to_its_parent() {
+    let provider = SdkTracerProvider::builder().build();
+    let otel = tracing_opentelemetry::layer().with_tracer(provider.tracer("storage"));
+    let subscriber = tracing_subscriber::registry()
+        .with(otel)
+        .with(Translator::new().layer());
+    let exporter = InMemoryLogExporter::default();
+    let logs = SdkLoggerProvider::builder()
+        .with_simple_exporter(exporter.clone())
+        .build();
+    let records = Recorder::default();
+    let app = Emitter::builder()
+        .sink(SpanContextSink::new(records.clone()))
+        .sink(OpenTelemetrySink::new(logs.clone()))
+        .build();
+    let parent = tracing::subscriber::with_default(subscriber, || {
+        let _scope = app.bind();
+        let _parent = tracing::info_span!("read").entered();
+        drop(tracing::info_span!("lookup"));
+        event!("file.read");
+        Context::current().span().span_context().clone()
+    });
+
+    let events = records.take();
+    let rows = exporter.get_emitted_logs().unwrap();
+    assert_eq!(events[0].body["span_name"], "lookup");
+    assert_eq!(events[0].context.get("trace_id"), None);
+    assert_eq!(events[0].context.get("span_id"), None);
+    assert!(rows[0].record.trace_context().is_none());
+    assert_eq!(
+        events[1].context.get("span_id").unwrap(),
+        parent.span_id().to_string()
+    );
+    assert_eq!(
+        rows[1].record.trace_context().unwrap().span_id,
+        parent.span_id()
+    );
+    provider.shutdown().unwrap();
+    logs.shutdown().unwrap();
+}
+
+#[test]
 fn never_entered_span_uses_its_own_dispatch_and_late_parent_on_another_thread() {
     let spans = InMemorySpanExporter::default();
     let provider = SdkTracerProvider::builder()
@@ -308,7 +348,9 @@ fn never_entered_span_uses_its_own_dispatch_and_late_parent_on_another_thread() 
         .build();
     let tracer = provider.tracer("storage");
     let otel = tracing_opentelemetry::layer().with_tracer(tracer.clone());
-    let subscriber = tracing_subscriber::registry().with(tracing_layer(otel));
+    let subscriber = tracing_subscriber::registry()
+        .with(Translator::new().layer())
+        .with(otel);
     let records = Recorder::default();
     let app = Emitter::builder()
         .sink(SpanContextSink::new(records.clone()))
@@ -358,7 +400,9 @@ fn filtered_spans_have_no_ids_while_unsampled_spans_keep_their_own_ids() {
     let otel = tracing_opentelemetry::layer()
         .with_tracer(provider.tracer("storage"))
         .with_filter(filter_fn(|meta| meta.name() != "excluded"));
-    let subscriber = tracing_subscriber::registry().with(tracing_layer(otel));
+    let subscriber = tracing_subscriber::registry()
+        .with(Translator::new().layer())
+        .with(otel);
     let exporter = InMemoryLogExporter::default();
     let logs = SdkLoggerProvider::builder()
         .with_simple_exporter(exporter.clone())
