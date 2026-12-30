@@ -35,7 +35,18 @@ MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test --locked -p monote
 MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test --locked -p monotelemetry-core --all-features
 ```
 
-Declare workspace and external crate dependencies in root `Cargo.toml` with three-component caret requirements (`"X.Y.Z"`, avoiding two-component shorthands or exact `=` pins). Raise external dependency floors in `[workspace.dependencies]` only when a crate requires a new upstream API, bug fix, or security fix; routine updates refresh `Cargo.lock` only (`.github/dependabot.yml` sets `versioning-strategy: lockfile-only`).
+Declare workspace and external crate dependencies in root `Cargo.toml` with three-component caret requirements (`"X.Y.Z"`, avoiding two-component shorthands or exact `=` pins). For routine updates, refresh `Cargo.lock` only. The `lockfile-only` setting in [.github/dependabot.yml](.github/dependabot.yml) keeps workspace requirements stable.
+
+## Crate boundaries
+
+- Keep shared types, scope keys and process defaults in a compatible version of `monotelemetry-core` across crates. When changing a cross-crate interface, including a hidden re-export, check the consumer’s `cargo tree -d` for multiple versions that could split type identity or bindings.
+- Choose one public path per type within the facade. Keep common entry points at the root and group related APIs in public modules. Use re-exports to expose the chosen path without also publishing the implementation module.
+- Run `cargo tree -e normal` in each affected crate. Check that optional integrations bring in only the dependencies they use.
+
+## Scope lifetimes
+
+- Bind a future’s scope for each poll. Drop thread-local guards before yielding to the executor. Verify that a pending or cancelled future leaves the surrounding scope intact.
+- A `tracing` span can close on another thread or without ever being entered. Resolve it through its original subscriber. Test closing it under an unrelated active span and verify that the surrounding context is restored.
 
 ## Rust Style
 
@@ -51,9 +62,6 @@ Never use `catch_unwind` in the Rust SDK. Let panics propagate, including panics
 
 ## Documentation
 
-- Keep the [README](README.md) runnable from a fresh project. Show installation, two related events, how to verify terminal output, a task boundary, sink selection and shutdown. Link to the SDK guide for integrations.
-- Use the same upload and indexing example as the other SDKs and the website. Show an explicit sink, identify fields shared across events and explain when the language captures context.
-- Document caller-visible behavior at the public API. Include required imports, setup and cleanup in examples. Use only public entry points. Keep examples offline and make any required external client explicit.
 - Keep each Markdown prose paragraph and list item on a single source line, use `- ` for unordered lists, use repository-relative links for intra-repository references, and format Markdown tables with aligned columns and left-aligned delimiters (`| :--- |`).
 - Use rustdoc (`//!` and `///`) for public documentation. Ensure all workspace crates build cleanly under `RUSTDOCFLAGS="-D warnings --cfg docsrs"`.
 - Give every public function, inherent method and trait method a Rust example in its own documentation. Keep `#![deny(missing_docs)]` in each published crate. `cargo x lint` checks for missing examples and `cargo x test` runs doctests. Use `no_run` for examples that require external services.
