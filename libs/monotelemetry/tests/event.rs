@@ -13,9 +13,10 @@
 // limitations under the License.
 
 use monotelemetry::Emitter;
-use monotelemetry::FilterSink;
 use monotelemetry::ScopedExt;
 use monotelemetry::event;
+use monotelemetry::event::Body;
+use monotelemetry::sink::FilterSink;
 use monotelemetry_test::Recorder;
 use serde::Serialize;
 use serde_json::json;
@@ -116,7 +117,7 @@ fn name_filter_uses_the_event_name_before_evaluating_body_fields() {
     );
     event!("cache.miss", name = "miss");
     event!(app, "cache.miss", cache = "memory");
-    scope.emit("cache.miss", monotelemetry::Body::default);
+    scope.emit("cache.miss", Body::default);
 
     assert!(!evaluated);
     let events = records.take();

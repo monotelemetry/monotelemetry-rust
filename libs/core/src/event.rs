@@ -14,6 +14,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashSet;
+use std::iter::FusedIterator;
 use std::ops::Index;
 use std::ops::IndexMut;
 use std::sync::Arc;
@@ -26,7 +27,8 @@ use serde_json::Value as Json;
 use smallvec::SmallVec;
 
 use crate::Context;
-use crate::Timestamp;
+
+type InlineFields = [(Cow<'static, str>, Json); 4];
 
 /// Owned JSON fields describing one event. Indexing a missing field panics. Use [`get`](Self::get)
 /// for optional fields.
@@ -38,7 +40,7 @@ use crate::Timestamp;
 /// assert_eq!(body["size_bytes"], 4096);
 /// ```
 #[derive(Debug, Clone, Default, Eq)]
-pub struct Body(SmallVec<[(Cow<'static, str>, Json); 4]>);
+pub struct Body(SmallVec<InlineFields>);
 
 impl Body {
     #[inline]
@@ -173,12 +175,65 @@ impl Body {
     }
 }
 
+/// Owned fields yielded by consuming a [`Body`].
+#[derive(Clone, Debug)]
+pub struct BodyIntoIter(smallvec::IntoIter<InlineFields>);
+
+impl BodyIntoIter {
+    /// Borrows the remaining fields in iteration order.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::Body;
+    /// let body = Body::from([("size_bytes", 4096.into())]);
+    /// assert_eq!(body.into_iter().as_slice()[0].0, "size_bytes");
+    /// ```
+    pub fn as_slice(&self) -> &[(Cow<'static, str>, Json)] {
+        self.0.as_slice()
+    }
+
+    /// Borrows the remaining fields for editing.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::Body;
+    /// let mut fields = Body::from([("size_bytes", 4096.into())]).into_iter();
+    /// fields.as_mut_slice()[0].1 = 8192.into();
+    /// assert_eq!(fields.next().unwrap().1, 8192);
+    /// ```
+    pub fn as_mut_slice(&mut self) -> &mut [(Cow<'static, str>, Json)] {
+        self.0.as_mut_slice()
+    }
+}
+
+impl Iterator for BodyIntoIter {
+    type Item = (Cow<'static, str>, Json);
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next()
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+}
+
+impl DoubleEndedIterator for BodyIntoIter {
+    #[inline]
+    fn next_back(&mut self) -> Option<Self::Item> {
+        self.0.next_back()
+    }
+}
+
+impl ExactSizeIterator for BodyIntoIter {}
+impl FusedIterator for BodyIntoIter {}
+
 impl IntoIterator for Body {
     type Item = (Cow<'static, str>, Json);
-    type IntoIter = smallvec::IntoIter<[(Cow<'static, str>, Json); 4]>;
+    type IntoIter = BodyIntoIter;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.0.into_iter()
+        BodyIntoIter(self.0.into_iter())
     }
 }
 
@@ -446,9 +501,9 @@ impl Serialize for Source {
 /// An owned record of one occurrence, ready for delivery to a sink.
 ///
 /// ```rust
-/// # use monotelemetry_core::{Event, Timestamp, Body, Source, Context};
+/// # use monotelemetry_core::{Event, Body, Source, Context};
 /// let event = Event {
-///     time: Timestamp::now(),
+///     time: 0,
 ///     name: "file.uploaded".into(),
 ///     body: Body::default(),
 ///     source: Source::default(),
@@ -458,8 +513,9 @@ impl Serialize for Source {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Event {
-    /// When the event occurred.
-    pub time: Timestamp,
+    /// Nanoseconds since the Unix epoch. JSON uses an RFC 3339 UTC timestamp.
+    #[serde(serialize_with = "serialize_time")]
+    pub time: i64,
     /// The kind of occurrence, shared by events of the same kind.
     pub name: Cow<'static, str>,
     /// Details specific to this occurrence.
@@ -468,6 +524,36 @@ pub struct Event {
     pub source: Source,
     /// Shared fields captured when the event was emitted.
     pub context: Context,
+}
+
+fn serialize_time<S: Serializer>(time: &i64, serializer: S) -> Result<S::Ok, S::Error> {
+    let seconds = time.div_euclid(1_000_000_000);
+    let mut nanos = time.rem_euclid(1_000_000_000);
+    let days = seconds.div_euclid(86_400) + 719_468;
+    let era = days / 146_097;
+    let day = days % 146_097;
+    let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
+    let ordinal = day - (365 * year + year / 4 - year / 100);
+    let march_month = (5 * ordinal + 2) / 153;
+    let day = ordinal - (153 * march_month + 2) / 5 + 1;
+    let month = (march_month + 2) % 12 + 1;
+    let year = era * 400 + year + i64::from(month <= 2);
+    let clock = seconds.rem_euclid(86_400);
+    let stamp = format_args!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}",
+        clock / 3600,
+        clock / 60 % 60,
+        clock % 60
+    );
+    if nanos == 0 {
+        return serializer.collect_str(&format_args!("{stamp}Z"));
+    }
+    let mut width = 9;
+    while nanos % 10 == 0 {
+        nanos /= 10;
+        width -= 1;
+    }
+    serializer.collect_str(&format_args!("{stamp}.{nanos:0width$}Z"))
 }
 
 impl Event {

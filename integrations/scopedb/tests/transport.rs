@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use monotelemetry::Emitter;
 use monotelemetry::Scope;
-use monotelemetry::Sink as _;
+use monotelemetry::sink::SinkExt as _;
 use monotelemetry_scopedb::ScopeDBSink;
 use monotelemetry_scopedb::scopedb_client::Client;
 use tokio::net::TcpListener;

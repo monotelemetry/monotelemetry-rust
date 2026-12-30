@@ -20,10 +20,10 @@ use std::time::Instant;
 
 use monotelemetry::Emitter;
 use monotelemetry::Event;
-use monotelemetry::FilterSink;
-use monotelemetry::JsonSink;
 use monotelemetry::Scope;
 use monotelemetry::Sink;
+use monotelemetry::sink::FilterSink;
+use monotelemetry::sink::JsonSink;
 
 struct CountingSink(AtomicU64);
 

@@ -20,12 +20,12 @@ use std::io;
 
 pub use duckdb;
 use duckdb::Connection;
+use monotelemetry::Event;
+use monotelemetry::Sink;
+use monotelemetry::sink::Drain;
 use monotelemetry_batch::Batch;
 pub use monotelemetry_batch::QueueConfig;
 use monotelemetry_batch::write_error;
-use monotelemetry_core::Drain;
-use monotelemetry_core::Event;
-use monotelemetry_core::Sink;
 
 /// Writes events to an existing DuckDB table in transactions. Clones share one writer. Delivery
 /// failures are reported on standard error.

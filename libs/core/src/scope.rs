@@ -13,116 +13,42 @@
 // limitations under the License.
 
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::cell::Cell;
 use std::fmt;
-use std::sync::Arc;
-use std::sync::OnceLock;
+use std::time::SystemTime;
 
 use scopes::Key;
 use scopes::ScopeGuard;
-use serde_json::Value as Json;
 
 use crate::Body;
 use crate::Context;
-use crate::Emitter;
-use crate::Timestamp;
+use crate::EmitterHandle;
 use crate::TraceContext;
 use crate::emitter::GLOBAL;
 use crate::emitter::PendingEvent;
 
 pub static CONTEXT: Key<Context> = Key::new();
-pub static EMITTER: Key<Emitter> = Key::new();
+pub static EMITTER: Key<EmitterHandle> = Key::new();
 static REMOTE: Key<TraceContext> = Key::new();
 
 thread_local! {
-    static EMITTING: RefCell<Option<Origin>> = const { RefCell::new(None) };
-}
-
-#[derive(Clone, Copy)]
-#[doc(hidden)]
-pub struct SpanIds {
-    pub trace_id: [u8; 16],
-    pub span_id: [u8; 8],
-    pub flags: u8,
-}
-
-#[doc(hidden)]
-impl SpanIds {
-    pub fn capture() -> Option<Self> {
-        CAPTURE_SPAN.get().and_then(|capture| capture())
-    }
-}
-
-#[doc(hidden)]
-pub static CAPTURE_SPAN: OnceLock<fn() -> Option<SpanIds>> = OnceLock::new();
-
-#[derive(Clone)]
-#[doc(hidden)]
-pub enum Origin {
-    Event,
-    Span(Option<SpanIds>),
-    Log {
-        level: &'static str,
-        explicit_level: bool,
-        formatted_message: Option<Arc<str>>,
-        error_key: Option<Cow<'static, str>>,
-    },
-}
-
-#[doc(hidden)]
-impl Origin {
-    pub fn log(
-        body: &mut Body,
-        level: &'static str,
-        message: Option<Json>,
-        error_key: Option<Cow<'static, str>>,
-    ) -> Self {
-        let explicit_level = body.contains_key("level");
-        if !explicit_level {
-            body.insert("level".into(), level.to_ascii_lowercase().into());
-        }
-        let formatted_message = match message {
-            Some(value) if body.contains_key("message") => value.as_str().map(Into::into),
-            Some(value) => {
-                body.insert("message".into(), value);
-                None
-            }
-            None => None,
-        };
-        Self::Log {
-            level,
-            explicit_level,
-            formatted_message,
-            error_key,
-        }
-    }
-}
-
-#[doc(hidden)]
-pub fn origin() -> Origin {
-    EMITTING.with_borrow(|current| current.clone().unwrap_or(Origin::Event))
+    static EMITTING: Cell<bool> = const { Cell::new(false) };
 }
 
 pub(crate) struct Emitting;
 
 impl Emitting {
-    pub fn enter(origin: Origin) -> Option<Self> {
-        EMITTING
-            .try_with(|slot| {
-                let mut active = slot.borrow_mut();
-                if active.is_some() {
-                    return None;
-                }
-                *active = Some(origin);
-                Some(Self)
-            })
-            .ok()?
+    pub fn enter() -> Option<Self> {
+        if EMITTING.try_with(|flag| flag.replace(true)).ok()? {
+            return None;
+        }
+        Some(Self)
     }
 }
 
 impl Drop for Emitting {
     fn drop(&mut self) {
-        EMITTING.set(None);
+        EMITTING.set(false);
     }
 }
 
@@ -153,18 +79,22 @@ impl From<Scope> for scopes::Scope {
 #[inline]
 #[doc(hidden)]
 pub fn current_or_parent(parent: impl FnOnce() -> Option<Scope>) -> Option<Scope> {
-    if EMITTING.try_with(|slot| slot.borrow().is_some()).ok()? {
+    if EMITTING.try_with(Cell::get).ok()? {
         return None;
     }
     let mut scope = Scope::current();
     if scope.0.get(&EMITTER).is_none()
-        && scope.0.get(&CONTEXT).is_none()
-        && scope.trace_context().is_none()
-        && let Some(inherited) = parent()
+        && let Some(mut inherited) = parent()
     {
+        if let Some(fields) = scope.0.get(&CONTEXT) {
+            inherited = inherited.with_context(inherited.context().overlay(fields));
+        }
+        if let Some(trace) = scope.trace_context() {
+            inherited = inherited.with_trace_context(trace.clone());
+        }
         scope = inherited;
     }
-    if !scope.emitter()?.enabled() {
+    if !scope.emitter()?.has_dispatch() {
         return None;
     }
     Some(scope)
@@ -186,7 +116,7 @@ impl Scope {
         Self(scopes::Scope::current())
     }
 
-    fn emitter(&self) -> Option<&Emitter> {
+    fn emitter(&self) -> Option<&EmitterHandle> {
         self.0.get(&EMITTER).or_else(|| GLOBAL.get())
     }
 
@@ -200,7 +130,7 @@ impl Scope {
     /// }
     /// ```
     pub fn suppress<R>(f: impl FnOnce() -> R) -> R {
-        let _guard = Emitting::enter(Origin::Event);
+        let _guard = Emitting::enter();
         f()
     }
 
@@ -260,13 +190,13 @@ impl Scope {
     /// Routes events in a derived scope through the supplied emitter, preserving the saved IDs.
     ///
     /// ```rust
-    /// # use monotelemetry_core::{Scope, Emitter};
-    /// fn indexing_scope(file: &Scope, indexer: &Emitter) -> Scope {
+    /// # use monotelemetry_core::{Scope, EmitterHandle};
+    /// fn indexing_scope(file: &Scope, indexer: EmitterHandle) -> Scope {
     ///     file.with_emitter(indexer)
     /// }
     /// ```
-    pub fn with_emitter(&self, emitter: &Emitter) -> Self {
-        Self(self.0.with(&EMITTER, emitter.clone()))
+    pub fn with_emitter(&self, emitter: impl Into<EmitterHandle>) -> Self {
+        Self(self.0.with(&EMITTER, emitter.into()))
     }
 
     /// Returns a new scope with one context field added or shadowed. Other bindings stay intact.
@@ -327,7 +257,7 @@ impl Scope {
     /// ```
     pub fn emit(&self, name: &'static str, body: impl FnOnce() -> Body) {
         if let Some(pending) = self.prepare(name) {
-            pending.emit(None, None, body, Timestamp::now(), Origin::Event, None);
+            pending.emit(None, None, |_| body(), SystemTime::now());
         }
     }
 }

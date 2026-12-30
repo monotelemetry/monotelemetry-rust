@@ -18,15 +18,15 @@
 
 use std::io;
 
+use monotelemetry::Context;
+use monotelemetry::Event;
+use monotelemetry::Sink;
+use monotelemetry::event::Body;
+use monotelemetry::event::Source;
+use monotelemetry::sink::Drain;
 use monotelemetry_batch::Batch;
 pub use monotelemetry_batch::QueueConfig;
 use monotelemetry_batch::write_error;
-use monotelemetry_core::Body;
-use monotelemetry_core::Context;
-use monotelemetry_core::Drain;
-use monotelemetry_core::Event;
-use monotelemetry_core::Sink;
-use monotelemetry_core::Source;
 use serde::Serialize;
 use serde_json::Value;
 use serde_json::json;
@@ -85,7 +85,7 @@ pub struct SnowflakeSink {
 
 #[derive(Serialize)]
 struct Row<'a> {
-    time: i128,
+    time: i64,
     name: &'a str,
     body: &'a Body,
     source: &'a Source,
@@ -142,7 +142,7 @@ impl SnowflakeSink {
             let mut rows = Vec::with_capacity(events.len());
             for event in events {
                 rows.push(Row {
-                    time: event.time.as_nanosecond(),
+                    time: event.time,
                     name: &event.name,
                     body: &event.body,
                     source: &event.source,

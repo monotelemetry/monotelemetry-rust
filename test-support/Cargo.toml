@@ -21,7 +21,7 @@ rust-version.workspace = true
 version = "0.0.0"
 
 [dependencies]
-monotelemetry-core = { workspace = true }
+monotelemetry = { workspace = true }
 
 [lints]
 workspace = true

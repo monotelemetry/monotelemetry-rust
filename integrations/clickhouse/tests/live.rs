@@ -15,9 +15,9 @@
 use std::env;
 use std::time::Duration;
 
+use jiff::Timestamp;
 use monotelemetry::Emitter;
-use monotelemetry::Sink as _;
-use monotelemetry::Timestamp;
+use monotelemetry::sink::SinkExt as _;
 use monotelemetry_clickhouse::ClickHouseSink;
 use monotelemetry_clickhouse::clickhouse::Client;
 use monotelemetry_test::Recorder;

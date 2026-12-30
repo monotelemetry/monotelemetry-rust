@@ -43,8 +43,10 @@ actix-http = { workspace = true, optional = true }
 actix-service = { workspace = true, optional = true }
 actix-web = { workspace = true, optional = true }
 awc = { workspace = true, optional = true }
+baggage = { workspace = true }
 monotelemetry-core = { workspace = true }
 pin-project-lite = { workspace = true, optional = true }
+tracecontext = { workspace = true }
 
 [lints]
 workspace = true

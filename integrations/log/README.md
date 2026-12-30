@@ -7,7 +7,8 @@ cargo add monotelemetry monotelemetry-log log
 ```
 
 ```rust
-use monotelemetry::{Scope, TerminalSink};
+use monotelemetry::Scope;
+use monotelemetry::sink::TerminalSink;
 use monotelemetry_log::Translator;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

@@ -19,8 +19,8 @@ use log::Log as _;
 use log::kv;
 use monotelemetry::Emitter;
 use monotelemetry::Event;
-use monotelemetry::FilterSink;
 use monotelemetry::Sink;
+use monotelemetry::sink::FilterSink;
 use monotelemetry_log::Translator;
 use monotelemetry_test::Recorder;
 
@@ -119,7 +119,8 @@ fn file_and_line_are_independent() {
         "pool.rs"
     );
     assert_eq!(events[1].source.get_str("code_location").unwrap(), ":7");
-    assert!(events[2].source.is_empty());
+    assert!(!events[2].source.contains_key("code_location"));
+    assert!(!events[2].source.contains_key("component"));
     assert_eq!(
         events[3].source.get_str("component").unwrap(),
         "worker::pool"
@@ -233,6 +234,32 @@ fn filtering_and_formatting_cannot_emit_additional_events() {
     assert_eq!(events[0].body["message"], "pool ready");
     assert_eq!(events[0].body["status"], "ready");
     assert_eq!(events[1].name, "done");
+}
+
+#[test]
+fn explicit_empty_values_block_log_defaults() {
+    let memory = Recorder::default();
+    let app = Emitter::builder().sink(memory.clone()).build();
+    let _guard = app.bind();
+    for (level, message) in [
+        (kv::Value::null(), kv::Value::from(false)),
+        (kv::Value::from(0), kv::Value::from("")),
+    ] {
+        Translator::new().log(
+            &log::Record::builder()
+                .level(Level::Warn)
+                .args(format_args!("retry"))
+                .key_values(&[("level", level), ("message", message)])
+                .build(),
+        );
+    }
+    let [first, second]: [Event; 2] = memory.take().try_into().unwrap();
+    assert_eq!(first.body.len(), 2);
+    assert!(first.body["level"].is_null());
+    assert_eq!(first.body["message"], false);
+    assert_eq!(second.body.len(), 2);
+    assert_eq!(second.body["level"], 0);
+    assert_eq!(second.body["message"], "");
 }
 
 #[test]

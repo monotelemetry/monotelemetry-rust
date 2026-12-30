@@ -96,6 +96,7 @@ fn exporter_traffic_does_not_generate_more_events() {
     });
     let app = Emitter::builder()
         .source("service", "comments")
+        .source("component", "api")
         .source("cloud_region", "east")
         .source("service_version", "1");
     let (sink, provider) = common::collector(&app, &endpoint);

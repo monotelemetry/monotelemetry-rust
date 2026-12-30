@@ -32,16 +32,21 @@ rust-version.workspace = true
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
+[features]
+opentelemetry = ["dep:opentelemetry", "dep:tracing-opentelemetry"]
+
 [dependencies]
+monotelemetry = { workspace = true }
 monotelemetry-core = { workspace = true }
+opentelemetry = { workspace = true, features = ["trace"], optional = true }
 serde_json = { workspace = true }
 tracing-core = { workspace = true }
 tracing-log = { workspace = true }
+tracing-opentelemetry = { workspace = true, optional = true }
 tracing-subscriber = { workspace = true }
 
 [dev-dependencies]
 log = { workspace = true }
-monotelemetry = { workspace = true }
 monotelemetry-log = { workspace = true }
 monotelemetry-test = { workspace = true }
 tracing = { workspace = true }

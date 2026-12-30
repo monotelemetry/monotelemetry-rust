@@ -26,7 +26,7 @@ repository = "https://github.com/monotelemetry/monotelemetry-rust"
 rust-version = "1.91.0"
 
 [workspace.dependencies]
-monotelemetry = { path = "libs/monotelemetry" }
+monotelemetry = { version = "0.0.3", path = "libs/monotelemetry" }
 monotelemetry-actix = { version = "0.0.3", path = "integrations/actix" }
 monotelemetry-batch = { version = "0.0.3", path = "libs/batch" }
 monotelemetry-core = { version = "0.0.3", path = "libs/core" }
@@ -37,7 +37,7 @@ monotelemetry-poem = { version = "0.0.3", path = "integrations/poem" }
 monotelemetry-reqwest = { version = "0.0.3", path = "integrations/reqwest" }
 monotelemetry-test = { path = "test-support" }
 monotelemetry-tower = { version = "0.0.3", path = "integrations/tower" }
-monotelemetry-tracing = { path = "integrations/tracing" }
+monotelemetry-tracing = { version = "0.0.3", path = "integrations/tracing" }
 
 actix-http = { version = "3.22.0", default-features = false }
 actix-service = { version = "2.1.1" }
@@ -63,10 +63,7 @@ http = { version = "1.6.0" }
 http-body = { version = "1.1.0" }
 http-body-util = { version = "0.1.0" }
 hyper-util = { version = "0.1.22", default-features = false }
-jiff = { version = "0.2.46", default-features = false, features = [
-  "serde",
-  "std",
-] }
+jiff = { version = "0.2.46", default-features = false, features = ["std"] }
 log = { version = "0.4.35", default-features = false }
 opentelemetry = { version = "0.33.1", default-features = false, features = [
   "logs",
@@ -115,6 +112,7 @@ tracing-core = { version = "0.1.36", default-features = false, features = [
   "std",
 ] }
 tracing-log = { version = "0.2.0", default-features = false }
+tracing-opentelemetry = { version = "0.34.0", default-features = false }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = [
   "registry",
   "std",

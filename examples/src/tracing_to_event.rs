@@ -13,9 +13,9 @@
 // limitations under the License.
 
 use monotelemetry::Emitter;
-use monotelemetry::FilterSink;
 use monotelemetry::Scope;
-use monotelemetry::TerminalSink;
+use monotelemetry::sink::FilterSink;
+use monotelemetry::sink::TerminalSink;
 use monotelemetry_tracing::Translator;
 
 fn acquire() {

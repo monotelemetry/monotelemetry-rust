@@ -16,7 +16,7 @@
 name = "monotelemetry-core"
 version = "0.0.3"
 
-description = "Shared event, scope, and sink types for MonoTelemetry."
+description = "Shared event, scope, and dispatch types for MonoTelemetry."
 documentation = "https://docs.rs/monotelemetry-core"
 keywords = ["observability", "logging", "telemetry", "events"]
 
@@ -32,15 +32,10 @@ rust-version.workspace = true
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
-[features]
-blocking = ["dep:futures-executor"]
-
 [dependencies]
 baggage = { workspace = true, features = ["serde"] }
-futures-executor = { workspace = true, optional = true }
-jiff = { workspace = true }
 scopes = { workspace = true, features = ["stream"] }
-serde = { workspace = true, features = ["derive", "rc"] }
+serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 smallvec = { workspace = true }
 tracecontext = { workspace = true }

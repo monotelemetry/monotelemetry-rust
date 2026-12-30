@@ -15,9 +15,9 @@
 use std::env;
 
 use baggage::Baggage;
+use jiff::Timestamp;
 use monotelemetry::Emitter;
-use monotelemetry::Sink as _;
-use monotelemetry::Timestamp;
+use monotelemetry::sink::SinkExt as _;
 use monotelemetry_scopedb::ScopeDBSink;
 use monotelemetry_scopedb::scopedb_client::Client;
 use monotelemetry_scopedb::scopedb_client::Value;
@@ -85,7 +85,10 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
     for event in expected {
         let name = Value::String(event.name.to_string());
         let row = rows.iter().find(|row| row["name"] == name).unwrap();
-        assert_eq!(row["time"], Value::Timestamp(event.time));
+        assert_eq!(
+            row["time"],
+            Value::Timestamp(Timestamp::from_nanosecond(i128::from(event.time))?)
+        );
         let mut json = serde_json::to_value(&event)?;
         if event.name == "comment.posted" {
             json["body"]["ids"][0] = u64::MAX.to_string().into();

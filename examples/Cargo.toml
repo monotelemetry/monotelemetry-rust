@@ -24,6 +24,7 @@ rust-version = "1.95.0"
 
 [dependencies]
 axum = { workspace = true, features = ["http1", "tokio"] }
+baggage = { workspace = true }
 flate2 = { workspace = true }
 hyper-util = { workspace = true, features = [
   "client-legacy",
@@ -62,7 +63,6 @@ http = { workspace = true }
 http-body = { workspace = true }
 http-body-util = { workspace = true }
 monotelemetry-actix = { workspace = true, features = ["awc"] }
-monotelemetry-opentelemetry = { workspace = true, features = ["trace"] }
 monotelemetry-poem = { workspace = true }
 monotelemetry-reqwest = { workspace = true }
 monotelemetry-test = { workspace = true }

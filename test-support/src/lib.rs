@@ -20,14 +20,14 @@
 use std::sync::Arc;
 use std::sync::Mutex;
 
-use monotelemetry_core::Event;
-use monotelemetry_core::Sink;
+use monotelemetry::Event;
+use monotelemetry::Sink;
 
 /// A sink whose clones share the same recorded events.
 ///
 /// ```rust
-/// use monotelemetry_core::Body;
-/// use monotelemetry_core::Emitter;
+/// use monotelemetry::Emitter;
+/// use monotelemetry::event::Body;
 /// use monotelemetry_test::Recorder;
 ///
 /// let output = Recorder::default();
@@ -42,8 +42,8 @@ impl Recorder {
     /// Returns the events in arrival order and clears the shared buffer.
     ///
     /// ```rust
-    /// use monotelemetry_core::Body;
-    /// use monotelemetry_core::Emitter;
+    /// use monotelemetry::Emitter;
+    /// use monotelemetry::event::Body;
     /// use monotelemetry_test::Recorder;
     ///
     /// let output = Recorder::default();

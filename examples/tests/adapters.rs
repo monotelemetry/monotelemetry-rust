@@ -29,7 +29,7 @@ use http_body::Frame;
 use http_body_util::BodyExt;
 use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
-use monotelemetry::TraceContext;
+use monotelemetry::scope::TraceContext;
 use poem::Endpoint;
 use poem::EndpointExt;
 use tower::Layer;

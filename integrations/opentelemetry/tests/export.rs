@@ -15,13 +15,14 @@
 use std::collections::HashMap;
 
 use log::Log as _;
-use monotelemetry::Body;
 use monotelemetry::Emitter;
 use monotelemetry::Event;
-use monotelemetry::MapSink;
 use monotelemetry::Scope;
 use monotelemetry::Sink;
-use monotelemetry::TraceContext;
+use monotelemetry::event::Body;
+use monotelemetry::scope::TraceContext;
+use monotelemetry::sink::MapSink;
+use monotelemetry::sink::TraceIdSink;
 use monotelemetry_opentelemetry::OpenTelemetrySink;
 use monotelemetry_opentelemetry::SpanContextSink;
 use monotelemetry_test::Recorder;
@@ -45,9 +46,8 @@ fn capture(emit: impl FnOnce(&Scope)) -> Vec<SdkLogRecord> {
     let provider = SdkLoggerProvider::builder()
         .with_simple_exporter(exporter.clone())
         .build();
-    let scope = InstrumentationScope::builder("shop").build();
     let emitter = Emitter::builder()
-        .sink(OpenTelemetrySink::with_scope(scope, provider))
+        .sink(OpenTelemetrySink::new(provider))
         .build();
     emit(&emitter.scope());
     exporter
@@ -77,7 +77,7 @@ fn group(record: &SdkLogRecord, name: &str) -> HashMap<String, AnyValue> {
 }
 
 #[test]
-fn captured_log_fields_override_defaults_without_changing_the_native_message() {
+fn explicit_log_fields_override_the_native_level_and_message() {
     let records = capture(|ctx| {
         let _guard = ctx.enter();
         monotelemetry_log::Translator::new().log(
@@ -85,18 +85,16 @@ fn captured_log_fields_override_defaults_without_changing_the_native_message() {
                 .level(log::Level::Warn)
                 .args(format_args!("retry"))
                 .key_values(&[
-                    ("level", log::kv::Value::from("warn")),
+                    ("level", log::kv::Value::from("info")),
                     ("message", log::kv::Value::from("custom")),
                 ])
                 .build(),
         );
     });
     let record = &records[0];
-    let attrs = attributes(record);
-    assert_eq!(attrs["body.level"], &AnyValue::from("warn"));
-    assert_eq!(attrs["body.message"], &AnyValue::from("custom"));
-    assert_eq!(record.severity_number(), Some(Severity::Warn));
-    assert_eq!(record.body(), Some(&AnyValue::from("retry")));
+    assert!(group(record, "body").is_empty());
+    assert_eq!(record.severity_number(), Some(Severity::Info));
+    assert_eq!(record.body(), Some(&AnyValue::from("custom")));
 }
 
 #[test]
@@ -300,10 +298,8 @@ fn callsite_fields_in_source_context_and_body_remain_independent() {
         group(&records[0], "context")["source"],
         AnyValue::from("upstream")
     );
-    assert_eq!(
-        group(&records[0], "source")["component"],
-        AnyValue::from(module_path!())
-    );
+    assert!(records[0].target().is_none());
+    assert_eq!(attrs["source.component"], &AnyValue::from(module_path!()));
     assert_eq!(attrs["code.file.path"], &AnyValue::from(file!()));
     assert_eq!(
         attrs["code.line.number"],
@@ -312,10 +308,8 @@ fn callsite_fields_in_source_context_and_body_remain_independent() {
     let attrs = attributes(&records[1]);
     assert_eq!(attrs.len(), 10);
     assert_eq!(attrs["code.file.path"], &AnyValue::from(file!()));
-    assert_eq!(
-        group(&records[1], "source")["component"],
-        AnyValue::from(module_path!())
-    );
+    assert!(records[1].target().is_none());
+    assert_eq!(attrs["source.component"], &AnyValue::from(module_path!()));
     let context = group(&records[1], "context");
     assert_eq!(context["source"], AnyValue::from("upstream"));
     assert_eq!(context["component"], AnyValue::from("outside"));
@@ -358,10 +352,8 @@ fn locations_preserve_drive_letters_and_skip_incomplete_coordinates() {
     }
     let logs = exporter.get_emitted_logs().unwrap();
     let attrs = attributes(&logs[0].record);
-    assert_eq!(
-        group(&logs[0].record, "source")["component"],
-        AnyValue::from("driver")
-    );
+    assert!(logs[0].record.target().is_none());
+    assert_eq!(attrs["source.component"], &AnyValue::from("driver"));
     assert_eq!(attrs["code.file.path"], &AnyValue::from(r"C:\src\db.rs"));
     assert_eq!(attrs["code.line.number"], &AnyValue::Int(42));
     assert!(!group(&logs[0].record, "source").contains_key("code_location"));
@@ -414,9 +406,11 @@ fn typed_fields_and_trace_context_reach_the_exporter_without_duplicate_keys() {
         );
     });
     assert_eq!(records.len(), 2);
+    assert_eq!(records[0].body(), Some(&AnyValue::from("processed 2")));
+    assert!(!group(&records[0], "body").contains_key("message"));
     assert_eq!(
-        group(&records[0], "body")["message"],
-        AnyValue::from("processed 2")
+        records[1].body(),
+        Some(&AnyValue::from("checkout.declined"))
     );
     assert_eq!(
         group(&records[1], "body")["reason"],
@@ -426,20 +420,18 @@ fn typed_fields_and_trace_context_reach_the_exporter_without_duplicate_keys() {
     let detail = [("code", 200.into()), ("buckets", buckets)]
         .into_iter()
         .collect::<AnyValue>();
-    for record in records {
-        assert_eq!(
-            record.body(),
-            Some(&AnyValue::from(record.event_name().unwrap()))
-        );
+    for (record, count) in records.into_iter().zip([12, 13]) {
         assert!(record.severity_number().is_none());
         assert!(record.severity_text().is_none());
         assert!(record.trace_context().is_none());
         let attrs = attributes(&record);
-        assert_eq!(attrs.len(), 14);
-        assert_eq!(
-            group(&record, "source")["component"],
-            AnyValue::from(module_path!())
-        );
+        if record.target().is_some() {
+            assert_eq!(attrs.len(), count);
+            assert_eq!(record.target().unwrap().as_ref(), module_path!());
+        } else {
+            assert_eq!(attrs.len(), count + 1);
+            assert_eq!(attrs["source.component"], &AnyValue::from(module_path!()));
+        }
         let context = group(&record, "context");
         assert_eq!(context["span_id"], AnyValue::from("22".repeat(8)));
         assert_eq!(context["trace_id"], AnyValue::from("11".repeat(16)));
@@ -500,7 +492,7 @@ fn only_the_active_span_is_linked_regardless_of_event_fields() {
 }
 
 #[test]
-fn only_captured_logs_map_severity_and_message() {
+fn native_events_and_captured_logs_use_the_same_fields() {
     let levels = [
         (log::Level::Trace, Severity::Trace),
         (log::Level::Debug, Severity::Debug),
@@ -520,7 +512,7 @@ fn only_captured_logs_map_severity_and_message() {
                     .build(),
             );
         }
-        monotelemetry::event!("job.queued", message = "queued");
+        monotelemetry::event!("job.queued", level = "INFO", message = "queued");
     });
     assert_eq!(records.len(), levels.len() + 1);
     for (log, (level, severity)) in records.iter().zip(levels) {
@@ -533,10 +525,34 @@ fn only_captured_logs_map_severity_and_message() {
     }
     let event = records.last().unwrap();
     assert_eq!(event.event_name(), Some("job.queued"));
-    assert_eq!(event.body(), Some(&AnyValue::from("job.queued")));
-    assert!(event.severity_number().is_none());
-    assert!(event.severity_text().is_none());
-    assert_eq!(group(event, "body")["message"], AnyValue::from("queued"));
+    assert_eq!(event.body(), Some(&AnyValue::from("queued")));
+    assert_eq!(event.severity_number(), Some(Severity::Info));
+    assert_eq!(event.severity_text(), Some("INFO"));
+    assert_eq!(event.target().unwrap().as_ref(), module_path!());
+    assert!(group(event, "body").is_empty());
+}
+
+#[test]
+fn unrecognized_log_fields_remain_attributes() {
+    let records = capture(|ctx| {
+        let _guard = ctx.enter();
+        monotelemetry::event!("log", level = 42, message = false);
+        monotelemetry::event!("span", level = "admin", message = u64::MAX);
+    });
+    for record in &records {
+        assert_eq!(record.severity_number(), None);
+        assert_eq!(record.severity_text(), None);
+        assert_eq!(
+            record.body(),
+            Some(&AnyValue::from(record.event_name().unwrap()))
+        );
+    }
+    let fields = group(&records[0], "body");
+    assert_eq!(fields["level"], AnyValue::Int(42));
+    assert_eq!(fields["message"], AnyValue::Boolean(false));
+    let fields = group(&records[1], "body");
+    assert_eq!(fields["level"], AnyValue::from("admin"));
+    assert_eq!(fields["message"], AnyValue::from(u64::MAX.to_string()));
 }
 
 #[test]
@@ -762,12 +778,8 @@ fn incoming_and_active_ids_follow_wrapper_order() {
     let otel = Recorder::default();
     let app = Emitter::builder()
         .sink(plain.clone())
-        .sink(monotelemetry::TraceIdSink::new(SpanContextSink::new(
-            mtel.clone(),
-        )))
-        .sink(SpanContextSink::new(monotelemetry::TraceIdSink::new(
-            otel.clone(),
-        )))
+        .sink(TraceIdSink::new(SpanContextSink::new(mtel.clone())))
+        .sink(SpanContextSink::new(TraceIdSink::new(otel.clone())))
         .build();
     let _guard = app.bind();
     monotelemetry::event!("scheduled");
@@ -803,4 +815,26 @@ fn incoming_and_active_ids_follow_wrapper_order() {
             expected
         );
     }
+}
+
+#[test]
+fn a_runtime_thread_name_does_not_disable_application_events() {
+    std::thread::Builder::new()
+        .name("reqwest-internal-sync-runtime".into())
+        .spawn(|| {
+            let exporter = InMemoryLogExporter::default();
+            let provider = SdkLoggerProvider::builder()
+                .with_simple_exporter(exporter.clone())
+                .build();
+            let app = Emitter::builder()
+                .sink(OpenTelemetrySink::new(provider.clone()))
+                .build();
+            monotelemetry::event!(app, "saved", level = "info", message = "done");
+            monotelemetry::event!(app, "log", level = "debug", message = "working");
+            assert_eq!(exporter.get_emitted_logs().unwrap().len(), 2);
+            provider.shutdown().unwrap();
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }

@@ -20,13 +20,13 @@ use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
+use monotelemetry::__private::warn;
+use monotelemetry::Event;
+use monotelemetry::Sink;
+use monotelemetry::sink::Drain;
 use monotelemetry_batch::Batch;
 pub use monotelemetry_batch::QueueConfig;
 use monotelemetry_batch::write_error;
-use monotelemetry_core::__private::warn;
-use monotelemetry_core::Drain;
-use monotelemetry_core::Event;
-use monotelemetry_core::Sink;
 use pqb::query::Insert;
 use serde_json::Value;
 pub use sqlx;

@@ -27,10 +27,14 @@ use actix_web::dev::ServiceRequest;
 use actix_web::dev::ServiceResponse;
 use actix_web::dev::Transform;
 use actix_web::web::Bytes;
+use baggage::Baggage;
+use baggage::HEADER_NAME as BAGGAGE;
 use monotelemetry_core::Scope;
 use monotelemetry_core::Scoped;
 use monotelemetry_core::ScopedExt;
-use monotelemetry_core::propagation;
+use tracecontext::TRACEPARENT;
+use tracecontext::TRACESTATE;
+use tracecontext::TraceContext;
 
 use crate::Propagator;
 
@@ -80,9 +84,17 @@ where
 
     fn call(&self, req: ServiceRequest) -> Self::Future {
         let headers = req.headers();
-        let scope = propagation::extract(&self.propagator.local, |name| {
-            headers.get_all(name).map(|v| v.as_bytes())
-        });
+        let values = |name: &'static str| headers.get_all(name).map(|v| v.as_bytes());
+        let trace = TraceContext::extract(values(TRACEPARENT), values(TRACESTATE));
+        let mut scope = self.propagator.local.with_trace_context(trace);
+        if let Ok(mut incoming) = Baggage::from_headers(values(BAGGAGE)) {
+            let mut local = Baggage::from(scope.context());
+            incoming.retain(|key, _| local.get(key).is_none());
+            if !incoming.is_empty() {
+                local.extend_from(&incoming);
+                scope = scope.with_context(local.into());
+            }
+        }
         let _guard = scope.enter();
         ActixResponseFuture {
             inner: self.inner.call(req).in_scope(scope.clone()),

@@ -15,9 +15,9 @@
 use std::time::Instant;
 
 use monotelemetry::Emitter;
-use monotelemetry::FilterSink;
-use monotelemetry::TerminalSink;
 use monotelemetry::event;
+use monotelemetry::sink::FilterSink;
+use monotelemetry::sink::TerminalSink;
 use serde::Serialize;
 
 #[derive(Serialize)]

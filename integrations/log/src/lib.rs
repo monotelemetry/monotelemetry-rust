@@ -18,14 +18,13 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::time::SystemTime;
 
 use log::kv;
-use monotelemetry_core::__private::Origin;
-use monotelemetry_core::__private::to_json;
-use monotelemetry_core::__private::warn;
-use monotelemetry_core::Body;
-use monotelemetry_core::Scope;
-use monotelemetry_core::Timestamp;
+use monotelemetry::__private::to_json;
+use monotelemetry::__private::warn;
+use monotelemetry::Scope;
+use monotelemetry::event::Body;
 use serde_json::Value as JsonValue;
 
 /// Route records from libraries using `log` through the active MonoTelemetry emitter. Each record
@@ -34,7 +33,7 @@ use serde_json::Value as JsonValue;
 /// ```rust
 /// use monotelemetry_log::Translator;
 ///
-/// monotelemetry::init("uploads", monotelemetry::TerminalSink::new()).unwrap();
+/// monotelemetry::init("uploads", monotelemetry::sink::TerminalSink::new()).unwrap();
 /// Translator::new().install().unwrap();
 /// log::info!("upload accepted");
 /// ```
@@ -56,7 +55,7 @@ impl Translator {
     /// a logger is already installed.
     ///
     /// ```rust
-    /// monotelemetry::init("uploads", monotelemetry::TerminalSink::new()).unwrap();
+    /// monotelemetry::init("uploads", monotelemetry::sink::TerminalSink::new()).unwrap();
     /// monotelemetry_log::Translator::new().install().unwrap();
     /// log::warn!("retrying upload");
     /// ```
@@ -82,7 +81,9 @@ impl log::Log for Translator {
             if record.key_values().visit(&mut entries).is_err() {
                 warn("log", "could not capture all fields");
             }
-            (entries.0, to_json(record.args()))
+            let message = (!entries.0.contains_key(&kv::Key::from_str("message")))
+                .then(|| to_json(record.args()));
+            (entries.0, message)
         });
         let mut error_key = None;
         let mut body: Body = fields
@@ -98,14 +99,42 @@ impl log::Log for Translator {
                 (key, value)
             })
             .collect();
-        let origin = Origin::log(&mut body, record.level().as_str(), Some(message), error_key);
-        pending.emit_record(
-            origin,
-            Timestamp::now(),
-            (record.target(), record.module_path()),
-            (record.file(), record.line()),
-            body,
-            None,
+        if !body.contains_key("level") {
+            body.insert(
+                "level".into(),
+                record.level().as_str().to_ascii_lowercase().into(),
+            );
+        }
+        if let Some(message) = message {
+            body.insert("message".into(), message);
+        }
+        let (target, module) = (record.target(), record.module_path());
+        let (file, line) = (record.file(), record.line());
+        let error_field = error_key.as_deref();
+        let time = SystemTime::now();
+        let component = if target.is_empty() {
+            module.unwrap_or_default()
+        } else {
+            target
+        };
+        let file = file.unwrap_or_default();
+        let location = match line {
+            Some(line) => Some(Cow::Owned(format!("{file}:{line}"))),
+            None if !file.is_empty() => Some(Cow::Owned(file.to_owned())),
+            None => None,
+        };
+        pending.emit(
+            (!component.is_empty()).then(|| component.to_owned().into()),
+            location,
+            |source| {
+                if let Some(key) = error_field
+                    && !source.contains_key("error_field")
+                {
+                    source.insert("error_field".into(), key.into());
+                }
+                body
+            },
+            time,
         );
     }
 

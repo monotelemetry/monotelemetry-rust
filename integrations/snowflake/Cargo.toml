@@ -33,15 +33,15 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
+monotelemetry = { workspace = true }
 monotelemetry-batch = { workspace = true }
-monotelemetry-core = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 ureq = { workspace = true }
 
 [dev-dependencies]
 axum = { workspace = true, features = ["http1", "tokio"] }
-monotelemetry = { workspace = true }
+jiff = { workspace = true }
 tokio = { workspace = true, features = ["macros", "net", "rt", "sync"] }
 
 [lints]

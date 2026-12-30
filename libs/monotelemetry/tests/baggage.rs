@@ -16,7 +16,7 @@ use baggage::Baggage;
 use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::Scope;
-use monotelemetry::TraceContext;
+use monotelemetry::scope::TraceContext;
 use monotelemetry_test::Recorder;
 use scopes::Key;
 

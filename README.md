@@ -29,7 +29,8 @@ cargo add monotelemetry
 ```
 
 ```rust
-use monotelemetry::{Scope, TerminalSink};
+use monotelemetry::Scope;
+use monotelemetry::sink::TerminalSink;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     monotelemetry::init("uploads", TerminalSink::new())?;
@@ -61,7 +62,8 @@ cargo add tokio --features macros,rt
 ```
 
 ```rust
-use monotelemetry::{Scope, ScopedExt, TerminalSink};
+use monotelemetry::{Scope, ScopedExt};
+use monotelemetry::sink::TerminalSink;
 
 async fn index() {
     monotelemetry::event!("file.indexed", page_count = 3);
@@ -87,7 +89,7 @@ Run `cargo run` again. Both events should carry the same project and file IDs, e
 
 ## Choose a destination
 
-The sink passed to `init` determines where events go. `TerminalSink` writes a summary to standard error. Use `monotelemetry::JsonSink::default()` for [JSON Lines](https://monotelemetry.io/docs/sdk/rust#json-lines) on standard output.
+The sink passed to `init` determines where events go. `TerminalSink` writes a summary to standard error. Use `monotelemetry::sink::JsonSink::default()` for [JSON Lines](https://monotelemetry.io/docs/sdk/rust#json-lines) on standard output.
 
 To store events, choose a database sink below and create its table first.
 

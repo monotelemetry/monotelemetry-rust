@@ -8,8 +8,8 @@ Keep documented workflows synchronized with structural changes, and run `cargo x
 
 | Directory            | Package(s)             | Purpose                                                                                              |
 | :------------------- | :--------------------- | :--------------------------------------------------------------------------------------------------- |
-| `libs/monotelemetry` | `monotelemetry`        | Application facade, built-in sinks, initialization and macro re-exports.                             |
-| `libs/core`          | `monotelemetry-core`   | Shared event model, emitter, process default, scope and sink contract.                               |
+| `libs/monotelemetry` | `monotelemetry`        | Application facade, emitter builder, sink contract, delivery and macro re-exports.                   |
+| `libs/core`          | `monotelemetry-core`   | Shared event model, scope, emitter handle, dispatch and process default.                             |
 | `libs/macros`        | `monotelemetry-macros` | Procedural macros for `event!` and `#[scope]`.                                                       |
 | `libs/batch`         | `monotelemetry-batch`  | Shared worker for batched database sinks.                                                            |
 | `integrations/*`     | `monotelemetry-*`      | Framework middleware, log and tracing bridges, database sinks and OpenTelemetry export.              |
@@ -47,7 +47,7 @@ Declare workspace and external crate dependencies in root `Cargo.toml` with thre
 
 ## Delivery Diagnostics
 
-Never use `catch_unwind` in the Rust SDK. Let panics propagate, including panics in filters, sinks and drain futures. Handle expected I/O and encoding failures as errors and report them with `warn` or `warn_with_detail` from `monotelemetry_core::__private`.
+Never use `catch_unwind` in the Rust SDK. Let panics propagate, including panics in filters, sinks and drain futures. Handle expected I/O and encoding failures as errors and report them with `warn` or `warn_with_detail` from `monotelemetry::__private`.
 
 ## Documentation
 

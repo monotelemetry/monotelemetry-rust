@@ -13,10 +13,10 @@
 // limitations under the License.
 
 use monotelemetry::Emitter;
-use monotelemetry::FilterSink;
 use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
-use monotelemetry::SetGlobalEmitterError;
+use monotelemetry::emitter::SetGlobalEmitterError;
+use monotelemetry::sink::FilterSink;
 use monotelemetry_test::Recorder;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -36,6 +36,18 @@ async fn global_emitter_is_only_used_outside_explicit_scopes() {
         app
     };
 
+    {
+        let _guard = Emitter::default().bind();
+        let mut evaluated = false;
+        monotelemetry::event!(
+            "disabled",
+            value = {
+                evaluated = true;
+                1
+            }
+        );
+        assert!(!evaluated);
+    }
     monotelemetry::event!("startup");
     let request = Scope::current().with("request_id", "q42");
     async {

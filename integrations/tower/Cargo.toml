@@ -34,12 +34,14 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
+baggage = { workspace = true }
 http = { workspace = true }
 http-body = { workspace = true }
 monotelemetry-core = { workspace = true }
 pin-project-lite = { workspace = true }
 tower-layer = { workspace = true }
 tower-service = { workspace = true }
+tracecontext = { workspace = true }
 
 [dev-dependencies]
 tower = { workspace = true }

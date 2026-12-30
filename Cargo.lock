@@ -1272,6 +1272,7 @@ version = "0.0.0"
 dependencies = [
  "actix-web",
  "axum",
+ "baggage",
  "flate2",
  "http 1.6.0",
  "http-body",
@@ -2411,6 +2412,8 @@ version = "0.0.3"
 dependencies = [
  "async-trait",
  "baggage",
+ "futures-executor",
+ "jiff",
  "monotelemetry-core",
  "monotelemetry-macros",
  "monotelemetry-test",
@@ -2430,8 +2433,10 @@ dependencies = [
  "actix-service",
  "actix-web",
  "awc",
+ "baggage",
  "monotelemetry-core",
  "pin-project-lite",
+ "tracecontext",
 ]
 
 [[package]]
@@ -2440,7 +2445,6 @@ version = "0.0.3"
 dependencies = [
  "flume",
  "monotelemetry",
- "monotelemetry-core",
  "tokio",
 ]
 
@@ -2449,9 +2453,9 @@ name = "monotelemetry-bigquery"
 version = "0.0.3"
 dependencies = [
  "gcp_auth",
+ "jiff",
  "monotelemetry",
  "monotelemetry-batch",
- "monotelemetry-core",
  "serde",
  "serde_json",
  "tokio",
@@ -2464,9 +2468,9 @@ version = "0.0.3"
 dependencies = [
  "axum",
  "clickhouse",
+ "jiff",
  "monotelemetry",
  "monotelemetry-batch",
- "monotelemetry-core",
  "monotelemetry-test",
  "serde_json",
  "tokio",
@@ -2477,8 +2481,6 @@ name = "monotelemetry-core"
 version = "0.0.3"
 dependencies = [
  "baggage",
- "futures-executor",
- "jiff",
  "scopes",
  "serde",
  "serde_json",
@@ -2493,7 +2495,6 @@ dependencies = [
  "duckdb",
  "monotelemetry",
  "monotelemetry-batch",
- "monotelemetry-core",
  "serde_json",
  "tokio",
 ]
@@ -2504,7 +2505,6 @@ version = "0.0.3"
 dependencies = [
  "log",
  "monotelemetry",
- "monotelemetry-core",
  "monotelemetry-test",
  "serde_json",
 ]
@@ -2526,9 +2526,9 @@ version = "0.0.3"
 dependencies = [
  "log",
  "monotelemetry",
- "monotelemetry-core",
  "monotelemetry-log",
  "monotelemetry-test",
+ "monotelemetry-tracing",
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry-proto",
@@ -2536,26 +2536,31 @@ dependencies = [
  "prost",
  "serde",
  "serde_json",
+ "tracing",
+ "tracing-opentelemetry",
+ "tracing-subscriber",
 ]
 
 [[package]]
 name = "monotelemetry-poem"
 version = "0.0.3"
 dependencies = [
+ "baggage",
  "http 1.6.0",
  "http-body",
  "monotelemetry-core",
  "pin-project-lite",
  "poem",
+ "tracecontext",
 ]
 
 [[package]]
 name = "monotelemetry-postgres"
 version = "0.0.3"
 dependencies = [
+ "jiff",
  "monotelemetry",
  "monotelemetry-batch",
- "monotelemetry-core",
  "pqb",
  "serde_json",
  "sqlx",
@@ -2567,10 +2572,12 @@ name = "monotelemetry-reqwest"
 version = "0.0.3"
 dependencies = [
  "async-trait",
+ "baggage",
  "http 1.6.0",
  "monotelemetry-core",
  "reqwest",
  "reqwest-middleware",
+ "tracecontext",
 ]
 
 [[package]]
@@ -2579,10 +2586,10 @@ version = "0.0.3"
 dependencies = [
  "axum",
  "baggage",
+ "jiff",
  "log",
  "monotelemetry",
  "monotelemetry-batch",
- "monotelemetry-core",
  "monotelemetry-log",
  "monotelemetry-test",
  "monotelemetry-tracing",
@@ -2599,9 +2606,9 @@ name = "monotelemetry-snowflake"
 version = "0.0.3"
 dependencies = [
  "axum",
+ "jiff",
  "monotelemetry",
  "monotelemetry-batch",
- "monotelemetry-core",
  "serde",
  "serde_json",
  "tokio",
@@ -2612,13 +2619,14 @@ dependencies = [
 name = "monotelemetry-test"
 version = "0.0.0"
 dependencies = [
- "monotelemetry-core",
+ "monotelemetry",
 ]
 
 [[package]]
 name = "monotelemetry-tower"
 version = "0.0.3"
 dependencies = [
+ "baggage",
  "http 1.6.0",
  "http-body",
  "monotelemetry-core",
@@ -2626,6 +2634,7 @@ dependencies = [
  "tower",
  "tower-layer",
  "tower-service",
+ "tracecontext",
 ]
 
 [[package]]
@@ -2637,10 +2646,12 @@ dependencies = [
  "monotelemetry-core",
  "monotelemetry-log",
  "monotelemetry-test",
+ "opentelemetry",
  "serde_json",
  "tracing",
  "tracing-core",
  "tracing-log",
+ "tracing-opentelemetry",
  "tracing-subscriber",
 ]
 
@@ -4389,6 +4400,20 @@ dependencies = [
  "log",
  "once_cell",
  "tracing-core",
+]
+
+[[package]]
+name = "tracing-opentelemetry"
+version = "0.34.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0a904802a1b902f43638b677ff2a650847e3b4404101b6c586d648e8c1e3e8fe"
+dependencies = [
+ "js-sys",
+ "opentelemetry",
+ "tracing",
+ "tracing-core",
+ "tracing-subscriber",
+ "web-time",
 ]
 
 [[package]]

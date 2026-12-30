@@ -18,8 +18,8 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
 use monotelemetry::Emitter;
-use monotelemetry::FilterSink;
 use monotelemetry::Scope;
+use monotelemetry::sink::FilterSink;
 use monotelemetry_test::Recorder;
 use monotelemetry_tracing::Translator;
 use tracing::Subscriber;
@@ -405,4 +405,36 @@ fn failing_formatter_does_not_discard_other_fields() {
     assert!(events[0].body["bad"].is_null());
     assert_eq!(events[0].body["large"], u128::MAX.to_string());
     assert_eq!(events[0].body["small"], -1);
+}
+
+#[test]
+fn explicit_parents_and_partial_bindings_keep_the_span_destination() {
+    let memory = Recorder::default();
+    let emitter = Emitter::builder().sink(memory.clone()).build();
+    with_default(registry().with(Translator::new().layer()), || {
+        let request = {
+            let _scope = emitter.scope().with("request_id", "R1").enter();
+            tracing::info_span!(
+                "request",
+                count = 1,
+                otel.kind = "server",
+                otel.name = "read"
+            )
+        };
+        tracing::info!(parent: &request, "explicit");
+        let _entered = request.enter();
+        let _fields = Scope::current().with("step", "parse").enter();
+        request.record("count", 2);
+        tracing::info!("inside");
+    });
+    let events = memory.take();
+    assert_eq!(events.len(), 3);
+    assert_eq!(events[0].body["message"], "explicit");
+    assert_eq!(events[1].context.get("request_id"), Some("R1"));
+    assert_eq!(events[1].context.get("step"), Some("parse"));
+    assert_eq!(events[1].body["count"], 2);
+    assert!(!events[1].body.contains_key("otel.kind"));
+    assert!(!events[1].body.contains_key("otel.name"));
+    assert_eq!(events[2].body["span_name"], "read");
+    assert_eq!(events[2].body["kind"], "server");
 }

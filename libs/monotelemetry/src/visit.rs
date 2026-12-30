@@ -22,7 +22,7 @@ use serde_json::Error;
 use serde_json::Map;
 use serde_json::Value as Json;
 
-use crate::sink::warn;
+use crate::diagnostic::warn;
 
 const MAX_DEPTH: u8 = 64;
 const MAX_NODES: usize = 4096;

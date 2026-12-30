@@ -18,8 +18,8 @@ use std::time::Duration;
 use flate2::read::GzDecoder;
 use monotelemetry::Emitter;
 use monotelemetry::ScopedExt;
-use monotelemetry::TraceContext;
-use monotelemetry::TraceIdSink;
+use monotelemetry::scope::TraceContext;
+use monotelemetry::sink::TraceIdSink;
 use monotelemetry_opentelemetry::OpenTelemetrySink;
 use monotelemetry_opentelemetry::opentelemetry::Context;
 use monotelemetry_opentelemetry::opentelemetry_sdk::logs::SdkLoggerProvider;
@@ -99,10 +99,14 @@ async fn receive(stream: TcpStream, records: &mut Vec<LogRecord>) {
     for logs in &mut resource_logs.scope_logs {
         let scope = &logs.scope.as_ref().unwrap().name;
         for record in &logs.log_records {
+            assert!(!scope.is_empty());
             if record.severity_text.is_empty() {
                 assert_eq!(scope, "monotelemetry");
+                assert_eq!(
+                    attribute(&record.attributes, "source.component"),
+                    &Value::StringValue(module_path!().into())
+                );
             } else {
-                assert!(!scope.is_empty());
                 assert!(
                     record
                         .attributes
@@ -219,18 +223,10 @@ async fn main() {
         let component = event.source.get_str("component").unwrap();
         saw_reqwest |= component.starts_with("reqwest::");
         assert_eq!(record.event_name, event.name);
-        assert_eq!(
-            i128::from(record.time_unix_nano),
-            event.time.as_nanosecond()
-        );
+        assert_eq!(i128::from(record.time_unix_nano), i128::from(event.time));
         let source = &record.attributes;
         assert!(source.iter().all(|a| a.key != "source.service"));
-        if record.severity_text.is_empty() {
-            assert_eq!(
-                attribute(source, "source.component"),
-                &Value::StringValue(component.into())
-            );
-        } else {
+        if !record.severity_text.is_empty() {
             assert!(
                 record.attributes.iter().all(|a| !matches!(
                     a.key.as_str(),

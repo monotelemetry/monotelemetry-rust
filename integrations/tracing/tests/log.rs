@@ -14,7 +14,7 @@
 
 use log::Log as _;
 use monotelemetry::Emitter;
-use monotelemetry::FilterSink;
+use monotelemetry::sink::FilterSink;
 use monotelemetry_test::Recorder;
 use monotelemetry_tracing::Translator;
 use tracing::Level;

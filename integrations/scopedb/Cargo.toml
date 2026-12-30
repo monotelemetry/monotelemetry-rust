@@ -33,8 +33,8 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
+monotelemetry = { workspace = true }
 monotelemetry-batch = { workspace = true }
-monotelemetry-core = { workspace = true }
 scopedb-client = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["net", "rt", "sync", "time"] }
@@ -42,8 +42,8 @@ tokio = { workspace = true, features = ["net", "rt", "sync", "time"] }
 [dev-dependencies]
 axum = { workspace = true, features = ["http1", "tokio"] }
 baggage = { workspace = true }
+jiff = { workspace = true }
 log = { workspace = true }
-monotelemetry = { workspace = true }
 monotelemetry-log = { workspace = true }
 monotelemetry-test = { workspace = true }
 monotelemetry-tracing = { workspace = true }

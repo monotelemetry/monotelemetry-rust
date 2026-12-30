@@ -17,12 +17,13 @@ use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use monotelemetry::Drain;
 use monotelemetry::Emitter;
 use monotelemetry::Event;
-use monotelemetry::FilterSink;
-use monotelemetry::MapSink;
 use monotelemetry::Sink;
+use monotelemetry::sink::Drain;
+use monotelemetry::sink::FilterSink;
+use monotelemetry::sink::MapSink;
+use monotelemetry::sink::SinkExt as _;
 use monotelemetry_batch::Batch;
 use monotelemetry_batch::QueueConfig;
 use tokio::time::timeout;

@@ -17,16 +17,20 @@
 #![forbid(unsafe_code)]
 #![doc = include_str!("../README.md")]
 
+use baggage::Baggage;
+use baggage::HEADER_NAME as BAGGAGE;
 use http::HeaderValue;
 use monotelemetry_core::Scope;
 use monotelemetry_core::ScopedExt;
-use monotelemetry_core::propagation;
 use poem::Endpoint;
 use poem::IntoResponse;
 use poem::Middleware;
 use poem::Request;
 use poem::Response;
 use poem::Result;
+use tracecontext::TRACEPARENT;
+use tracecontext::TRACESTATE;
+use tracecontext::TraceContext;
 
 use crate::body::ScopedBody;
 
@@ -104,9 +108,18 @@ impl<E: Endpoint> Endpoint for ScopedEndpoint<E> {
 
     async fn call(&self, request: Request) -> Result<Response> {
         let headers = request.headers();
-        let scope = propagation::extract(&self.local, |name| {
-            headers.get_all(name).into_iter().map(HeaderValue::as_bytes)
-        });
+        let values =
+            |name: &'static str| headers.get_all(name).into_iter().map(HeaderValue::as_bytes);
+        let trace = TraceContext::extract(values(TRACEPARENT), values(TRACESTATE));
+        let mut scope = self.local.with_trace_context(trace);
+        if let Ok(mut incoming) = Baggage::from_headers(values(BAGGAGE)) {
+            let mut local = Baggage::from(scope.context());
+            incoming.retain(|key, _| local.get(key).is_none());
+            if !incoming.is_empty() {
+                local.extend_from(&incoming);
+                scope = scope.with_context(local.into());
+            }
+        }
         async {
             let response = self.inner.call(request).await?.into_response();
             let response: http::Response<_> = response.into();

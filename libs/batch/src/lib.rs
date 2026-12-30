@@ -29,12 +29,12 @@ use flume::Receiver;
 use flume::RecvTimeoutError;
 use flume::Sender;
 use flume::TrySendError;
-use monotelemetry_core::__private::warn;
-use monotelemetry_core::__private::warn_with_detail;
-use monotelemetry_core::Drain;
-use monotelemetry_core::Event;
-use monotelemetry_core::Scope;
-use monotelemetry_core::Sink;
+use monotelemetry::__private::warn;
+use monotelemetry::__private::warn_with_detail;
+use monotelemetry::Event;
+use monotelemetry::Scope;
+use monotelemetry::Sink;
+use monotelemetry::sink::Drain;
 
 /// A bounded background writer. Clones share the queue and its lifecycle.
 ///

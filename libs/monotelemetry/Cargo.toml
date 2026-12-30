@@ -33,11 +33,14 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
-blocking = ["monotelemetry-core/blocking"]
+blocking = ["dep:futures-executor"]
 
 [dependencies]
+futures-executor = { workspace = true, optional = true }
+jiff = { workspace = true }
 monotelemetry-core = { workspace = true }
 monotelemetry-macros = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]

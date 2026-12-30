@@ -14,11 +14,11 @@
 
 use std::time::Instant;
 
+use baggage::Baggage;
 use monotelemetry::Emitter;
 use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
-use monotelemetry::TerminalSink;
-use monotelemetry::propagation;
+use monotelemetry::sink::TerminalSink;
 use monotelemetry_test::Recorder;
 
 #[tokio::main(flavor = "current_thread")]
@@ -55,13 +55,11 @@ async fn main() {
 async fn execute(worker: Scope) {
     let start = Instant::now();
     monotelemetry::event!("query.started");
-    let scope = Scope::current();
-    let outgoing = propagation::inject(&scope, |_| std::iter::empty());
-    let remote = propagation::extract(&worker, |name| {
-        outgoing
-            .iter()
-            .filter_map(move |(key, value, _)| (key == name).then_some(value.as_bytes()))
-    });
+    let outgoing = Baggage::from(Scope::current().context())
+        .to_header()
+        .unwrap();
+    let incoming = Baggage::from_header(outgoing).unwrap();
+    let remote = worker.with_context(incoming.into());
     let result = tokio::spawn(read_partition().in_scope(remote)).await;
     let outcome = if result.is_ok() { "ok" } else { "failed" };
     monotelemetry::event!(

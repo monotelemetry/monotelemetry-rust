@@ -22,12 +22,12 @@ use std::time::Duration;
 pub use clickhouse;
 use clickhouse::Client;
 use clickhouse::error::Error;
+use monotelemetry::Event;
+use monotelemetry::Sink;
+use monotelemetry::sink::Drain;
 use monotelemetry_batch::Batch;
 pub use monotelemetry_batch::QueueConfig;
 use monotelemetry_batch::write_error;
-use monotelemetry_core::Drain;
-use monotelemetry_core::Event;
-use monotelemetry_core::Sink;
 use tokio::runtime::Builder;
 
 /// Writes batches of events to a ClickHouse table in the client’s selected database. Clones share

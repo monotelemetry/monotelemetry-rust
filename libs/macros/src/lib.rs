@@ -82,8 +82,8 @@ fn parse_fields(input: ParseStream) -> Result<Punctuated<(LitStr, Expr), Token![
 /// ```rust
 /// use monotelemetry::Emitter;
 /// use monotelemetry::Scope;
-/// use monotelemetry::TerminalSink;
 /// use monotelemetry::event;
+/// use monotelemetry::sink::TerminalSink;
 ///
 /// monotelemetry::init("uploads", TerminalSink::new())?;
 /// let _file = Scope::current().with("file_id", "F42").enter();
@@ -97,7 +97,7 @@ fn parse_fields(input: ParseStream) -> Result<Punctuated<(LitStr, Expr), Token![
 ///
 /// let indexer = Emitter::builder().sink(TerminalSink::new()).build();
 /// event!(indexer, "file.indexed", "index.tags" = ["pdf", "public"]);
-/// # Ok::<(), monotelemetry::SetGlobalEmitterError>(())
+/// # Ok::<(), monotelemetry::emitter::SetGlobalEmitterError>(())
 /// ```
 #[proc_macro]
 pub fn event(input: TokenStream) -> TokenStream {
@@ -115,7 +115,7 @@ pub fn event(input: TokenStream) -> TokenStream {
 /// closest to the method to include records from enclosing instrumentation.
 ///
 /// ```rust
-/// use monotelemetry::TerminalSink;
+/// use monotelemetry::sink::TerminalSink;
 ///
 /// #[monotelemetry::scope(project_id, file_id = id)]
 /// fn index(project_id: &str, id: u64) {
@@ -124,7 +124,7 @@ pub fn event(input: TokenStream) -> TokenStream {
 ///
 /// monotelemetry::init("indexer", TerminalSink::new())?;
 /// index("P7", 42);
-/// # Ok::<(), monotelemetry::SetGlobalEmitterError>(())
+/// # Ok::<(), monotelemetry::emitter::SetGlobalEmitterError>(())
 /// ```
 #[proc_macro_attribute]
 pub fn scope(fields: TokenStream, item: TokenStream) -> TokenStream {

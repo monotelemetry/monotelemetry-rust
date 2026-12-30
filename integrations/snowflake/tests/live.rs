@@ -14,9 +14,9 @@
 
 use std::env;
 
+use jiff::Timestamp;
 use monotelemetry::Emitter;
-use monotelemetry::Sink as _;
-use monotelemetry::Timestamp;
+use monotelemetry::sink::SinkExt as _;
 use monotelemetry_snowflake::SnowflakeConfig;
 use monotelemetry_snowflake::SnowflakeSink;
 

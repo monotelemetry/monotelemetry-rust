@@ -12,13 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use monotelemetry::Drain;
 use monotelemetry::Emitter;
 use monotelemetry::Event;
-use monotelemetry::FilterSink;
-use monotelemetry::JsonSink;
 use monotelemetry::Scope;
 use monotelemetry::Sink;
+use monotelemetry::sink::Drain;
+use monotelemetry::sink::FilterSink;
+use monotelemetry::sink::JsonSink;
 use monotelemetry_test::Recorder;
 
 struct Redact<S>(S);

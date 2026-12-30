@@ -22,7 +22,7 @@ use hyper_util::rt::TokioExecutor;
 use monotelemetry::Emitter;
 use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
-use monotelemetry::TerminalSink;
+use monotelemetry::sink::TerminalSink;
 use monotelemetry_test::Recorder;
 use tokio::net::TcpListener;
 use tower::ServiceBuilder;

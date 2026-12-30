@@ -14,26 +14,36 @@
 
 #![deny(missing_docs)]
 #![forbid(unsafe_code)]
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![doc = include_str!("../README.md")]
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::Arc;
+#[cfg(feature = "opentelemetry")]
+use std::sync::OnceLock;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 use std::time::Instant;
+use std::time::SystemTime;
 
-use monotelemetry_core::__private::Origin;
-use monotelemetry_core::__private::SpanIds;
+use monotelemetry::__private::to_json;
+use monotelemetry_core::__private::PendingEvent;
 use monotelemetry_core::__private::current_or_parent;
-use monotelemetry_core::__private::event_context;
-use monotelemetry_core::__private::to_json;
 use monotelemetry_core::Body;
-use monotelemetry_core::Context;
 use monotelemetry_core::Scope;
-use monotelemetry_core::Timestamp;
+#[cfg(feature = "opentelemetry")]
+use opentelemetry::trace::SpanContext;
+#[cfg(feature = "opentelemetry")]
+use opentelemetry::trace::TraceContextExt as _;
 use serde_json::Value as JsonValue;
 use tracing_core::Dispatch;
 use tracing_core::Metadata;
 use tracing_core::Subscriber;
 use tracing_core::dispatcher::SetGlobalDefaultError;
+#[cfg(feature = "opentelemetry")]
+use tracing_core::dispatcher::WeakDispatch;
 use tracing_core::field::Field;
 use tracing_core::field::Visit;
 use tracing_core::span;
@@ -52,7 +62,7 @@ use tracing_subscriber::registry::SpanRef;
 /// ```rust
 /// use monotelemetry_tracing::Translator;
 ///
-/// monotelemetry::init("uploads", monotelemetry::TerminalSink::new()).unwrap();
+/// monotelemetry::init("uploads", monotelemetry::sink::TerminalSink::new()).unwrap();
 /// Translator::new().install().unwrap();
 /// tracing::info!(size_bytes = 4096, "upload accepted");
 /// ```
@@ -83,23 +93,37 @@ impl Translator {
     where
         S: Subscriber + for<'a> LookupSpan<'a> + 'static,
     {
-        TranslationLayer.with_filter(dynamic_filter_fn(enabled))
+        let layer = TranslationLayer::default();
+        let active = layer.active.clone();
+        layer.with_filter(dynamic_filter_fn(move |meta, _| enabled(meta, &active)))
     }
 
-    /// Installs a global registry that forwards events and completed spans. Returns an error if a
+    /// Installs this translator on a global registry. Returns an error if a
     /// global subscriber already exists.
     ///
     /// ```rust
-    /// monotelemetry::init("uploads", monotelemetry::TerminalSink::new()).unwrap();
+    /// monotelemetry::init("uploads", monotelemetry::sink::TerminalSink::new()).unwrap();
     /// monotelemetry_tracing::Translator::new().install().unwrap();
     /// tracing::info!(size_bytes = 4096, "upload accepted");
     /// ```
     pub fn install(self) -> Result<(), SetGlobalDefaultError> {
+        let layer = TranslationLayer::default();
+        let active = layer.active.clone();
         let subscriber = tracing_subscriber::registry()
-            .with(TranslationLayer)
-            .with(dynamic_filter_fn(enabled));
+            .with(layer)
+            .with(dynamic_filter_fn(move |meta, _| enabled(meta, &active)));
         tracing_core::dispatcher::set_global_default(Dispatch::new(subscriber))
     }
+}
+
+fn enabled(meta: &Metadata<'_>, active: &AtomicUsize) -> bool {
+    let mut may_inherit = false;
+    let scope = current_or_parent(|| {
+        may_inherit = active.load(Ordering::Relaxed) != 0;
+        None
+    });
+    may_inherit
+        || scope.is_some_and(|scope| meta.is_span() || scope.prepare(event_name(meta)).is_some())
 }
 
 fn span_scope<'a, S: LookupSpan<'a>>(span: Option<SpanRef<'a, S>>) -> Option<Scope> {
@@ -109,20 +133,9 @@ fn span_scope<'a, S: LookupSpan<'a>>(span: Option<SpanRef<'a, S>>) -> Option<Sco
         .map(|active| active.scope.clone())
 }
 
-fn enabled<S>(meta: &Metadata<'_>, ctx: &layer::Context<'_, S>) -> bool
-where
-    S: Subscriber + for<'a> LookupSpan<'a>,
-{
-    let Some(scope) = current_or_parent(|| span_scope(ctx.lookup_current())) else {
-        return false;
-    };
-    meta.is_span() || scope.prepare(event_name(meta)).is_some()
-}
-
 #[derive(Default)]
 struct Recorded {
     values: BTreeMap<&'static str, JsonValue>,
-    message_field: Option<JsonValue>,
     error: Option<&'static str>,
 }
 
@@ -139,10 +152,6 @@ impl Recorded {
 
     fn insert(&mut self, field: &Field, value: JsonValue) {
         let key = field.name();
-        if key == "message" && self.values.contains_key(key) {
-            self.message_field = Some(value);
-            return;
-        }
         if self.error == Some(key) {
             self.error = None;
         }
@@ -181,7 +190,7 @@ impl Visit for Recorded {
 
     fn record_error(&mut self, field: &Field, value: &(dyn std::error::Error + 'static)) {
         self.insert(field, to_json(&format_args!("{value}")));
-        if self.error.is_none() && !(field.name() == "message" && self.message_field.is_some()) {
+        if self.error.is_none() {
             self.error = Some(field.name());
         }
     }
@@ -191,27 +200,66 @@ impl Visit for Recorded {
     }
 }
 
+fn emit_record(
+    pending: PendingEvent<'_>,
+    time: SystemTime,
+    meta: &Metadata<'_>,
+    body: Body,
+    error_field: Option<&str>,
+) {
+    let (target, module) = (meta.target(), meta.module_path());
+    let (file, line) = (meta.file(), meta.line());
+    let component = if target.is_empty() {
+        module.unwrap_or_default()
+    } else {
+        target
+    };
+    let file = file.unwrap_or_default();
+    let location = match line {
+        Some(line) => Some(Cow::Owned(format!("{file}:{line}"))),
+        None if !file.is_empty() => Some(Cow::Owned(file.to_owned())),
+        None => None,
+    };
+    pending.emit(
+        (!component.is_empty()).then(|| component.to_owned().into()),
+        location,
+        |source| {
+            if let Some(key) = error_field
+                && !source.contains_key("error_field")
+            {
+                source.insert("error_field".into(), key.into());
+            }
+            body
+        },
+        time,
+    );
+}
+
 struct ActiveSpan {
     scope: Scope,
-    context: Context,
-    parent: Option<SpanIds>,
-    time: Timestamp,
+    time: SystemTime,
     started: Instant,
 }
 
 impl ActiveSpan {
-    fn emit(self, meta: &Metadata<'_>, mut fields: Recorded) {
+    fn summary(
+        &self,
+        meta: &Metadata<'_>,
+        mut fields: Recorded,
+    ) -> Option<(PendingEvent<'_>, Body)> {
         let duration = self.started.elapsed();
-        let Some(pending) = self.scope.prepare("span") else {
-            return;
-        };
+        let pending = self.scope.prepare("span")?;
         let kind = fields.take_tag(
             "otel.kind",
             &["internal", "client", "server", "producer", "consumer"],
         );
         let status = fields.take_tag("otel.status_code", &["unset", "ok", "error"]);
+        let name = match fields.values.get("otel.name") {
+            Some(JsonValue::String(_)) => fields.values.remove("otel.name").unwrap(),
+            _ => meta.name().into(),
+        };
         let mut body = Body::from([
-            ("span_name", meta.name().into()),
+            ("span_name", name),
             ("kind", kind.unwrap_or("internal").into()),
             ("duration_s", duration.as_secs_f64().into()),
             ("status", status.unwrap_or("unset").into()),
@@ -225,23 +273,26 @@ impl ActiveSpan {
             body.insert("status_message".into(), message);
         }
         body.insert("attributes".into(), fields.values.into_iter().collect());
-        pending.emit_record(
-            Origin::Span(self.parent),
-            self.time,
-            (meta.target(), meta.module_path()),
-            (meta.file(), meta.line()),
-            body,
-            Some(self.context),
-        );
+        Some((pending, body))
     }
 }
 
-struct TranslationLayer;
+#[derive(Default)]
+struct TranslationLayer {
+    active: Arc<AtomicUsize>,
+    #[cfg(feature = "opentelemetry")]
+    dispatch: OnceLock<WeakDispatch>,
+}
 
 impl<S> Layer<S> for TranslationLayer
 where
     S: Subscriber + for<'a> LookupSpan<'a>,
 {
+    #[cfg(feature = "opentelemetry")]
+    fn on_register_dispatch(&self, dispatch: &Dispatch) {
+        self.dispatch.get_or_init(|| dispatch.downgrade());
+    }
+
     fn on_new_span(&self, attrs: &span::Attributes<'_>, id: &span::Id, ctx: layer::Context<'_, S>) {
         let Some(span) = ctx.span(id) else {
             return;
@@ -253,15 +304,14 @@ where
             return;
         }
         let active = ActiveSpan {
-            context: event_context(&scope),
-            parent: SpanIds::capture(),
             scope,
-            time: Timestamp::now(),
+            time: SystemTime::now(),
             started: Instant::now(),
         };
         let mut fields = Recorded::default();
         Scope::suppress(|| attrs.record(&mut fields));
         let mut extensions = span.extensions_mut();
+        self.active.fetch_add(1, Ordering::Relaxed);
         extensions.insert(active);
         extensions.insert(fields);
     }
@@ -274,9 +324,31 @@ where
         let Some(active) = extensions.remove::<ActiveSpan>() else {
             return;
         };
+        self.active.fetch_sub(1, Ordering::Relaxed);
         let fields = extensions.remove::<Recorded>().unwrap_or_default();
         drop(extensions);
-        active.emit(span.metadata(), fields);
+        let Some((pending, body)) = active.summary(span.metadata(), fields) else {
+            return;
+        };
+
+        #[cfg(feature = "opentelemetry")]
+        let _guard = {
+            let context = self
+                .dispatch
+                .get()
+                .and_then(WeakDispatch::upgrade)
+                .and_then(|dispatch| {
+                    Scope::suppress(|| tracing_opentelemetry::get_otel_context(&id, &dispatch))
+                });
+            let ids = match context {
+                Some(cx) => cx.span().span_context().clone(),
+                None => SpanContext::NONE,
+            };
+            let current = opentelemetry::Context::current();
+            (ids.is_valid() || current.has_active_span())
+                .then(|| current.with_remote_span_context(ids).attach())
+        };
+        emit_record(pending, active.time, span.metadata(), body, None);
     }
 
     fn on_record(&self, id: &span::Id, values: &span::Record<'_>, ctx: layer::Context<'_, S>) {
@@ -324,28 +396,31 @@ where
                     continue;
                 };
                 for (&key, value) in &parent.values {
-                    if !matches!(key, "message" | "level") {
+                    if !matches!(
+                        key,
+                        "message"
+                            | "level"
+                            | "otel.kind"
+                            | "otel.name"
+                            | "otel.status_code"
+                            | "otel.status_message"
+                    ) {
                         fields.values.entry(key).or_insert_with(|| value.clone());
                     }
                 }
             }
         }
-        let message = fields
-            .message_field
-            .and_then(|value| fields.values.insert("message", value));
-        let mut body: Body = fields.values.into_iter().collect();
-        let error_key = fields
-            .error
-            .filter(|key| body.contains_key(key))
-            .map(Into::into);
-        let origin = Origin::log(&mut body, meta.level().as_str(), message, error_key);
-        pending.emit_record(
-            origin,
-            Timestamp::now(),
-            (meta.target(), meta.module_path()),
-            (meta.file(), meta.line()),
-            body,
-            None,
+        fields
+            .values
+            .entry("level")
+            .or_insert_with(|| meta.level().as_str().to_ascii_lowercase().into());
+        let error = fields.error.filter(|key| fields.values.contains_key(key));
+        emit_record(
+            pending,
+            SystemTime::now(),
+            meta,
+            fields.values.into_iter().collect(),
+            error,
         );
     }
 }

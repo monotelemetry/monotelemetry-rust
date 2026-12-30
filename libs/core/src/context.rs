@@ -89,6 +89,11 @@ impl Context {
         Self(self.0.with(key, value))
     }
 
+    pub(crate) fn overlay(mut self, fields: &Self) -> Self {
+        self.0.extend_from(&fields.0);
+        self
+    }
+
     /// Looks up a case-sensitive key. An empty value is distinct from a missing key.
     ///
     /// ```rust
@@ -130,7 +135,7 @@ impl Context {
     /// assert_eq!(ids.iter().next(), Some(("file_id", "F42")));
     /// ```
     pub fn iter(&self) -> impl ExactSizeIterator<Item = (&str, &str)> {
-        self.0.iter()
+        self.into_iter()
     }
 }
 
@@ -174,11 +179,31 @@ where
     }
 }
 
+/// Borrowed fields yielded by iterating over a [`Context`].
+#[derive(Clone, Debug)]
+pub struct ContextIter<'a>(baggage::Iter<'a>);
+
+impl<'a> Iterator for ContextIter<'a> {
+    type Item = (&'a str, &'a str);
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next()
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+}
+
+impl ExactSizeIterator for ContextIter<'_> {}
+
 impl<'a> IntoIterator for &'a Context {
     type Item = (&'a str, &'a str);
-    type IntoIter = baggage::Iter<'a>;
+    type IntoIter = ContextIter<'a>;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.0.iter()
+        ContextIter(self.0.iter())
     }
 }

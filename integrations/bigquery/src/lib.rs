@@ -19,13 +19,13 @@
 use std::io;
 use std::time::Duration;
 
+use monotelemetry::__private::warn;
+use monotelemetry::Event;
+use monotelemetry::Sink;
+use monotelemetry::sink::Drain;
 use monotelemetry_batch::Batch;
 pub use monotelemetry_batch::QueueConfig;
 use monotelemetry_batch::write_error;
-use monotelemetry_core::__private::warn;
-use monotelemetry_core::Drain;
-use monotelemetry_core::Event;
-use monotelemetry_core::Sink;
 use serde::Deserialize;
 use serde::Serialize;
 use tokio::runtime::Builder;
@@ -192,7 +192,11 @@ impl BigQuerySink {
             for event in events {
                 let row = serde_json::to_vec(&Row {
                     json: Fields {
-                        time: format!("{:.6}", event.time),
+                        time: format!(
+                            "{:.6}",
+                            jiff::Timestamp::from_nanosecond(i128::from(event.time))
+                                .expect("i64 nanoseconds fit in a timestamp")
+                        ),
                         name: &event.name,
                         body: serde_json::to_string(&event.body)?,
                         source: serde_json::to_string(&event.source)?,

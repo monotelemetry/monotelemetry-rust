@@ -23,13 +23,13 @@
 //!
 //! ```rust
 //! use monotelemetry::Scope;
-//! use monotelemetry::TerminalSink;
+//! use monotelemetry::sink::TerminalSink;
 //!
 //! monotelemetry::init("uploads", TerminalSink::new())?;
 //! let _file = Scope::current().with("file_id", "F42").enter();
 //! monotelemetry::event!("file.uploaded", size_bytes = 4096);
 //! monotelemetry::event!("file.indexed", page_count = 3);
-//! # Ok::<(), monotelemetry::SetGlobalEmitterError>(())
+//! # Ok::<(), monotelemetry::emitter::SetGlobalEmitterError>(())
 //! ```
 //!
 //! Use [`ScopedExt`] to carry a scope into a new task. For a buffered destination,
@@ -40,20 +40,53 @@
 //! The [Rust guide](https://monotelemetry.io/docs/sdk/rust) covers middleware,
 //! database sinks and OpenTelemetry export.
 
-pub use monotelemetry_core::*;
+pub use monotelemetry_core::Context;
+pub use monotelemetry_core::Event;
+pub use monotelemetry_core::Scope;
+pub use monotelemetry_core::ScopedExt;
 pub use monotelemetry_macros::event;
 pub use monotelemetry_macros::scope;
 
-#[doc(hidden)]
-pub mod __private {
-    pub use monotelemetry_core::__private::Input;
+/// Building and installing an [`Emitter`].
+pub mod emitter {
+    pub use monotelemetry_core::SetGlobalEmitterError;
+
+    pub use crate::pipeline::EmitterBuilder;
 }
 
-mod builtin;
-pub use self::builtin::FilterSink;
-pub use self::builtin::JsonSink;
-pub use self::builtin::MapSink;
-pub use self::builtin::TerminalSink;
+/// The fields that make up an [`Event`].
+pub mod event {
+    pub use monotelemetry_core::Body;
+    pub use monotelemetry_core::BodyIntoIter;
+    pub use monotelemetry_core::Source;
+}
+
+/// Scope guards, scoped futures and incoming trace context.
+pub mod scope {
+    pub use monotelemetry_core::ContextIter;
+    pub use monotelemetry_core::ScopeGuard;
+    pub use monotelemetry_core::Scoped;
+    pub use monotelemetry_core::TraceContext;
+}
+
+pub mod sink;
+
+mod delivery;
+pub use self::delivery::Sink;
+
+mod pipeline;
+pub use self::pipeline::Emitter;
+
+mod diagnostic;
+mod visit;
+
+#[doc(hidden)]
+pub mod __private {
+    pub use crate::diagnostic::warn;
+    pub use crate::diagnostic::warn_with_detail;
+    pub use crate::visit::Input;
+    pub use crate::visit::to_json;
+}
 
 /// Installs the process default and sets `source.service`. Keep the returned
 /// emitter to finish buffered writes at shutdown. For additional source fields
@@ -61,16 +94,16 @@ pub use self::builtin::TerminalSink;
 ///
 /// # Errors
 ///
-/// Returns [`SetGlobalEmitterError`] if a default is already installed.
+/// Returns [`emitter::SetGlobalEmitterError`] if a default is already installed.
 ///
 /// ```rust
-/// use monotelemetry::TerminalSink;
+/// use monotelemetry::sink::TerminalSink;
 ///
 /// monotelemetry::init("uploads", TerminalSink::new())?;
 /// monotelemetry::event!("file.uploaded", size_bytes = 4096);
-/// # Ok::<(), monotelemetry::SetGlobalEmitterError>(())
+/// # Ok::<(), monotelemetry::emitter::SetGlobalEmitterError>(())
 /// ```
-pub fn init(service: &str, sink: impl Sink) -> Result<Emitter, SetGlobalEmitterError> {
+pub fn init(service: &str, sink: impl Sink) -> Result<Emitter, emitter::SetGlobalEmitterError> {
     let emitter = Emitter::builder()
         .source("service", service)
         .sink(sink)

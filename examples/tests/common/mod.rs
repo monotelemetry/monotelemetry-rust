@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use monotelemetry::EmitterBuilder;
+use monotelemetry::emitter::EmitterBuilder;
 use monotelemetry_opentelemetry::OpenTelemetrySink;
 use monotelemetry_opentelemetry::opentelemetry_sdk::logs::SdkLoggerProvider;
 use opentelemetry_otlp::LogExporter;
