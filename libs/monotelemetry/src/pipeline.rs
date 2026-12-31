@@ -12,25 +12,23 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
-use monotelemetry_core::__private::Dispatch;
-use monotelemetry_core::__private::EmitterHandle;
-use monotelemetry_core::__private::PendingEvent;
 use monotelemetry_core::ScopeGuard;
+use monotelemetry_core::Source;
+use monotelemetry_core::dispatch;
+use monotelemetry_core::dispatch::Dispatch;
+use monotelemetry_core::dispatch::PendingEvent;
 use serde::Serialize;
-use serde_json::Map;
-use serde_json::Value;
 
 use crate::Event;
 use crate::Scope;
 use crate::Sink;
 use crate::delivery::Registration;
-use crate::input::to_json;
+use crate::input::capture;
 
 /// An emitter has already been installed for this process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,12 +44,17 @@ impl std::error::Error for SetGlobalEmitterError {}
 
 #[derive(Default)]
 struct Outputs {
+    source: Source,
     closed: AtomicBool,
     writers: Vec<Registration>,
     sinks: Vec<Box<dyn Sink>>,
 }
 
 impl Dispatch for Outputs {
+    fn source(&self) -> &Source {
+        &self.source
+    }
+
     fn enabled(&self, name: &str) -> bool {
         !self.closed.load(Ordering::Acquire) && self.sinks.enabled(name)
     }
@@ -74,8 +77,19 @@ impl Dispatch for Outputs {
 /// ```
 #[derive(Clone, Default)]
 pub struct Emitter {
-    handle: EmitterHandle,
     outputs: Arc<Outputs>,
+}
+
+#[doc(hidden)]
+pub fn prepare<'a>(
+    scope: &'a Scope,
+    name: &'static str,
+    emitter: Option<&'a Emitter>,
+) -> Option<PendingEvent<'a>> {
+    match emitter {
+        Some(app) => PendingEvent::new(scope, name, app.outputs.as_ref()),
+        None => dispatch::prepare(scope, name),
+    }
 }
 
 impl Emitter {
@@ -84,7 +98,7 @@ impl Emitter {
     /// ```rust
     /// # use monotelemetry::Emitter;
     /// let builder = Emitter::builder().source("service", "uploads");
-    /// assert_eq!(builder.source_fields().len(), 1);
+    /// assert_eq!(builder.as_ref().len(), 1);
     /// ```
     pub fn builder() -> EmitterBuilder {
         EmitterBuilder::default()
@@ -103,7 +117,7 @@ impl Emitter {
     /// assert_eq!(Scope::current().get("file_id"), None);
     /// ```
     pub fn bind(&self) -> ScopeGuard {
-        self.handle.bind()
+        dispatch::bind(self.outputs.clone())
     }
 
     /// Captures the current bindings with this emitter selected. The snapshot keeps its IDs even
@@ -119,7 +133,7 @@ impl Emitter {
     /// assert_eq!(saved.get("file_id"), Some("F42"));
     /// ```
     pub fn scope(&self) -> Scope {
-        self.handle.scope()
+        dispatch::scope(self.outputs.clone())
     }
 
     /// Installs this emitter as the process default. A second installation returns
@@ -134,7 +148,7 @@ impl Emitter {
     /// }
     /// ```
     pub fn install(&self) -> Result<(), SetGlobalEmitterError> {
-        if self.handle.try_install() {
+        if dispatch::install(self.outputs.clone()) {
             Ok(())
         } else {
             Err(SetGlobalEmitterError)
@@ -173,15 +187,6 @@ impl Emitter {
             writer.run(true).await;
         }
     }
-
-    #[doc(hidden)]
-    pub fn prepare<'a>(
-        &'a self,
-        scope: &'a Scope,
-        name: impl Into<Cow<'static, str>>,
-    ) -> Option<PendingEvent<'a>> {
-        self.handle.prepare(scope, name)
-    }
 }
 
 /// Collects source fields and output sinks for a new [`Emitter`].
@@ -191,30 +196,21 @@ impl Emitter {
 /// let builder = Emitter::builder()
 ///     .source("service", "uploads")
 ///     .source("region", "eu");
-/// assert_eq!(builder.source_fields().len(), 2);
+/// assert_eq!(builder.as_ref().len(), 2);
 /// ```
 #[derive(Default)]
 pub struct EmitterBuilder {
-    source: Map<String, Value>,
+    source: Source,
     sinks: Vec<Box<dyn Sink>>,
 }
 
-impl EmitterBuilder {
-    /// Borrows the configured fields before building the emitter. These can also populate an
-    /// exporter resource.
-    ///
-    /// ```rust
-    /// # use monotelemetry::Emitter;
-    /// let builder = Emitter::builder().source("service", "uploads");
-    /// assert_eq!(
-    ///     builder.source_fields().next().unwrap().1.as_str(),
-    ///     Some("uploads")
-    /// );
-    /// ```
-    pub fn source_fields(&self) -> impl ExactSizeIterator<Item = (&str, &Value)> {
-        self.source.iter().map(|(key, value)| (key.as_str(), value))
+impl AsRef<Source> for EmitterBuilder {
+    fn as_ref(&self) -> &Source {
+        &self.source
     }
+}
 
+impl EmitterBuilder {
     /// Adds a JSON source field. Reusing a key replaces its value. Serialization errors produce a
     /// diagnostic and a null value.
     ///
@@ -223,13 +219,10 @@ impl EmitterBuilder {
     /// let builder = Emitter::builder()
     ///     .source("region", "eu")
     ///     .source("region", "us");
-    /// assert_eq!(
-    ///     builder.source_fields().next().unwrap().1.as_str(),
-    ///     Some("us")
-    /// );
+    /// assert_eq!(builder.as_ref().get("region").unwrap().as_str(), Some("us"));
     /// ```
     pub fn source(mut self, key: impl Into<String>, value: impl Serialize) -> Self {
-        self.source.insert(key.into(), to_json(&value));
+        self.source.insert(key.into().into(), capture(&value));
         self
     }
 
@@ -259,13 +252,11 @@ impl EmitterBuilder {
             return Emitter::default();
         }
         let outputs = Arc::new(Outputs {
+            source: self.source,
             closed: AtomicBool::new(false),
             writers: Registration::collect(&self.sinks),
             sinks: self.sinks,
         });
-        Emitter {
-            handle: EmitterHandle::new(self.source, outputs.clone()),
-            outputs,
-        }
+        Emitter { outputs }
     }
 }

@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::future::pending;
 use std::future::poll_fn;
@@ -282,4 +283,35 @@ fn missing_or_invalid_parent_clears_the_trace_but_keeps_the_request_fields() {
         propagation::trace_context(&base).unwrap().traceparent(),
         PARENT
     );
+}
+
+#[test]
+fn custom_transport_preserves_properties_and_never_mixes_trace_headers() {
+    let incoming = propagation::receive(&Scope::default(), |name| match name {
+        "baggage" => Some("region=us;edge,file_id=F42;tag=hot".as_bytes()),
+        "traceparent" => Some(PARENT.as_bytes()),
+        "tracestate" => Some("vendor=first".as_bytes()),
+        _ => None,
+    });
+    let mut outgoing = HashMap::from([
+        ("baggage", "region=eu;local".to_owned()),
+        ("tracestate", "vendor=other".to_owned()),
+    ]);
+    for (name, value) in
+        propagation::inject(&incoming, |key| outgoing.get(key).map(String::as_bytes))
+    {
+        outgoing.insert(name, value.into_owned());
+    }
+    assert_eq!(outgoing["baggage"], "region=eu;local,file_id=F42;tag=hot");
+    assert_eq!(outgoing["tracestate"], "vendor=other");
+    assert!(!outgoing.contains_key("traceparent"));
+    assert!(
+        propagation::inject(&incoming, |key| outgoing.get(key).map(String::as_bytes)).is_empty()
+    );
+
+    let forwarded: HashMap<_, _> = propagation::inject(&incoming, |_| None)
+        .into_iter()
+        .collect();
+    assert_eq!(forwarded["traceparent"], PARENT);
+    assert_eq!(forwarded["tracestate"], "vendor=first");
 }

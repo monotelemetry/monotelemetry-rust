@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::collections::HashSet;
 use std::fmt;
 use std::iter::FusedIterator;
@@ -20,11 +21,10 @@ use std::sync::Arc;
 
 use serde::Serialize;
 use serde::Serializer;
-use serde_json::Map;
-use serde_json::Value;
 use smallvec::SmallVec;
 
 use crate::Context;
+use crate::Value;
 
 type InlineFields = [(Cow<'static, str>, Value); 4];
 
@@ -41,7 +41,8 @@ pub struct Body(SmallVec<InlineFields>);
 
 impl Body {
     #[inline]
-    pub(crate) fn from_static<const N: usize>(fields: [(Cow<'static, str>, Value); N]) -> Self {
+    pub(crate) fn from_unique<const N: usize>(fields: [(&'static str, Value); N]) -> Self {
+        let fields = fields.map(|(key, value)| (Cow::Borrowed(key), value));
         let mut body = Self::default();
         if N > body.0.inline_size() {
             return Self(SmallVec::from_vec(Vec::from(fields)));
@@ -83,7 +84,7 @@ impl Body {
     /// # use monotelemetry_core::Body;
     /// let mut body = Body::default();
     /// body.insert("size_bytes".into(), 4096.into());
-    /// body.insert("checksum".into(), serde_json::Value::Null);
+    /// body.insert("checksum".into(), monotelemetry_core::Value::NULL);
     /// assert!(body.contains_key("checksum"));
     /// ```
     pub fn contains_key(&self, key: &str) -> bool {
@@ -141,9 +142,12 @@ impl Body {
     /// let mut body = Body::default();
     /// body.insert("size_bytes".into(), 4096.into());
     /// for value in body.values_mut() {
-    ///     *value = serde_json::Value::Null;
+    ///     *value = monotelemetry_core::Value::NULL;
     /// }
-    /// assert!(body.get("size_bytes").unwrap().is_null());
+    /// assert_eq!(
+    ///     body.get("size_bytes"),
+    ///     Some(&monotelemetry_core::Value::NULL)
+    /// );
     /// ```
     pub fn values_mut(&mut self) -> impl Iterator<Item = &mut Value> {
         self.0.iter_mut().map(|(_, v)| v)
@@ -260,21 +264,18 @@ impl<K: Into<Cow<'static, str>>> FromIterator<(K, Value)> for Body {
 /// ```
 #[derive(Debug, Clone, Default)]
 pub struct Source {
-    fields: Arc<Map<String, Value>>,
-    component: Option<Cow<'static, Value>>,
-    location: Option<Cow<'static, Value>>,
+    fields: Arc<BTreeMap<String, Value>>,
+    component: Option<Value>,
+    location: Option<Value>,
 }
 
 impl Source {
-    pub(crate) fn at(
-        fields: &Arc<Map<String, Value>>,
-        component: Option<Cow<'static, Value>>,
-        location: Option<Cow<'static, Value>>,
-    ) -> Self {
-        Self {
-            fields: fields.clone(),
-            component: component.filter(|_| !fields.contains_key("component")),
-            location: location.filter(|_| !fields.contains_key("code_location")),
+    pub(crate) fn set_defaults(&mut self, component: Option<Value>, location: Option<Value>) {
+        if component.is_some() && !self.contains_key("component") {
+            self.component = component;
+        }
+        if location.is_some() && !self.contains_key("code_location") {
+            self.location = location;
         }
     }
 
@@ -291,8 +292,8 @@ impl Source {
             return Some(value);
         }
         match key {
-            "component" => self.component.as_deref(),
-            "code_location" => self.location.as_deref(),
+            "component" => self.component.as_ref(),
+            "code_location" => self.location.as_ref(),
             _ => None,
         }
     }
@@ -309,13 +310,12 @@ impl Source {
     /// assert_eq!(source.get("node").unwrap(), "redacted");
     /// ```
     pub fn get_mut(&mut self, key: &str) -> Option<&mut Value> {
-        if let Some(value) = self.take_automatic(key) {
-            return Some(Arc::make_mut(&mut self.fields).entry(key).or_insert(value));
+        match key {
+            "component" if self.component.is_some() => self.component.as_mut(),
+            "code_location" if self.location.is_some() => self.location.as_mut(),
+            _ if self.fields.contains_key(key) => Arc::make_mut(&mut self.fields).get_mut(key),
+            _ => None,
         }
-        if !self.fields.contains_key(key) {
-            return None;
-        }
-        Arc::make_mut(&mut self.fields).get_mut(key)
     }
 
     /// Checks both configured and automatic fields.
@@ -342,12 +342,8 @@ impl Source {
         self.fields
             .iter()
             .map(|(k, v)| (k.as_str(), v))
-            .chain(self.component.as_ref().map(|v| ("component", v.as_ref())))
-            .chain(
-                self.location
-                    .as_ref()
-                    .map(|v| ("code_location", v.as_ref())),
-            )
+            .chain(self.component.as_ref().map(|v| ("component", v)))
+            .chain(self.location.as_ref().map(|v| ("code_location", v)))
     }
 
     /// Borrows each source value for editing, including automatic fields.
@@ -357,19 +353,17 @@ impl Source {
     /// let mut source = Source::default();
     /// source.insert("region".into(), "EU".into());
     /// for value in source.values_mut() {
-    ///     if let serde_json::Value::String(text) = value {
-    ///         text.make_ascii_lowercase();
+    ///     if let Some(text) = value.as_str() {
+    ///         *value = text.to_ascii_lowercase().into();
     ///     }
     /// }
     /// assert_eq!(source.get("region").unwrap(), "eu");
     /// ```
     pub fn values_mut(&mut self) -> impl Iterator<Item = &mut Value> {
-        for key in ["component", "code_location"] {
-            if let Some(value) = self.take_automatic(key) {
-                Arc::make_mut(&mut self.fields).insert(key.to_owned(), value);
-            }
-        }
-        Arc::make_mut(&mut self.fields).values_mut()
+        Arc::make_mut(&mut self.fields)
+            .values_mut()
+            .chain(self.component.iter_mut())
+            .chain(self.location.iter_mut())
     }
 
     /// Replaces a configured or automatic value and returns the old value. The new field counts as
@@ -409,12 +403,11 @@ impl Source {
     }
 
     fn take_automatic(&mut self, key: &str) -> Option<Value> {
-        let value = match key {
+        match key {
             "component" => self.component.take(),
             "code_location" => self.location.take(),
             _ => None,
-        }?;
-        Some(value.into_owned())
+        }
     }
 
     /// Counts configured and automatic fields.
@@ -450,8 +443,9 @@ impl PartialEq for Source {
 
 impl Eq for Source {}
 
-impl From<Map<String, Value>> for Source {
-    fn from(fields: Map<String, Value>) -> Self {
+impl<K: Into<String>> FromIterator<(K, Value)> for Source {
+    fn from_iter<T: IntoIterator<Item = (K, Value)>>(iter: T) -> Self {
+        let fields = iter.into_iter().map(|(k, v)| (k.into(), v)).collect();
         Self {
             fields: Arc::new(fields),
             component: None,

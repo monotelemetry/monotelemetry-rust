@@ -23,22 +23,17 @@ use std::task::Context;
 use std::task::Poll;
 use std::task::ready;
 
-use baggage::Baggage;
-use baggage::HEADER_NAME as BAGGAGE;
 use http::HeaderMap;
 use http::HeaderValue;
 use http::Request;
 use http::Response;
 use http_body::Body;
-use monotelemetry_core::Scope;
-use monotelemetry_core::Scoped;
-use monotelemetry_core::ScopedExt;
-use monotelemetry_core::propagation;
+use monotelemetry::Scope;
+use monotelemetry::ScopedExt;
+use monotelemetry::propagation;
+use monotelemetry::scope::Scoped;
 use tower_layer::Layer;
 use tower_service::Service;
-use tracecontext::TRACEPARENT;
-use tracecontext::TRACESTATE;
-use tracecontext::TraceContext;
 
 mod body;
 pub use self::body::ScopedBody;
@@ -83,25 +78,12 @@ pub fn inject_request<B>(request: &mut Request<B>) {
 }
 
 fn inject(scope: &Scope, headers: &mut HeaderMap) {
-    let baggage = merge_baggage(
-        Baggage::from(scope.context()),
-        headers
-            .get_all(BAGGAGE)
-            .into_iter()
-            .map(|value| value.as_bytes()),
-    );
-    let trace = propagation::trace_context(scope)
-        .filter(|_| !headers.contains_key(TRACEPARENT) && !headers.contains_key(TRACESTATE));
-    for (name, raw, sensitive) in [
-        (BAGGAGE, baggage.as_deref(), true),
-        (TRACEPARENT, trace.map(TraceContext::traceparent), false),
-        (TRACESTATE, trace.and_then(TraceContext::tracestate), true),
-    ] {
-        if let Some(raw) = raw {
-            let mut value = HeaderValue::try_from(raw).unwrap();
-            value.set_sensitive(sensitive);
-            headers.insert(name, value);
-        }
+    for (name, raw) in propagation::inject(scope, |name| {
+        headers.get_all(name).into_iter().map(HeaderValue::as_bytes)
+    }) {
+        let mut value = HeaderValue::try_from(raw.as_ref()).unwrap();
+        value.set_sensitive(name != "traceparent");
+        headers.insert(name, value);
     }
 }
 
@@ -237,39 +219,4 @@ where
         let response = ready!(this.inner.poll(cx))?;
         Poll::Ready(Ok(response.map(|body| ScopedBody::new(this.scope, body))))
     }
-}
-
-fn merge_baggage<'a>(mut local: Baggage, fields: impl Iterator<Item = &'a [u8]>) -> Option<String> {
-    let mut header = String::new();
-    let mut multiple = false;
-    for field in fields.filter(|field| !field.is_empty()) {
-        if !header.is_empty() {
-            header.push(',');
-            multiple = true;
-        }
-        if header.len() + field.len() > baggage::MAX_BYTES
-            || !field.iter().all(|byte| matches!(byte, b'\t' | b' '..=b'~'))
-        {
-            return None;
-        }
-        header.push_str(str::from_utf8(field).ok()?);
-    }
-    let existing = Baggage::from_header(&header).ok()?;
-    local.retain(|key, _| {
-        existing.get(key).is_none()
-            && key
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
-    });
-    if local.is_empty() {
-        return multiple.then_some(header);
-    }
-    if !header.is_empty() {
-        if header.split(',').count() + local.len() > baggage::MAX_MEMBERS {
-            return None;
-        }
-        header.push(',');
-    }
-    header.push_str(&local.to_header().ok()?);
-    (header.len() <= baggage::MAX_BYTES).then_some(header)
 }

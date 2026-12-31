@@ -132,7 +132,7 @@ fn main() {
         .source("service", "bench")
         .source("service_instance_id", "bench-0");
     let (sink, provider) = OpenTelemetrySink::from_source(
-        &emitter,
+        emitter.as_ref(),
         SdkLoggerProvider::builder().with_log_processor(processor),
     );
     let scope = InstrumentationScope::builder("bench").build();

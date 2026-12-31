@@ -22,11 +22,12 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use monotelemetry::__private::warn;
 use monotelemetry::Event;
 use monotelemetry::Sink;
+use monotelemetry::event::Value;
 use monotelemetry::sink::Drain;
 use monotelemetry::sink::suppress;
+use monotelemetry::sink::warn;
 pub use monotelemetry_batch::QueueConfig;
 pub use scopedb_client;
 use scopedb_client::AppendFailurePolicy;
@@ -34,7 +35,6 @@ use scopedb_client::AppendOutcome;
 use scopedb_client::AppendStream;
 use scopedb_client::AppendTrySendError;
 use scopedb_client::Table;
-use serde_json::Value as Json;
 use tokio::runtime::Builder;
 
 /// Appends events to a ScopeDB table through a buffered stream. Clones share one writer. Delivery
@@ -188,28 +188,28 @@ fn report_rejection(error: AppendTrySendError) {
     warn("ScopeDB", reason, "");
 }
 
-fn needs_encoding(value: &Json) -> bool {
-    match value {
-        Json::Number(n) => n.as_u64().is_some() && n.as_i64().is_none(),
-        Json::Array(a) => a.iter().any(needs_encoding),
-        Json::Object(o) => o.values().any(needs_encoding),
-        _ => false,
+fn needs_encoding(value: &Value) -> bool {
+    if let Some(items) = value.as_array() {
+        return items.iter().any(needs_encoding);
     }
+    if let Some(mut fields) = value.as_object() {
+        return fields.any(|(_, v)| needs_encoding(v));
+    }
+    value.as_u64().is_some_and(|n| n > i64::MAX as u64)
 }
 
-fn encode_integers(value: &mut Json) {
-    match value {
-        Json::Number(n) if n.is_u64() && !n.is_i64() => *value = Json::String(n.to_string()),
-        Json::Array(values) => {
-            for item in values {
-                encode_integers(item);
-            }
+fn encode_integers(value: &mut Value) {
+    if let Some(n) = value.as_u64()
+        && n > i64::MAX as u64
+    {
+        *value = n.to_string().into();
+    } else if let Some(items) = value.as_array_mut() {
+        for item in items {
+            encode_integers(item);
         }
-        Json::Object(fields) => {
-            for field in fields.values_mut() {
-                encode_integers(field);
-            }
+    } else if let Some(fields) = value.as_object_mut() {
+        for (_, field) in fields {
+            encode_integers(field);
         }
-        _ => {}
     }
 }

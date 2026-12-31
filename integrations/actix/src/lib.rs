@@ -22,7 +22,7 @@
 )]
 
 #[cfg(feature = "actix-web")]
-use monotelemetry_core::Scope;
+use monotelemetry::Scope;
 
 #[cfg(feature = "actix-web")]
 mod server;

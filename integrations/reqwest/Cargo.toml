@@ -35,11 +35,9 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
 async-trait = { workspace = true }
-baggage = { workspace = true }
 http = { workspace = true }
-monotelemetry-core = { workspace = true, features = ["propagation"] }
+monotelemetry = { workspace = true }
 reqwest-middleware = { workspace = true }
-tracecontext = { workspace = true }
 
 [dev-dependencies]
 reqwest = { workspace = true }

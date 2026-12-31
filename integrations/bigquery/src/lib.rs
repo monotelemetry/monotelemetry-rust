@@ -19,10 +19,10 @@
 use std::io;
 use std::time::Duration;
 
-use monotelemetry::__private::warn;
 use monotelemetry::Event;
 use monotelemetry::Sink;
 use monotelemetry::sink::Drain;
+use monotelemetry::sink::warn;
 use monotelemetry_batch::Batch;
 pub use monotelemetry_batch::QueueConfig;
 use monotelemetry_batch::write_error;

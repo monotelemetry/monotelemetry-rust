@@ -20,11 +20,11 @@ use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
-use monotelemetry::__private::warn;
 use monotelemetry::Event;
 use monotelemetry::Sink;
 use monotelemetry::event::Value;
 use monotelemetry::sink::Drain;
+use monotelemetry::sink::warn;
 use monotelemetry_batch::Batch;
 pub use monotelemetry_batch::QueueConfig;
 use monotelemetry_batch::write_error;
@@ -168,14 +168,15 @@ impl Sink for PostgresSink {
 }
 
 fn has_nul(value: &Value) -> bool {
-    match value {
-        Value::String(text) => text.contains('\0'),
-        Value::Array(items) => items.iter().any(has_nul),
-        Value::Object(fields) => fields
-            .iter()
-            .any(|(key, value)| key.contains('\0') || has_nul(value)),
-        _ => false,
+    if let Some(text) = value.as_str() {
+        return text.contains('\0');
     }
+    if let Some(items) = value.as_array() {
+        return items.iter().any(has_nul);
+    }
+    value
+        .as_object()
+        .is_some_and(|mut fields| fields.any(|(key, v)| key.contains('\0') || has_nul(v)))
 }
 
 fn insert_sql(table: &str) -> io::Result<Arc<str>> {

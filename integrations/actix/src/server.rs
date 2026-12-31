@@ -27,10 +27,10 @@ use actix_web::dev::ServiceRequest;
 use actix_web::dev::ServiceResponse;
 use actix_web::dev::Transform;
 use actix_web::web::Bytes;
-use monotelemetry_core::Scope;
-use monotelemetry_core::Scoped;
-use monotelemetry_core::ScopedExt;
-use monotelemetry_core::propagation;
+use monotelemetry::Scope;
+use monotelemetry::ScopedExt;
+use monotelemetry::propagation;
+use monotelemetry::scope::Scoped;
 
 use crate::Propagator;
 

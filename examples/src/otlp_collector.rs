@@ -152,7 +152,7 @@ async fn main() {
     .unwrap();
     let emitter = Emitter::builder().source("service", "ingest");
     let (export, provider) = OpenTelemetrySink::from_source(
-        &emitter,
+        emitter.as_ref(),
         SdkLoggerProvider::builder().with_batch_exporter(exporter),
     );
     let memory = Recorder::default();

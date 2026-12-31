@@ -23,26 +23,14 @@ use std::sync::Mutex;
 use std::sync::PoisonError;
 
 use jiff::Timestamp;
+pub use monotelemetry_core::dispatch::suppress;
 
 use crate::Event;
 use crate::Scope;
 use crate::Sink;
 pub use crate::delivery::Drain;
-use crate::diagnostic::warn;
+pub use crate::diagnostic::warn;
 use crate::propagation;
-
-/// Skips events emitted during a synchronous callback. Use this around delivery code that could
-/// itself emit events.
-///
-/// ```rust
-/// # use monotelemetry::sink::suppress;
-/// fn deliver(send: impl FnOnce() -> std::io::Result<()>) -> std::io::Result<()> {
-///     suppress(send)
-/// }
-/// ```
-pub fn suppress<R>(f: impl FnOnce() -> R) -> R {
-    monotelemetry_core::__private::suppress(f)
-}
 
 thread_local! {
     static SCRATCH: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };

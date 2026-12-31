@@ -29,12 +29,12 @@ use flume::Receiver;
 use flume::RecvTimeoutError;
 use flume::Sender;
 use flume::TrySendError;
-use monotelemetry::__private::warn;
 use monotelemetry::Event;
 use monotelemetry::Sink;
 use monotelemetry::event::Value;
 use monotelemetry::sink::Drain;
 use monotelemetry::sink::suppress;
+use monotelemetry::sink::warn;
 
 /// A bounded background writer. Clones share the queue and its lifecycle.
 ///
@@ -219,17 +219,18 @@ impl Batch {
 
 fn estimated_size(event: &Event) -> usize {
     fn heap(value: &Value) -> usize {
-        match value {
-            Value::String(text) => text.capacity(),
-            Value::Array(items) => {
-                items.capacity() * size_of::<Value>() + items.iter().map(heap).sum::<usize>()
-            }
-            Value::Object(map) => map
-                .iter()
-                .map(|(k, v)| size_of::<(String, Value)>() + k.capacity() + heap(v))
-                .sum(),
-            _ => 0,
+        if let Some(text) = value.as_str() {
+            return text.len();
         }
+        if let Some(items) = value.as_array() {
+            return size_of_val(items) + items.iter().map(heap).sum::<usize>();
+        }
+        if let Some(fields) = value.as_object() {
+            return fields
+                .map(|(k, v)| size_of::<(String, Value)>() + k.len() + heap(v))
+                .sum();
+        }
+        0
     }
 
     let mut bytes = size_of::<Event>() + event.name.len();

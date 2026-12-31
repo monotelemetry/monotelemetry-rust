@@ -249,7 +249,10 @@ fn explicit_empty_values_block_log_defaults() {
     }
     let [first, second]: [Event; 2] = memory.take().try_into().unwrap();
     assert_eq!(first.body.len(), 2);
-    assert_eq!(first.body.get("level").unwrap(), &serde_json::Value::Null);
+    assert_eq!(
+        first.body.get("level").unwrap(),
+        &monotelemetry::event::Value::NULL
+    );
     assert_eq!(first.body.get("message").unwrap(), false);
     assert_eq!(second.body.len(), 2);
     assert_eq!(second.body.get("level").unwrap(), 0);

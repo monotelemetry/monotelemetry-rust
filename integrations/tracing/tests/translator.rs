@@ -232,8 +232,8 @@ fn nested_span_fields_stay_on_their_own_completion_events() {
     assert_eq!(events[3].name, "span");
     assert_eq!(events[3].body.get("span_name").unwrap(), "request");
     assert_eq!(
-        events[3].body.get("attributes").unwrap(),
-        &serde_json::json!({"request_id": "r1", "order": 1, "tenant": "root", "level": "info"})
+        serde_json::json!(events[3].body.get("attributes").unwrap()),
+        serde_json::json!({"request_id": "r1", "order": 1, "tenant": "root", "level": "info"})
     );
     assert!(events[3].time >= events[2].time);
     assert!(events[2].time >= events[1].time);
@@ -248,8 +248,8 @@ fn nested_span_fields_stay_on_their_own_completion_events() {
     assert_eq!(events[2].context, events[3].context);
     assert!(events[2].body.get("duration_s").unwrap().as_f64().unwrap() >= 0.0);
     assert_eq!(
-        events[2].body.get("attributes").unwrap(),
-        &serde_json::json!({"order": 2, "region": "eu", "message": "scope"})
+        serde_json::json!(events[2].body.get("attributes").unwrap()),
+        serde_json::json!({"order": 2, "region": "eu", "message": "scope"})
     );
     let body = &events[0].body;
     assert_eq!(body.len(), 3);
@@ -280,8 +280,8 @@ fn explicit_span_kind_and_status_survive_capture() {
     assert_eq!(events[0].name, "span");
     assert_eq!(events[0].body.get("kind").unwrap(), "client");
     assert_eq!(
-        events[0].body.get("attributes").unwrap(),
-        &serde_json::json!({"rows": 0})
+        serde_json::json!(events[0].body.get("attributes").unwrap()),
+        serde_json::json!({"rows": 0})
     );
     assert_eq!(events[0].body.get("status").unwrap(), "error");
     assert_eq!(

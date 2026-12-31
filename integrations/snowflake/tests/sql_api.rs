@@ -32,6 +32,7 @@ use monotelemetry::Event;
 use monotelemetry::Scope;
 use monotelemetry::Sink;
 use monotelemetry::event::Body;
+use monotelemetry::event::capture;
 use monotelemetry_snowflake::SnowflakeConfig;
 use monotelemetry_snowflake::SnowflakeSink;
 use serde_json::Value as Json;
@@ -104,17 +105,18 @@ async fn binds_the_table_and_typed_events_in_one_insert() {
     sink.emit(Event {
         time: time.as_nanosecond().try_into().unwrap(),
         name: "comment.'posted?".into(),
-        source: serde_json::Map::from_iter([
-            ("service".into(), "comments".into()),
-            ("service_version".into(), "v2".into()),
-            ("node".into(), nested.clone()),
-        ])
-        .into(),
+        source: [
+            ("service", "comments".into()),
+            ("service_version", "v2".into()),
+            ("node", capture(&nested)),
+        ]
+        .into_iter()
+        .collect(),
         context: Scope::default()
             .with("user_id", "U7")
             .with("post_id", "P42")
             .context(),
-        body: Body::from([("mentions", 3.into()), ("nested", nested.clone())]),
+        body: Body::from([("mentions", 3.into()), ("nested", capture(&nested))]),
     });
     sink.clone().emit(event());
     emitter.flush().await;

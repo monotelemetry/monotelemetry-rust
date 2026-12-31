@@ -16,18 +16,18 @@
 #![forbid(unsafe_code)]
 #![doc = include_str!("../README.md")]
 
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::OnceLock;
 use std::time::Instant;
 
-use monotelemetry::__private::to_json;
 use monotelemetry::Context;
 use monotelemetry::Scope;
 use monotelemetry::event::Body;
+use monotelemetry::event::Value;
+use monotelemetry::event::capture;
 use monotelemetry::sink::suppress;
-use serde_json::Value as JsonValue;
+use monotelemetry_core::dispatch::prepare;
 use tracing_core::Dispatch;
 use tracing_core::Metadata;
 use tracing_core::Subscriber;
@@ -107,12 +107,12 @@ fn enabled(meta: &Metadata<'_>) -> bool {
     } else {
         event_name(meta)
     };
-    Scope::current().prepare(name).is_some()
+    prepare(&Scope::current(), name).is_some()
 }
 
 #[derive(Default)]
 struct Recorded {
-    values: BTreeMap<&'static str, JsonValue>,
+    values: BTreeMap<&'static str, Value>,
     error: Option<&'static str>,
 }
 
@@ -124,20 +124,27 @@ impl Recorded {
             &["internal", "client", "server", "producer", "consumer"],
         );
         let status = self.take_tag("otel.status_code", &["unset", "ok", "error"]);
-        let name = match self.values.get("otel.name") {
-            Some(JsonValue::String(_)) => self.values.remove("otel.name").unwrap(),
-            _ => meta.name().into(),
+        let name = if self
+            .values
+            .get("otel.name")
+            .and_then(Value::as_str)
+            .is_some()
+        {
+            self.values.remove("otel.name").unwrap()
+        } else {
+            Value::from_static(meta.name())
         };
         let mut body = Body::from([
             ("span_name", name),
-            ("kind", kind.unwrap_or("internal").into()),
+            ("kind", Value::from_static(kind.unwrap_or("internal"))),
             ("duration_s", duration.as_secs_f64().into()),
-            ("status", status.unwrap_or("unset").into()),
+            ("status", Value::from_static(status.unwrap_or("unset"))),
         ]);
         if self
             .values
             .get("otel.status_message")
-            .is_some_and(JsonValue::is_string)
+            .and_then(Value::as_str)
+            .is_some()
             && let Some(message) = self.values.remove("otel.status_message")
         {
             body.insert("status_message".into(), message);
@@ -156,7 +163,7 @@ impl Recorded {
         Some(value)
     }
 
-    fn insert(&mut self, field: &Field, value: JsonValue) {
+    fn insert(&mut self, field: &Field, value: Value) {
         let key = field.name();
         if self.error == Some(key) {
             self.error = None;
@@ -179,11 +186,11 @@ impl Visit for Recorded {
     }
 
     fn record_i128(&mut self, field: &Field, value: i128) {
-        self.insert(field, to_json(&value));
+        self.insert(field, capture(&value));
     }
 
     fn record_u128(&mut self, field: &Field, value: u128) {
-        self.insert(field, to_json(&value));
+        self.insert(field, capture(&value));
     }
 
     fn record_bool(&mut self, field: &Field, value: bool) {
@@ -206,9 +213,7 @@ impl Visit for Recorded {
     }
 }
 
-type SourceField = Option<Cow<'static, JsonValue>>;
-
-fn source(meta: &Metadata<'_>) -> (SourceField, SourceField) {
+fn source<'a>(meta: &'a Metadata<'_>) -> (Option<&'a str>, Option<String>) {
     let (target, module) = (meta.target(), meta.module_path());
     let (file, line) = (meta.file(), meta.line());
     let component = if target.is_empty() {
@@ -222,10 +227,7 @@ fn source(meta: &Metadata<'_>) -> (SourceField, SourceField) {
         None if !file.is_empty() => Some(file.to_owned()),
         None => None,
     };
-    (
-        (!component.is_empty()).then(|| Cow::Owned(component.into())),
-        location.map(|s| Cow::Owned(s.into())),
-    )
+    ((!component.is_empty()).then_some(component), location)
 }
 
 struct ActiveSpan {
@@ -275,7 +277,7 @@ where
         let Some(active) = span.extensions_mut().remove::<ActiveSpan>() else {
             return;
         };
-        let Some(pending) = active.scope.prepare("span") else {
+        let Some(pending) = prepare(&active.scope, "span") else {
             return;
         };
         let (component, location) = source(span.metadata());
@@ -294,7 +296,7 @@ where
         let Some(span) = ctx.span(id) else {
             return;
         };
-        if Scope::current().prepare("span").is_none() {
+        if prepare(&Scope::current(), "span").is_none() {
             let mut keys = Vec::new();
             values.record(&mut |field: &Field, _: &dyn fmt::Debug| keys.push(field.name()));
             if let Some(active) = span.extensions_mut().get_mut::<ActiveSpan>() {
@@ -315,7 +317,7 @@ where
         let scope = Scope::current();
         let normalized = event.normalized_metadata();
         let meta = normalized.as_ref().unwrap_or_else(|| event.metadata());
-        let Some(pending) = scope.prepare(event_name(meta)) else {
+        let Some(pending) = prepare(&scope, event_name(meta)) else {
             return;
         };
         let mut fields = Recorded::default();

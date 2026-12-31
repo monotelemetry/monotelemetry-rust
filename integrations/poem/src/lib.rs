@@ -18,9 +18,9 @@
 #![doc = include_str!("../README.md")]
 
 use http::HeaderValue;
-use monotelemetry_core::Scope;
-use monotelemetry_core::ScopedExt;
-use monotelemetry_core::propagation;
+use monotelemetry::Scope;
+use monotelemetry::ScopedExt;
+use monotelemetry::propagation;
 use poem::Endpoint;
 use poem::IntoResponse;
 use poem::Middleware;

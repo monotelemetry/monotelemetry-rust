@@ -12,7 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::OnceLock;
+
 use monotelemetry::Emitter;
+use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
 use monotelemetry::event;
 use monotelemetry::event::Body;
@@ -64,8 +69,8 @@ async fn repeated_fields_evaluate_in_order_and_only_the_last_value_is_recorded()
     );
     assert_eq!(body.get("attempt").unwrap(), 4);
     assert_eq!(
-        body.get("items").unwrap(),
-        &json!([[{"type":3,"parts":[false,[{"k":2}]]}],[42]])
+        serde_json::json!(body.get("items").unwrap()),
+        json!([[{"type":3,"parts":[false,[{"k":2}]]}],[42]])
     );
     assert_eq!(
         serde_json::to_string(body)
@@ -77,35 +82,123 @@ async fn repeated_fields_evaluate_in_order_and_only_the_last_value_is_recorded()
 }
 
 #[test]
-fn capture_moves_strings_and_json_and_borrows_serializable_objects() {
+fn repeated_fields_match_body_construction_after_removal() {
+    let records = Recorder::default();
+    let app = Emitter::builder().sink(records.clone()).build();
+    event!(
+        app,
+        "upload",
+        attempt = 1,
+        size = 42,
+        ok = true,
+        part = 3,
+        total = 4,
+        attempt = 2
+    );
+    let mut body = records.take().pop().unwrap().body;
+    assert_eq!(body.remove("attempt"), Some(2.into()));
+    assert_eq!(
+        body,
+        Body::from([
+            ("size", 42.into()),
+            ("ok", true.into()),
+            ("part", 3.into()),
+            ("total", 4.into()),
+        ])
+    );
+}
+
+#[test]
+fn capture_borrows_inputs_and_owns_the_recorded_values() {
     #[derive(Serialize)]
     struct Stats {
         rows: u64,
     }
     let records = Recorder::default();
     let app = Emitter::builder().sink(records.clone()).build();
-    let name = String::from("orders");
-    let buffer = name.as_ptr();
+    let mut name = String::from("orders");
     let mut path = String::from("uploads/42");
     let stats = Stats { rows: 7 };
-    let plan = json!({"steps": ["scan", "limit"]});
-    let steps = plan["steps"].as_array().unwrap().as_ptr();
-    event!(app, "query", name, path = &path, stats, plan);
+    let mut plan = json!({"steps": ["scan", "limit"]});
+    event!(app, "query", name, path, stats, plan);
+    name.clear();
     path.clear();
+    plan["steps"][0] = json!("deleted");
 
     let body = records.take().pop().unwrap().body;
-    assert_eq!(body.get("name").unwrap().as_str().unwrap().as_ptr(), buffer);
-    assert_eq!(
-        body.get("plan").unwrap()["steps"]
-            .as_array()
-            .unwrap()
-            .as_ptr(),
-        steps
-    );
     assert_eq!(
         json!(body),
         json!({"name": "orders", "path": "uploads/42", "stats": {"rows": stats.rows}, "plan": {"steps": ["scan", "limit"]}})
     );
+}
+
+#[test]
+fn capture_preserves_enum_shapes_map_keys_and_numeric_limits() {
+    #[derive(Serialize)]
+    enum Operation {
+        Read,
+        Write(u64),
+        Copy(String, String),
+        Delete { id: i64 },
+    }
+
+    let ops = BTreeMap::from([
+        (1, Operation::Read),
+        (2, Operation::Write(u64::MAX)),
+        (3, Operation::Copy("a".into(), "b".into())),
+        (4, Operation::Delete { id: i64::MIN }),
+    ]);
+    let records = Recorder::default();
+    let app = Emitter::builder()
+        .source("ops", &ops)
+        .sink(records.clone())
+        .build();
+    event!(
+        app,
+        "ops",
+        ops,
+        max = i128::from(u64::MAX),
+        invalid = u128::MAX,
+        nan = f64::NAN
+    );
+    let mut e = records.take().pop().unwrap();
+    let captured = e.body.get_mut("ops").unwrap();
+    assert_eq!(json!(captured), json!(ops));
+    assert_eq!(e.source.get("ops"), Some(&*captured));
+    let copy = captured.get_mut("3").unwrap().get_mut("Copy").unwrap();
+    copy.as_array_mut().unwrap()[0] = "redacted".into();
+    assert_eq!(captured["3"]["Copy"][0], "redacted");
+    assert_eq!(e.source.get("ops").unwrap()["3"]["Copy"][0], "a");
+    assert_eq!(e.body.get("max").unwrap().as_u64(), Some(u64::MAX));
+    assert_eq!(e.body.get("invalid"), Some(&Value::NULL));
+    assert_eq!(e.body.get("nan"), Some(&Value::NULL));
+}
+
+#[test]
+fn explicit_emitter_selects_one_event_without_rebinding_the_ambient_scope() {
+    let request = Recorder::default();
+    let audit = Recorder::default();
+    let saved = Arc::new(OnceLock::new());
+    let snapshot = saved.clone();
+    let app = Emitter::builder().sink(request.clone()).build();
+    let target = Emitter::builder()
+        .sink(MapSink::new(audit.clone(), move |e| {
+            assert!(snapshot.set(Scope::current()).is_ok());
+            e
+        }))
+        .build();
+    {
+        let _guard = app.scope().with("request_id", "R1").enter();
+        event!(target, "audit", status = 200);
+    }
+    saved.get().unwrap().emit("later", Body::default);
+    let audited = audit.take();
+    let regular = request.take();
+    assert_eq!(audited.len(), 1);
+    assert_eq!(regular.len(), 1);
+    assert_eq!(audited[0].context.get("request_id"), Some("R1"));
+    assert_eq!(regular[0].context, audited[0].context);
+    assert_eq!(regular[0].name, "later");
 }
 
 #[test]
@@ -132,7 +225,7 @@ fn filters_and_queued_outputs_share_the_same_field_model() {
     assert_eq!(event.context.get("tenant"), Some("acme"));
     let mut keys = Vec::new();
     for (key, value) in event.body.iter().chain(event.source.iter()) {
-        assert!(value.is_string(), "{key}");
+        assert!(value.as_str().is_some(), "{key}");
         keys.push(key);
     }
     keys.extend(event.context.iter().map(|(key, _)| key));
@@ -166,7 +259,7 @@ fn source_edits_cover_configured_and_automatic_fields_once_per_event() {
     *source.get_mut("component").unwrap() = 0.into();
     *source.get_mut("service").unwrap() = 1.into();
     for value in source.values_mut() {
-        *value = json!([value]);
+        *value = vec![value.clone()].into();
     }
     let location = original.get("code_location").unwrap().as_str().unwrap();
     assert_eq!(source.len(), 3);
@@ -176,7 +269,7 @@ fn source_edits_cover_configured_and_automatic_fields_once_per_event() {
             "component": [0], "service": [1], "code_location": [location]
         })
     );
-    assert_eq!(source.remove("component"), Some(json!([0])));
+    assert_eq!(source.remove("component"), Some(vec![0.into()].into()));
     assert!(!source.contains_key("component"));
     assert_eq!(original.get("component").unwrap(), module_path!());
     assert_eq!(original.get("service").unwrap(), "uploads");

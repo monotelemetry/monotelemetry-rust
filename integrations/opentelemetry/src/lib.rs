@@ -21,7 +21,8 @@ use std::borrow::Cow;
 use monotelemetry::Context;
 use monotelemetry::Event;
 use monotelemetry::Sink;
-use monotelemetry::emitter::EmitterBuilder;
+use monotelemetry::event::Source;
+use monotelemetry::event::Value;
 use monotelemetry::sink::Drain;
 pub use opentelemetry;
 use opentelemetry::InstrumentationScope;
@@ -41,7 +42,6 @@ use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::logs::LoggerProviderBuilder;
 use opentelemetry_sdk::logs::SdkLogger;
 use opentelemetry_sdk::logs::SdkLoggerProvider;
-use serde_json::Value;
 use tracing::Subscriber;
 pub use tracing_opentelemetry;
 use tracing_subscriber::Layer;
@@ -98,8 +98,12 @@ fn fill_span_ids(fields: &mut Context, span: &SpanContext) {
 
 fn is_span_summary(event: &Event) -> bool {
     event.name == "span"
-        && event.body.get("span_name").is_some_and(Value::is_string)
-        && event.body.get("kind").is_some_and(Value::is_string)
+        && event
+            .body
+            .get("span_name")
+            .and_then(Value::as_str)
+            .is_some()
+        && event.body.get("kind").and_then(Value::as_str).is_some()
 }
 
 fn recorded_ids(fields: &Context) -> Option<(TraceId, SpanId)> {
@@ -231,16 +235,17 @@ impl OpenTelemetrySink {
     /// use monotelemetry_opentelemetry::opentelemetry_sdk::logs::SdkLoggerProvider;
     ///
     /// let builder = monotelemetry::Emitter::builder().source("service", "uploads");
-    /// let (sink, provider) = OpenTelemetrySink::from_source(&builder, SdkLoggerProvider::builder());
+    /// let (sink, provider) =
+    ///     OpenTelemetrySink::from_source(builder.as_ref(), SdkLoggerProvider::builder());
     /// let app = builder.sink(sink).build();
     /// monotelemetry::event!(app, "file.uploaded");
     /// provider.shutdown().unwrap();
     /// ```
     pub fn from_source(
-        emitter: &EmitterBuilder,
+        source: &Source,
         builder: LoggerProviderBuilder,
     ) -> (Self, SdkLoggerProvider) {
-        let resource = resource(emitter);
+        let resource = resource(source);
         let provider = builder.with_resource(resource.clone()).build();
         let mut sink = Self::new(provider.clone());
         sink.resource = Some(resource);
@@ -266,12 +271,13 @@ const RESOURCE_KEYS: &[(&str, &str)] = &[
 fn resource_value(key: &str, value: &Value) -> Option<opentelemetry::Value> {
     match key {
         "process_id" | "process.pid" => {
-            let pid = match value {
-                Value::Number(n) => n.as_i64()?,
-                Value::String(text) if text.bytes().all(|b| b.is_ascii_digit()) => {
-                    text.parse().ok()?
+            let pid = if let Some(text) = value.as_str() {
+                if !text.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
                 }
-                _ => return None,
+                text.parse().ok()?
+            } else {
+                value.as_i64()?
             };
             (pid > 0).then(|| pid.into())
         }
@@ -282,11 +288,11 @@ fn resource_value(key: &str, value: &Value) -> Option<opentelemetry::Value> {
     }
 }
 
-fn resource(emitter: &EmitterBuilder) -> Resource {
+fn resource(source: &Source) -> Resource {
     let mut attributes = Vec::new();
     for &(key, name) in RESOURCE_KEYS {
         for field in [name, key] {
-            if let Some((_, value)) = emitter.source_fields().find(|(key, _)| *key == field)
+            if let Some(value) = source.get(field)
                 && let Some(value) = resource_value(field, value)
             {
                 attributes.push(KeyValue::new(name, value));
@@ -336,22 +342,22 @@ impl Sink for OpenTelemetrySink {
         }
 
         let mut message = None;
-        for (key, value) in event.body {
-            if let Value::String(text) = value {
+        for (key, value) in event.body.iter() {
+            if let Some(text) = value.as_str() {
                 if key == "level"
-                    && let Some((text, number)) = severity(&text)
+                    && let Some((text, number)) = severity(text)
                 {
                     record.set_severity_text(text);
                     record.set_severity_number(number);
-                } else if Some(key.as_ref()) == error_field {
+                } else if Some(key) == error_field {
                     if key == "message" {
-                        message = Some(text.clone());
+                        message = Some(text);
                     }
-                    record.add_attribute("exception.message", text);
+                    record.add_attribute("exception.message", text.to_owned());
                 } else if key == "message" {
                     message = Some(text);
                 } else {
-                    record.add_attribute(format!("body.{key}"), text);
+                    record.add_attribute(format!("body.{key}"), text.to_owned());
                 }
             } else {
                 record.add_attribute(format!("body.{key}"), any_value(value));
@@ -361,7 +367,7 @@ impl Sink for OpenTelemetrySink {
             record.add_attribute("event.name", name.clone());
         }
         if let Some(message) = message {
-            record.set_body(message.into());
+            record.set_body(message.to_owned().into());
         } else {
             record.set_body(event.name.into());
         }
@@ -379,9 +385,10 @@ impl Sink for OpenTelemetrySink {
             {
                 continue;
             }
-            match value {
-                Value::String(text) => set_source(&mut record, target, key, text.clone()),
-                _ => record.add_attribute(format!("source.{key}"), any_value(value.clone())),
+            if let Some(text) = value.as_str() {
+                set_source(&mut record, target, key, text.to_owned());
+            } else {
+                record.add_attribute(format!("source.{key}"), any_value(value));
             }
         }
         for (key, value) in event.context.iter() {
@@ -447,23 +454,29 @@ fn severity(text: &str) -> Option<(&'static str, Severity)> {
     .find(|(name, _)| text.eq_ignore_ascii_case(name))
 }
 
-fn any_value(value: Value) -> AnyValue {
-    match value {
-        Value::Null => "null".into(),
-        Value::Bool(value) => value.into(),
-        Value::String(value) => value.into(),
-        Value::Number(value) => {
-            if let Some(n) = value.as_i64() {
-                return n.into();
-            }
-            if value.is_f64()
-                && let Some(n) = value.as_f64()
-            {
-                return n.into();
-            }
-            value.to_string().into()
-        }
-        Value::Array(items) => items.into_iter().map(any_value).collect(),
-        Value::Object(map) => map.into_iter().map(|(k, v)| (k, any_value(v))).collect(),
+fn any_value(value: &Value) -> AnyValue {
+    if let Some(text) = value.as_str() {
+        return text.to_owned().into();
     }
+    if let Some(flag) = value.as_bool() {
+        return flag.into();
+    }
+    if let Some(n) = value.as_i64() {
+        return n.into();
+    }
+    if let Some(n) = value.as_u64() {
+        return n.to_string().into();
+    }
+    if let Some(n) = value.as_f64() {
+        return n.into();
+    }
+    if let Some(items) = value.as_array() {
+        return items.iter().map(any_value).collect();
+    }
+    if let Some(fields) = value.as_object() {
+        return fields
+            .map(|(key, v)| (key.to_owned(), any_value(v)))
+            .collect();
+    }
+    "null".into()
 }

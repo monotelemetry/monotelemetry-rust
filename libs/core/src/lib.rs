@@ -22,21 +22,11 @@ pub use scopes::ScopeGuard;
 pub use scopes::Scoped;
 pub use scopes::ScopedExt;
 
-#[cfg(feature = "propagation")]
-pub mod propagation;
-
-#[doc(hidden)]
-pub mod __private {
-    pub use crate::emitter::Dispatch;
-    pub use crate::emitter::EmitterHandle;
-    pub use crate::emitter::PendingEvent;
-    pub use crate::scope::suppress;
-}
+pub mod dispatch;
+pub mod trace;
 
 mod context;
 pub use self::context::Context;
-
-mod emitter;
 
 mod event;
 pub use self::event::Body;
@@ -45,3 +35,6 @@ pub use self::event::Source;
 
 mod scope;
 pub use self::scope::Scope;
+
+mod value;
+pub use self::value::Value;

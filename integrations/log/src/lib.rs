@@ -20,12 +20,13 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use log::kv;
-use monotelemetry::__private::to_json;
-use monotelemetry::__private::warn;
 use monotelemetry::Scope;
 use monotelemetry::event::Body;
+use monotelemetry::event::Value;
+use monotelemetry::event::capture;
 use monotelemetry::sink::suppress;
-use serde_json::Value as JsonValue;
+use monotelemetry::sink::warn;
+use monotelemetry_core::dispatch::prepare;
 
 /// Routes log records through the active MonoTelemetry emitter.
 ///
@@ -52,12 +53,12 @@ pub fn install() -> Result<(), log::SetLoggerError> {
 
 impl log::Log for Translator {
     fn enabled(&self, _: &log::Metadata<'_>) -> bool {
-        Scope::current().prepare("log").is_some()
+        prepare(&Scope::current(), "log").is_some()
     }
 
     fn log(&self, record: &log::Record<'_>) {
         let scope = Scope::current();
-        let Some(pending) = scope.prepare("log") else {
+        let Some(pending) = prepare(&scope, "log") else {
             return;
         };
         let (fields, message) = suppress(|| {
@@ -66,7 +67,7 @@ impl log::Log for Translator {
                 warn("log", "could not capture all fields", "");
             }
             let message = (!entries.0.contains_key(&kv::Key::from_str("message")))
-                .then(|| JsonValue::String(record.args().to_string()));
+                .then(|| Value::from(record.args().to_string()));
             (entries.0, message)
         });
         let mut error_key = None;
@@ -107,8 +108,8 @@ impl log::Log for Translator {
             None => Some(file.to_owned()),
         };
         pending.emit(
-            (!component.is_empty()).then(|| Cow::Owned(component.into())),
-            location.map(|s| Cow::Owned(s.into())),
+            (!component.is_empty()).then_some(component),
+            location,
             |source, _| {
                 if let Some(key) = error_field
                     && !source.contains_key("error_field")
@@ -124,13 +125,13 @@ impl log::Log for Translator {
 }
 
 #[derive(Default)]
-struct Entries<'a>(BTreeMap<kv::Key<'a>, (JsonValue, bool)>);
+struct Entries<'a>(BTreeMap<kv::Key<'a>, (Value, bool)>);
 
 impl<'a> kv::VisitSource<'a> for Entries<'a> {
     fn visit_pair(&mut self, key: kv::Key<'a>, value: kv::Value<'a>) -> Result<(), kv::Error> {
         let field = match value.to_borrowed_error() {
-            Some(error) => (JsonValue::String(error.to_string()), true),
-            None => (to_json(&value), false),
+            Some(error) => (Value::from(error.to_string()), true),
+            None => (capture(&value), false),
         };
         self.0.insert(key, field);
         Ok(())

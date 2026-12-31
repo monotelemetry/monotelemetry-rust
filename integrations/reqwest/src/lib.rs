@@ -17,12 +17,10 @@
 #![forbid(unsafe_code)]
 #![doc = include_str!("../README.md")]
 
-use baggage::Baggage;
-use baggage::HEADER_NAME as BAGGAGE;
 use http::Extensions;
 use http::HeaderValue;
-use monotelemetry_core::Scope;
-use monotelemetry_core::propagation;
+use monotelemetry::Scope;
+use monotelemetry::propagation;
 pub use reqwest_middleware::ClientWithMiddleware;
 use reqwest_middleware::Middleware;
 use reqwest_middleware::Next;
@@ -31,9 +29,6 @@ use reqwest_middleware::reqwest;
 use reqwest_middleware::reqwest::Request;
 use reqwest_middleware::reqwest::Response;
 use reqwest_middleware::reqwest::redirect::Policy;
-use tracecontext::TRACEPARENT;
-use tracecontext::TRACESTATE;
-use tracecontext::TraceContext;
 
 /// Builds a client that propagates Baggage and Trace Context and replaces the builder’s
 /// redirect policy to follow only same-origin redirects.
@@ -81,63 +76,14 @@ impl Middleware for Inject {
         {
             let scope = Scope::current();
             let headers = request.headers_mut();
-            let baggage = merge_baggage(
-                Baggage::from(scope.context()),
-                headers
-                    .get_all(BAGGAGE)
-                    .into_iter()
-                    .map(|value| value.as_bytes()),
-            );
-            let trace = propagation::trace_context(&scope).filter(|_| {
-                !headers.contains_key(TRACEPARENT) && !headers.contains_key(TRACESTATE)
-            });
-            for (name, raw, sensitive) in [
-                (BAGGAGE, baggage.as_deref(), true),
-                (TRACEPARENT, trace.map(TraceContext::traceparent), false),
-                (TRACESTATE, trace.and_then(TraceContext::tracestate), true),
-            ] {
-                if let Some(raw) = raw {
-                    let mut value = HeaderValue::try_from(raw).unwrap();
-                    value.set_sensitive(sensitive);
-                    headers.insert(name, value);
-                }
+            for (name, raw) in propagation::inject(&scope, |name| {
+                headers.get_all(name).into_iter().map(HeaderValue::as_bytes)
+            }) {
+                let mut value = HeaderValue::try_from(raw.as_ref()).unwrap();
+                value.set_sensitive(name != "traceparent");
+                headers.insert(name, value);
             }
         }
         next.run(request, extensions).await
     }
-}
-
-fn merge_baggage<'a>(mut local: Baggage, fields: impl Iterator<Item = &'a [u8]>) -> Option<String> {
-    let mut header = String::new();
-    let mut multiple = false;
-    for field in fields.filter(|field| !field.is_empty()) {
-        if !header.is_empty() {
-            header.push(',');
-            multiple = true;
-        }
-        if header.len() + field.len() > baggage::MAX_BYTES
-            || !field.iter().all(|byte| matches!(byte, b'\t' | b' '..=b'~'))
-        {
-            return None;
-        }
-        header.push_str(str::from_utf8(field).ok()?);
-    }
-    let existing = Baggage::from_header(&header).ok()?;
-    local.retain(|key, _| {
-        existing.get(key).is_none()
-            && key
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
-    });
-    if local.is_empty() {
-        return multiple.then_some(header);
-    }
-    if !header.is_empty() {
-        if header.split(',').count() + local.len() > baggage::MAX_MEMBERS {
-            return None;
-        }
-        header.push(',');
-    }
-    header.push_str(&local.to_header().ok()?);
-    (header.len() <= baggage::MAX_BYTES).then_some(header)
 }

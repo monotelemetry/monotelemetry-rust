@@ -43,7 +43,6 @@ pub use monotelemetry_core::Context;
 pub use monotelemetry_core::Event;
 pub use monotelemetry_core::Scope;
 pub use monotelemetry_core::ScopedExt;
-pub use monotelemetry_core::propagation;
 pub use monotelemetry_macros::event;
 pub use monotelemetry_macros::scope;
 
@@ -57,7 +56,9 @@ pub mod emitter {
 pub mod event {
     pub use monotelemetry_core::Body;
     pub use monotelemetry_core::Source;
-    pub use serde_json::Value;
+    pub use monotelemetry_core::Value;
+
+    pub use crate::input::capture;
 }
 
 /// Scope guards and scoped futures.
@@ -67,6 +68,7 @@ pub mod scope {
     pub use monotelemetry_core::Scoped;
 }
 
+pub mod propagation;
 pub mod sink;
 
 mod delivery;
@@ -74,16 +76,10 @@ pub use self::delivery::Sink;
 
 mod pipeline;
 pub use self::pipeline::Emitter;
+pub use self::pipeline::prepare as __prepare;
 
 mod diagnostic;
 mod input;
-
-#[doc(hidden)]
-pub mod __private {
-    pub use crate::diagnostic::warn;
-    pub use crate::input::Input;
-    pub use crate::input::to_json;
-}
 
 /// Installs the process default and sets `source.service`. Keep the returned
 /// emitter to finish buffered writes at shutdown. For additional source fields

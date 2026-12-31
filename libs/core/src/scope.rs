@@ -12,44 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::borrow::Cow;
-use std::cell::Cell;
 use std::fmt;
 
 use scopes::Key;
 use scopes::ScopeGuard;
 
-use crate::Body;
 use crate::Context;
-use crate::emitter::EmitterHandle;
-use crate::emitter::GLOBAL;
-use crate::emitter::PendingEvent;
 
 static CONTEXT: Key<Context> = Key::new();
-pub static EMITTER: Key<EmitterHandle> = Key::new();
 
-thread_local! {
-    static EMITTING: Cell<bool> = const { Cell::new(false) };
-}
-
-pub(crate) struct Emitting;
-
-impl Emitting {
-    pub fn enter() -> Option<Self> {
-        if EMITTING.try_with(|flag| flag.replace(true)).ok()? {
-            return None;
-        }
-        Some(Self)
-    }
-}
-
-impl Drop for Emitting {
-    fn drop(&mut self) {
-        EMITTING.set(false);
-    }
-}
-
-/// A snapshot of the current bindings, including context and a local emitter.
+/// A snapshot of the current bindings with string-keyed access to event context.
 ///
 /// Derive a scope for related work. Use [`enter`](Self::enter) for synchronous code or
 /// [`ScopedExt`](crate::ScopedExt) for a future or stream. A new task needs an explicit binding.
@@ -72,21 +44,8 @@ impl From<Scope> for scopes::Scope {
     }
 }
 
-impl EmitterHandle {
-    pub fn scope(&self) -> Scope {
-        Scope(scopes::Scope::current().with(&EMITTER, self.clone()))
-    }
-}
-
-#[doc(hidden)]
-pub fn suppress<R>(f: impl FnOnce() -> R) -> R {
-    let _guard = Emitting::enter();
-    f()
-}
-
 impl Scope {
-    /// Captures the active bindings. If there is no local emitter, events fall back to the process
-    /// default at emission time.
+    /// Captures all active bindings. Changes in a derived scope leave this snapshot intact.
     ///
     /// ```rust
     /// # use monotelemetry_core::Scope;
@@ -163,28 +122,5 @@ impl Scope {
     /// ```
     pub fn enter(&self) -> ScopeGuard {
         self.0.enter()
-    }
-
-    #[doc(hidden)]
-    pub fn prepare(&self, name: impl Into<Cow<'static, str>>) -> Option<PendingEvent<'_>> {
-        let emitter = self.0.get(&EMITTER).or_else(|| GLOBAL.get())?;
-        emitter.prepare(self, name)
-    }
-
-    /// Emits with the saved bindings, even outside the scope. Unlike `event!`, this call supplies
-    /// no automatic component or code location.
-    ///
-    /// ```rust
-    /// # use monotelemetry_core::{Scope, Body};
-    /// fn uploaded(file: &Scope, size: u64) {
-    ///     file.emit("file.uploaded", || {
-    ///         Body::from([("size_bytes", size.into())])
-    ///     });
-    /// }
-    /// ```
-    pub fn emit(&self, name: &'static str, body: impl FnOnce() -> Body) {
-        if let Some(pending) = self.prepare(name) {
-            pending.emit(None, None, |_, _| body());
-        }
     }
 }

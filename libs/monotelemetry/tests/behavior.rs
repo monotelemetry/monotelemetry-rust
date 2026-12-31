@@ -28,6 +28,7 @@ use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
 use monotelemetry::Sink;
 use monotelemetry::event::Body;
+use monotelemetry::event::Value as Field;
 use monotelemetry::sink::Drain;
 use monotelemetry::sink::FilterSink;
 use monotelemetry::sink::JsonSink;
@@ -76,8 +77,8 @@ fn typed_domain_fields_serialize_without_a_severity() {
     assert_eq!(events[1].body.get("attempt").unwrap(), 2);
     assert_eq!(events[2].body.get("tier").unwrap(), "enterprise");
     assert_eq!(
-        events[3].body.get("tier").unwrap(),
-        &serde_json::json!({"old":2, "new":3})
+        serde_json::json!(events[3].body.get("tier").unwrap()),
+        serde_json::json!({"old":2, "new":3})
     );
     assert!(events[4].body.is_empty());
 
@@ -455,8 +456,8 @@ fn source_json_and_context_are_independent() {
         .with("cloud_region", "eu")
         .context();
     assert_eq!(
-        event.body.get("data").unwrap(),
-        &serde_json::json!([{"count":42}])
+        serde_json::json!(event.body.get("data").unwrap()),
+        serde_json::json!([{"count":42}])
     );
     assert_eq!(serde_json::to_value(event.source).unwrap(), source);
     assert_eq!(event.context, context);
@@ -479,16 +480,16 @@ fn source_keys_include_automatic_fields_and_respect_redaction() {
     assert_eq!(source.get("code_location").unwrap(), location.as_str());
     let mut edited = source.clone();
     assert_eq!(
-        edited.insert("component".into(), Value::Null),
+        edited.insert("component".into(), Field::NULL),
         Some(module_path!().into())
     );
     assert_eq!(edited.remove("code_location"), Some(location.into()));
-    assert_eq!(edited.get("component"), Some(&Value::Null));
+    assert_eq!(edited.get("component"), Some(&Field::NULL));
     assert_eq!(edited.get("component").unwrap().as_str(), None);
     assert!(!edited.contains_key("code_location"));
     assert_eq!(
         edited.iter().collect::<Vec<_>>(),
-        [("component", &Value::Null)]
+        [("component", &Field::NULL)]
     );
     assert_eq!(
         serde_json::to_value(edited).unwrap(),
@@ -547,7 +548,7 @@ fn configured_source_fields_take_precedence_over_the_callsite() {
         .build();
     monotelemetry::event!(app, "query");
     let source = memory.take().pop().unwrap().source;
-    assert_eq!(source.get("component"), Some(&Value::Null));
+    assert_eq!(source.get("component"), Some(&Field::NULL));
     assert_eq!(source.get("code_location").unwrap(), "");
     assert_eq!(source.iter().count(), 2);
 }
@@ -1020,14 +1021,14 @@ fn serialized_and_owned_events_preserve_the_same_types() {
     assert_eq!(record.body.get("stats").unwrap()["rows"], u64::MAX);
     assert_eq!(record.body.get("stats").unwrap()["buckets"][2], 5);
     assert_eq!(
-        record.body.get("numbers").unwrap(),
-        &serde_json::json!([7, -2, 0.125, u64::MAX])
+        serde_json::json!(record.body.get("numbers").unwrap()),
+        serde_json::json!([7, -2, 0.125, u64::MAX])
     );
     assert_eq!(record.body.get("type").unwrap(), "read");
     assert_eq!(record.body.get("label").unwrap(), "abc\n");
     assert_eq!(records[1].name, "query.diagnostic");
     assert_eq!(records[1].context, record.context);
-    assert_eq!(records[1].body.get("stats").unwrap(), &Value::Null);
+    assert_eq!(records[1].body.get("stats").unwrap(), &Field::NULL);
     assert_eq!(records[1].body.get("outcome").unwrap(), "failed");
 }
 
@@ -1037,22 +1038,22 @@ fn owned_fields_preserve_types_and_source_order() {
 
     impl Sink for Inspect {
         fn emit(&self, event: Event) {
-            let Some(Value::Object(http)) = event.body.get("http") else {
+            let Some(http) = event.body.get("http") else {
                 panic!("missing HTTP fields")
             };
             assert_eq!(http.get("status").unwrap().as_u64(), Some(201));
             assert_eq!(http.get("method").unwrap().as_str(), Some("GET"));
             assert_eq!(event.body.get("message").unwrap(), "read orders");
             assert_eq!(event.body.get("stats").unwrap()["rows"], 42);
-            let Some(Value::Array(items)) = event.body.get("items") else {
+            let Some(items) = event.body.get("items").and_then(Field::as_array) else {
                 panic!("missing items")
             };
-            let Some(Value::Object(item)) = items.first() else {
+            let Some(item) = items.first() else {
                 panic!("missing item")
             };
             assert_eq!(item.get("id").unwrap().as_u64(), Some(3));
             assert_eq!(items.get(1).unwrap().as_bool(), Some(false));
-            assert_eq!(items.get(2), Some(&Value::Null));
+            assert_eq!(items.get(2), Some(&Field::NULL));
         }
     }
 
@@ -1095,8 +1096,8 @@ fn owned_fields_preserve_types_and_source_order() {
     let events = mem.take();
     let body = &events[0].body;
     assert_eq!(
-        body.get("http").unwrap(),
-        &serde_json::json!({"method": "GET", "status": 201})
+        serde_json::json!(body.get("http").unwrap()),
+        serde_json::json!({"method": "GET", "status": 201})
     );
     assert_eq!(body.get("items").unwrap()[0]["label"], name);
     assert_eq!(body.get("extra").unwrap()["type"], "table");
@@ -1139,21 +1140,24 @@ async fn nested_fields_keep_rust_expressions_and_send_futures() {
     .unwrap();
     let events = mem.take();
     assert_eq!(
-        events[0].body.get("data").unwrap(),
-        &serde_json::json!({"ready":true,"value":3})
+        serde_json::json!(events[0].body.get("data").unwrap()),
+        serde_json::json!({"ready":true,"value":3})
     );
     assert_eq!(events[0].body.get("b").unwrap(), 42);
     assert_eq!(
-        events[0].body.get("path").unwrap(),
-        &serde_json::json!({"id":4,"label":"ok"})
+        serde_json::json!(events[0].body.get("path").unwrap()),
+        serde_json::json!({"id":4,"label":"ok"})
     );
     assert_eq!(events[0].body.get("id").unwrap(), 9);
     assert_eq!(events[0].body.get("block").unwrap(), 6);
     assert_eq!(
-        events[0].body.get("many").unwrap(),
-        &serde_json::json!([7, 7, 7])
+        serde_json::json!(events[0].body.get("many").unwrap()),
+        serde_json::json!([7, 7, 7])
     );
-    assert_eq!(events[0].body.get("empty").unwrap(), &serde_json::json!([]));
+    assert_eq!(
+        serde_json::json!(events[0].body.get("empty").unwrap()),
+        serde_json::json!([])
+    );
 }
 
 #[test]
@@ -1178,8 +1182,8 @@ fn nested_and_duplicate_fields_have_one_json_representation() {
         serde_json::to_value(&record).unwrap()
     );
     assert_eq!(
-        record.body.get("detail").unwrap(),
-        &serde_json::json!({"x":null,"y":"last"})
+        serde_json::json!(record.body.get("detail").unwrap()),
+        serde_json::json!({"x":null,"y":"last"})
     );
     assert_eq!(record.body.get("a").unwrap(), false);
     let line = std::str::from_utf8(&bytes).unwrap();
@@ -1189,11 +1193,13 @@ fn nested_and_duplicate_fields_have_one_json_representation() {
 
 #[test]
 fn collected_fields_keep_the_last_value_in_source_order() {
-    let body = Body::from([("id", 1.into()), ("id", 2.into()), ("ok", true.into())]);
+    let mut body = Body::from([("id", 1.into()), ("id", 2.into()), ("ok", true.into())]);
     assert_eq!(
         serde_json::to_string(&body).unwrap(),
         r#"{"id":2,"ok":true}"#
     );
+    assert_eq!(body.remove("id"), Some(2.into()));
+    assert!(!body.contains_key("id"));
 
     let names: Vec<_> = (0..64).map(|i| format!("k{i}")).collect();
     let mut fields = Vec::new();
@@ -1224,8 +1230,11 @@ fn owned_and_serialized_fields_preserve_large_nested_values() {
         owned = payload.clone()
     );
     let event = memory.take().pop().unwrap();
-    assert_eq!(event.body.get("borrowed").unwrap(), &payload);
-    assert_eq!(event.body.get("owned").unwrap(), &payload);
+    assert_eq!(
+        serde_json::json!(event.body.get("borrowed").unwrap()),
+        payload
+    );
+    assert_eq!(serde_json::json!(event.body.get("owned").unwrap()), payload);
 }
 
 #[test]

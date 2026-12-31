@@ -100,20 +100,18 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
         .into_iter::<Value>()
         .collect::<Result<Vec<_>, _>>()?;
     assert_eq!(rows.len(), 2);
-    let mut expected = memory.take();
-    expected[0].body.remove("missing");
-    let stats = expected[0]
-        .body
-        .get_mut("stats")
-        .unwrap()
+    let mut expected = serde_json::to_value(memory.take())?;
+    expected[0]["body"]
         .as_object_mut()
-        .unwrap();
+        .unwrap()
+        .remove("missing");
+    let stats = expected[0]["body"]["stats"].as_object_mut().unwrap();
     stats.remove("missing");
     stats.remove("empty");
     for row in &mut rows {
         let time: Timestamp = serde_json::from_value(row["time"].take())?;
         row["time"] = serde_json::to_value(time)?;
     }
-    assert_eq!(Value::Array(rows), serde_json::to_value(expected)?);
+    assert_eq!(Value::Array(rows), expected);
     Ok(())
 }

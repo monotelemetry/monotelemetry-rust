@@ -2420,8 +2420,10 @@ dependencies = [
  "scopes",
  "serde",
  "serde_json",
+ "smol_str",
  "tokio",
  "tokio-stream",
+ "tracecontext",
  "tracing",
 ]
 
@@ -2433,11 +2435,8 @@ dependencies = [
  "actix-service",
  "actix-web",
  "awc",
- "baggage",
  "monotelemetry",
- "monotelemetry-core",
  "pin-project-lite",
- "tracecontext",
 ]
 
 [[package]]
@@ -2486,6 +2485,7 @@ dependencies = [
  "serde",
  "serde_json",
  "smallvec",
+ "smol_str",
  "tracecontext",
 ]
 
@@ -2507,8 +2507,8 @@ version = "0.0.3"
 dependencies = [
  "log",
  "monotelemetry",
+ "monotelemetry-core",
  "monotelemetry-test",
- "serde_json",
 ]
 
 [[package]]
@@ -2550,7 +2550,6 @@ dependencies = [
  "http 1.6.0",
  "http-body",
  "monotelemetry",
- "monotelemetry-core",
  "pin-project-lite",
  "poem",
 ]
@@ -2573,12 +2572,10 @@ name = "monotelemetry-reqwest"
 version = "0.0.3"
 dependencies = [
  "async-trait",
- "baggage",
  "http 1.6.0",
- "monotelemetry-core",
+ "monotelemetry",
  "reqwest",
  "reqwest-middleware",
- "tracecontext",
 ]
 
 [[package]]
@@ -2627,16 +2624,13 @@ dependencies = [
 name = "monotelemetry-tower"
 version = "0.0.3"
 dependencies = [
- "baggage",
  "http 1.6.0",
  "http-body",
  "monotelemetry",
- "monotelemetry-core",
  "pin-project-lite",
  "tower",
  "tower-layer",
  "tower-service",
- "tracecontext",
 ]
 
 [[package]]
@@ -2645,6 +2639,7 @@ version = "0.0.3"
 dependencies = [
  "log",
  "monotelemetry",
+ "monotelemetry-core",
  "monotelemetry-log",
  "monotelemetry-test",
  "serde_json",
@@ -3665,6 +3660,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "smol_str"
+version = "0.3.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eeb7109d23f319619d4cc0de5464613c8b7b1a09db2774a58101459cf6be2f10"
+dependencies = [
+ "serde_core",
 ]
 
 [[package]]

@@ -19,7 +19,9 @@ use monotelemetry::Emitter;
 use monotelemetry::Event;
 use monotelemetry::Scope;
 use monotelemetry::Sink;
+use monotelemetry::event;
 use monotelemetry::event::Body;
+use monotelemetry::event::Value;
 use monotelemetry::propagation;
 use monotelemetry::sink::MapSink;
 use monotelemetry::sink::TraceIdSink;
@@ -39,7 +41,6 @@ use opentelemetry_sdk::logs::InMemoryLogExporter;
 use opentelemetry_sdk::logs::SdkLogRecord;
 use opentelemetry_sdk::logs::SdkLoggerProvider;
 use opentelemetry_sdk::trace::SdkTracerProvider;
-use serde_json::Value;
 
 fn capture(emit: impl FnOnce(&Scope)) -> Vec<SdkLogRecord> {
     let exporter = InMemoryLogExporter::default();
@@ -168,7 +169,7 @@ fn application_controls_a_shared_provider_across_scopes() {
             serde_json::json!({"primary":true,"count":3,"roles":["db"]}),
         );
     let (sink, provider) = OpenTelemetrySink::from_source(
-        &shop,
+        shop.as_ref(),
         SdkLoggerProvider::builder().with_batch_exporter(exporter.clone()),
     );
     let app = InstrumentationScope::builder("app")
@@ -613,7 +614,7 @@ fn direct_emission_uses_the_native_name_and_preserves_invalid_ids_and_large_inte
             .with("span_id", "22".repeat(8))
             .with("trace_flags", "01")
             .emit("db.pool", || {
-                Body::from([("total", u64::MAX.into()), ("missing", Value::Null)])
+                Body::from([("total", u64::MAX.into()), ("missing", Value::NULL)])
             });
         {
             let _scope = ctx.enter();
@@ -641,7 +642,10 @@ fn name_and_callsite_attributes_are_exported_verbatim() {
         let callsite = serde_json::json!({"file":"db.rs","line":10});
         ctx.with("monotelemetry.event.name", "context")
             .emit("db.pool", || {
-                Body::from([("event.name", "query".into()), ("callsite", callsite)])
+                Body::from([
+                    ("event.name", "query".into()),
+                    ("callsite", event::capture(&callsite)),
+                ])
             });
     });
     assert_eq!(records[0].event_name(), Some("db.pool"));

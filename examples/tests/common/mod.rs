@@ -25,7 +25,7 @@ pub fn collector(app: &EmitterBuilder, endpoint: &str) -> (OpenTelemetrySink, Sd
         .build()
         .unwrap();
     OpenTelemetrySink::from_source(
-        app,
+        app.as_ref(),
         SdkLoggerProvider::builder().with_batch_exporter(exporter),
     )
 }

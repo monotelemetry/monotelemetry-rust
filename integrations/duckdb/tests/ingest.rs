@@ -21,6 +21,7 @@ use monotelemetry::Event;
 use monotelemetry::Scope;
 use monotelemetry::Sink;
 use monotelemetry::event::Body;
+use monotelemetry::event::capture;
 use monotelemetry::sink::FilterSink;
 use monotelemetry_duckdb::DuckDBSink;
 use monotelemetry_duckdb::duckdb::Connection;
@@ -41,17 +42,18 @@ async fn preserves_typed_events_and_supports_field_queries() {
     let event = Event {
         time: 1773307800123456789,
         name: "comment.posted".into(),
-        source: serde_json::Map::from_iter([
-            ("service".into(), "comments".into()),
-            ("service_version".into(), "1.0".into()),
-            ("node".into(), stats.clone()),
-        ])
-        .into(),
+        source: [
+            ("service", "comments".into()),
+            ("service_version", "1.0".into()),
+            ("node", capture(&stats)),
+        ]
+        .into_iter()
+        .collect(),
         context: Scope::default()
             .with("user_id", "U1")
             .with("post_id", "P42")
             .context(),
-        body: Body::from([("mentions", 2.into()), ("stats", stats.clone())]),
+        body: Body::from([("mentions", 2.into()), ("stats", capture(&stats))]),
     };
     let emitter = Emitter::builder().sink(sink.clone()).build();
     sink.emit(event.clone());
