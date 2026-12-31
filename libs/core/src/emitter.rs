@@ -110,8 +110,8 @@ pub struct PendingEvent<'a> {
 impl PendingEvent<'_> {
     pub fn emit(
         self,
-        component: Option<Cow<'static, Json>>,
-        location: Option<Cow<'static, Json>>,
+        component: Option<Cow<'static, str>>,
+        location: Option<Cow<'static, str>>,
         body: impl FnOnce(&mut Source) -> Body,
         time: SystemTime,
     ) {
@@ -138,12 +138,10 @@ impl PendingEvent<'_> {
     #[inline(never)]
     pub fn emit_static<const N: usize>(
         self,
-        site: &'static OnceLock<(Json, Json)>,
         component: &'static str,
         location: &'static str,
         body: impl FnOnce() -> [(Cow<'static, str>, Json); N],
     ) {
-        let (component, location) = site.get_or_init(|| (component.into(), location.into()));
         self.emit(
             Some(Cow::Borrowed(component)),
             Some(Cow::Borrowed(location)),

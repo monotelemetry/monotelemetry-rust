@@ -27,7 +27,10 @@ fn main() {
     let emitter = Emitter::builder()
         .source("service", "api")
         .sink(FilterSink::by_event(TerminalSink::new(), |event| {
-            event.source.get_str("component") != Some("db::wire")
+            event
+                .source
+                .get("component")
+                .is_none_or(|v| v != "db::wire")
         }))
         .build();
     emitter.install().unwrap();

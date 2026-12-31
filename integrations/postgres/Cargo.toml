@@ -40,12 +40,12 @@ tls-rustls-ring-webpki = ["sqlx/tls-rustls-ring-webpki"]
 monotelemetry = { workspace = true }
 monotelemetry-batch = { workspace = true }
 pqb = { workspace = true }
-serde_json = { workspace = true }
 sqlx = { workspace = true }
 tokio = { workspace = true, features = ["rt", "time"] }
 
 [dev-dependencies]
 jiff = { workspace = true }
+serde_json = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]

@@ -101,14 +101,22 @@ impl log::Log for Translator {
         } else {
             target
         };
+        let component = match record.module_path_static() {
+            _ if component.is_empty() => None,
+            Some(path) if path == component => Some(path.into()),
+            _ => Some(component.to_owned().into()),
+        };
         let file = file.unwrap_or_default();
         let location = match line {
-            Some(line) => Some(Cow::Owned(format!("{file}:{line}").into())),
-            None if !file.is_empty() => Some(Cow::Owned(file.into())),
-            None => None,
+            Some(line) => Some(format!("{file}:{line}").into()),
+            None if file.is_empty() => None,
+            None => Some(match record.file_static() {
+                Some(path) => path.into(),
+                None => file.to_owned().into(),
+            }),
         };
         pending.emit(
-            (!component.is_empty()).then(|| Cow::Owned(component.into())),
+            component,
             location,
             |source| {
                 if let Some(key) = error_field

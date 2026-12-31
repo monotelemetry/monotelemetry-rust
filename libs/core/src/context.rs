@@ -94,6 +94,16 @@ impl Context {
         self.0.get(key)
     }
 
+    /// Checks whether a context key is present, including empty strings.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::Context;
+    /// assert!(Context::new().with("region", "").contains_key("region"));
+    /// ```
+    pub fn contains_key(&self, key: &str) -> bool {
+        self.get(key).is_some()
+    }
+
     /// Counts distinct context keys.
     ///
     /// ```rust

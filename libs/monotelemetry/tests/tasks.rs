@@ -100,7 +100,7 @@ async fn in_scope_captures_at_binding_even_when_spawned_elsewhere() {
     assert_eq!(events.len(), 2);
     for event in events {
         assert_eq!(event.context.get("comment_id"), Some("C9"));
-        assert_eq!(event.source.get_str("service").unwrap(), "notifications");
+        assert_eq!(event.source.get("service").unwrap(), "notifications");
     }
 }
 

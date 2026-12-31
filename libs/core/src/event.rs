@@ -26,6 +26,7 @@ use serde_json::Value as Json;
 use smallvec::SmallVec;
 
 use crate::Context;
+use crate::ValueRef;
 
 type InlineFields = [(Cow<'static, str>, Json); 4];
 
@@ -58,10 +59,10 @@ impl Body {
     /// # use monotelemetry_core::Body;
     /// let mut body = Body::default();
     /// body.insert("size_bytes".into(), 4096.into());
-    /// assert_eq!(body.get("size_bytes").unwrap(), 4096);
+    /// assert_eq!(body.get("size_bytes").unwrap().as_u64(), Some(4096));
     /// ```
-    pub fn get(&self, key: &str) -> Option<&Json> {
-        self.0.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+    pub fn get(&self, key: &str) -> Option<ValueRef<'_>> {
+        self.lookup(key).map(ValueRef::from)
     }
 
     /// Borrows a field for editing without creating a missing key.
@@ -89,7 +90,7 @@ impl Body {
     /// assert!(body.contains_key("checksum"));
     /// ```
     pub fn contains_key(&self, key: &str) -> bool {
-        self.get(key).is_some()
+        self.lookup(key).is_some()
     }
 
     /// Sets a field and returns its previous value, if any.
@@ -132,8 +133,8 @@ impl Body {
     /// let keys: Vec<_> = body.iter().map(|(key, _)| key).collect();
     /// assert_eq!(keys, ["size_bytes"]);
     /// ```
-    pub fn iter(&self) -> impl ExactSizeIterator<Item = (&str, &Json)> {
-        self.0.iter().map(|(k, v)| (k.as_ref(), v))
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = (&str, ValueRef<'_>)> {
+        self.0.iter().map(|(k, v)| (k.as_ref(), ValueRef::from(v)))
     }
 
     /// Borrows each value for editing while keeping the keys.
@@ -171,6 +172,10 @@ impl Body {
     /// ```
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    fn lookup(&self, key: &str) -> Option<&Json> {
+        self.0.iter().find(|(k, _)| k == key).map(|(_, v)| v)
     }
 }
 
@@ -220,7 +225,7 @@ impl PartialEq for Body {
 impl Index<&str> for Body {
     type Output = Json;
     fn index(&self, key: &str) -> &Json {
-        self.get(key).expect("missing body key")
+        self.lookup(key).expect("missing body key")
     }
 }
 
@@ -265,20 +270,20 @@ impl<K: Into<Cow<'static, str>>> FromIterator<(K, Json)> for Body {
 /// # use monotelemetry_core::Source;
 /// let mut source = Source::default();
 /// source.insert("service".into(), "uploads".into());
-/// assert_eq!(source.get_str("service"), Some("uploads"));
+/// assert_eq!(source.get("service").unwrap(), "uploads");
 /// ```
 #[derive(Debug, Clone, Default)]
 pub struct Source {
     fields: Arc<Map<String, Json>>,
-    component: Option<Cow<'static, Json>>,
-    location: Option<Cow<'static, Json>>,
+    component: Option<Cow<'static, str>>,
+    location: Option<Cow<'static, str>>,
 }
 
 impl Source {
     pub(crate) fn at(
         fields: &Arc<Map<String, Json>>,
-        component: Option<Cow<'static, Json>>,
-        location: Option<Cow<'static, Json>>,
+        component: Option<Cow<'static, str>>,
+        location: Option<Cow<'static, str>>,
     ) -> Self {
         Self {
             fields: fields.clone(),
@@ -293,26 +298,17 @@ impl Source {
     /// # use monotelemetry_core::Source;
     /// let mut source = Source::default();
     /// source.insert("node".into(), 42.into());
-    /// assert_eq!(source.get("node").unwrap(), 42);
+    /// assert_eq!(source.get("node").unwrap().as_u64(), Some(42));
     /// ```
-    pub fn get(&self, key: &str) -> Option<&Json> {
-        match key {
-            "component" if self.component.is_some() => self.component.as_deref(),
-            "code_location" if self.location.is_some() => self.location.as_deref(),
-            _ => self.fields.get(key),
+    pub fn get(&self, key: &str) -> Option<ValueRef<'_>> {
+        if let Some(value) = self.fields.get(key) {
+            return Some(ValueRef::from(value));
         }
-    }
-
-    /// Borrows a string field, returning `None` for missing or non-string values.
-    ///
-    /// ```rust
-    /// # use monotelemetry_core::Source;
-    /// let mut source = Source::default();
-    /// source.insert("service".into(), "uploads".into());
-    /// assert_eq!(source.get_str("service"), Some("uploads"));
-    /// ```
-    pub fn get_str(&self, key: &str) -> Option<&str> {
-        self.get(key)?.as_str()
+        match key {
+            "component" => self.component.as_ref().map(ValueRef::origin),
+            "code_location" => self.location.as_ref().map(ValueRef::origin),
+            _ => None,
+        }
     }
 
     /// Checks both configured and automatic fields.
@@ -335,12 +331,20 @@ impl Source {
     /// source.insert("service".into(), "uploads".into());
     /// assert_eq!(source.iter().next().unwrap().0, "service");
     /// ```
-    pub fn iter(&self) -> impl Iterator<Item = (&str, &Json)> {
+    pub fn iter(&self) -> impl Iterator<Item = (&str, ValueRef<'_>)> {
         self.fields
             .iter()
-            .map(|(k, v)| (k.as_str(), v))
-            .chain(self.component.as_deref().map(|v| ("component", v)))
-            .chain(self.location.as_deref().map(|v| ("code_location", v)))
+            .map(|(k, v)| (k.as_str(), ValueRef::from(v)))
+            .chain(
+                self.component
+                    .as_ref()
+                    .map(|v| ("component", ValueRef::origin(v))),
+            )
+            .chain(
+                self.location
+                    .as_ref()
+                    .map(|v| ("code_location", ValueRef::origin(v))),
+            )
     }
 
     /// Replaces a configured or automatic value and returns the old value. The new field counts as
@@ -375,15 +379,33 @@ impl Source {
             _ => None,
         };
         if let Some(value) = automatic {
-            return Some(value.into_owned());
+            return Some(Json::String(value.into_owned()));
         }
         Arc::make_mut(&mut self.fields).remove(key)
     }
 
-    fn len(&self) -> usize {
+    /// Counts configured and automatic fields.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::Source;
+    /// let mut source = Source::default();
+    /// source.insert("service".into(), "uploads".into());
+    /// assert_eq!(source.len(), 1);
+    /// ```
+    pub fn len(&self) -> usize {
         self.fields.len()
             + usize::from(self.component.is_some())
             + usize::from(self.location.is_some())
+    }
+
+    /// Checks whether the source has any fields.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::Source;
+    /// assert!(Source::default().is_empty());
+    /// ```
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 }
 
@@ -437,6 +459,40 @@ pub struct Event {
     pub source: Source,
     /// Shared fields captured when the event was emitted.
     pub context: Context,
+}
+
+#[doc(hidden)]
+pub fn estimated_size(event: &Event) -> usize {
+    fn heap(value: &Json) -> usize {
+        match value {
+            Json::String(text) => text.capacity(),
+            Json::Array(items) => {
+                items.capacity() * size_of::<Json>() + items.iter().map(heap).sum::<usize>()
+            }
+            Json::Object(map) => map
+                .iter()
+                .map(|(k, v)| size_of::<(String, Json)>() + k.capacity() + heap(v))
+                .sum(),
+            _ => 0,
+        }
+    }
+
+    let mut bytes = size_of::<Event>() + event.name.len();
+    for (key, value) in &event.body.0 {
+        bytes += size_of::<(String, Json)>() + key.len() + heap(value);
+    }
+    for (key, value) in event.source.fields.iter() {
+        bytes += size_of::<(String, Json)>() + key.len() + heap(value);
+    }
+    for field in [&event.source.component, &event.source.location] {
+        if let Some(Cow::Owned(value)) = field {
+            bytes += value.capacity();
+        }
+    }
+    for (key, value) in event.context.iter() {
+        bytes += key.len() + value.len() + size_of::<(String, String)>();
+    }
+    bytes
 }
 
 fn serialize_time<S: Serializer>(time: &i64, serializer: S) -> Result<S::Ok, S::Error> {

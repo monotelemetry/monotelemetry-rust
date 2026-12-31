@@ -26,6 +26,7 @@ use monotelemetry::__private::warn;
 use monotelemetry::Event;
 use monotelemetry::Scope;
 use monotelemetry::Sink;
+use monotelemetry::event::ValueRef;
 use monotelemetry::sink::Drain;
 pub use monotelemetry_batch::QueueConfig;
 pub use scopedb_client;
@@ -34,7 +35,6 @@ use scopedb_client::AppendOutcome;
 use scopedb_client::AppendStream;
 use scopedb_client::AppendTrySendError;
 use scopedb_client::Table;
-use serde_json::Map;
 use serde_json::Value as Json;
 use tokio::runtime::Builder;
 
@@ -161,14 +161,16 @@ impl Sink for ScopeDBSink {
         for value in row.body.values_mut() {
             encode_integers(value);
         }
-        if row.source.iter().any(|(_, value)| needs_encoding(value)) {
-            let mut fields = Map::new();
-            for (key, value) in row.source.iter() {
-                let mut value = value.clone();
+        let mut changes = Vec::new();
+        for (key, value) in row.source.iter() {
+            if needs_encoding(value) {
+                let mut value = Json::from(value);
                 encode_integers(&mut value);
-                fields.insert(key.to_owned(), value);
+                changes.push((key.to_owned(), value));
             }
-            row.source = fields.into();
+        }
+        for (key, value) in changes {
+            row.source.insert(key, value);
         }
         if let Err(error) = self.0.stream.try_send(&row) {
             report_rejection(error);
@@ -185,11 +187,11 @@ fn report_rejection(error: AppendTrySendError) {
     warn("ScopeDB", reason);
 }
 
-fn needs_encoding(value: &Json) -> bool {
+fn needs_encoding(value: ValueRef<'_>) -> bool {
     match value {
-        Json::Number(n) => n.is_u64() && !n.is_i64(),
-        Json::Array(values) => values.iter().any(needs_encoding),
-        Json::Object(fields) => fields.values().any(needs_encoding),
+        ValueRef::Number(n) => n.as_u64().is_some() && n.as_i64().is_none(),
+        ValueRef::Array(a) => a.iter().any(needs_encoding),
+        ValueRef::Object(o) => o.iter().any(|(_, v)| needs_encoding(v)),
         _ => false,
     }
 }

@@ -112,7 +112,7 @@ async fn reqwest_propagates_to_selected_poem_routes() {
     records.sort_by_key(|r| r.context.get("file_id").unwrap().to_owned());
     assert_eq!(records.len(), 2);
     for record in &records {
-        assert_eq!(record.source.get_str("service").unwrap(), "indexer");
+        assert_eq!(record.source.get("service").unwrap(), "indexer");
         assert_eq!(record.context.get("workspace_id"), Some("local"));
     }
     assert_eq!(records[0].context.get("owner"), Some("explicit"));

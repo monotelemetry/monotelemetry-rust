@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use log::Log as _;
@@ -528,7 +529,7 @@ fn native_events_and_captured_logs_use_the_same_fields() {
     assert_eq!(event.body(), Some(&AnyValue::from("queued")));
     assert_eq!(event.severity_number(), Some(Severity::Info));
     assert_eq!(event.severity_text(), Some("INFO"));
-    assert_eq!(event.target().unwrap().as_ref(), module_path!());
+    assert!(matches!(event.target(), Some(Cow::Borrowed(target)) if *target == module_path!()));
     assert!(group(event, "body").is_empty());
 }
 

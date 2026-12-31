@@ -47,7 +47,7 @@ fn delivers_on_interval_and_on_last_drop_without_a_runtime() {
     }
     let rows = received.recv_timeout(Duration::from_secs(5)).unwrap();
     assert_eq!(rows[0].name, "comment.posted");
-    assert_eq!(rows[0].source.get_str("service").unwrap(), "comments");
+    assert_eq!(rows[0].source.get("service").unwrap(), "comments");
     assert_eq!(rows[0].context.get("user_id"), Some("U7"));
     assert_eq!(rows[0].body["mentions"], 2);
     {

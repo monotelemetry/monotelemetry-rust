@@ -26,6 +26,7 @@ pub mod __private {
     pub use crate::emitter::Dispatch;
     pub use crate::emitter::EmitterHandle;
     pub use crate::emitter::PendingEvent;
+    pub use crate::event::estimated_size;
     pub use crate::scope::current_or_parent;
 }
 
@@ -42,3 +43,10 @@ pub use self::event::Source;
 
 mod scope;
 pub use self::scope::Scope;
+
+mod value;
+pub use self::value::ArrayRef;
+pub use self::value::NumberRef;
+pub use self::value::ObjectRef;
+pub use self::value::StrRef;
+pub use self::value::ValueRef;

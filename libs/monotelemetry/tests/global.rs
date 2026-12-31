@@ -85,7 +85,7 @@ async fn global_emitter_is_only_used_outside_explicit_scopes() {
         "shutdown",
     ]) {
         assert_eq!(event.name, name);
-        assert_eq!(event.source.get_str("service").unwrap(), "api");
+        assert_eq!(event.source.get("service").unwrap(), "api");
         assert_eq!(
             event.context.get("request_id"),
             (name == "request").then_some("q42")

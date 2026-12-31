@@ -56,8 +56,13 @@ pub mod emitter {
 
 /// The fields that make up an [`Event`].
 pub mod event {
+    pub use monotelemetry_core::ArrayRef;
     pub use monotelemetry_core::Body;
+    pub use monotelemetry_core::NumberRef;
+    pub use monotelemetry_core::ObjectRef;
     pub use monotelemetry_core::Source;
+    pub use monotelemetry_core::StrRef;
+    pub use monotelemetry_core::ValueRef;
 }
 
 /// Scope guards, scoped futures and incoming trace context.
@@ -80,7 +85,7 @@ mod input;
 
 #[doc(hidden)]
 pub mod __private {
-    pub type Callsite = std::sync::OnceLock<(serde_json::Value, serde_json::Value)>;
+    pub use monotelemetry_core::__private::estimated_size;
 
     pub use crate::diagnostic::warn;
     pub use crate::diagnostic::warn_with_detail;

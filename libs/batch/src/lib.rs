@@ -29,13 +29,13 @@ use flume::Receiver;
 use flume::RecvTimeoutError;
 use flume::Sender;
 use flume::TrySendError;
+use monotelemetry::__private::estimated_size;
 use monotelemetry::__private::warn;
 use monotelemetry::__private::warn_with_detail;
 use monotelemetry::Event;
 use monotelemetry::Scope;
 use monotelemetry::Sink;
 use monotelemetry::sink::Drain;
-use serde_json::Value as Json;
 
 /// A bounded background writer. Clones share the queue and its lifecycle.
 ///
@@ -189,31 +189,6 @@ impl Batch {
         })?;
         Ok(Self(state))
     }
-}
-
-fn estimated_size(event: &Event) -> usize {
-    fn heap(value: &Json) -> usize {
-        match value {
-            Json::String(text) => text.capacity(),
-            Json::Array(items) => {
-                items.capacity() * size_of::<Json>() + items.iter().map(heap).sum::<usize>()
-            }
-            Json::Object(map) => map
-                .iter()
-                .map(|(k, v)| size_of::<(String, Json)>() + k.capacity() + heap(v))
-                .sum(),
-            _ => 0,
-        }
-    }
-
-    let mut bytes = size_of::<Event>() + event.name.len();
-    for (key, value) in event.body.iter().chain(event.source.iter()) {
-        bytes += size_of::<(String, Json)>() + key.len() + heap(value);
-    }
-    for (key, value) in event.context.iter() {
-        bytes += key.len() + value.len() + size_of::<(String, String)>();
-    }
-    bytes
 }
 
 impl Sink for Batch {

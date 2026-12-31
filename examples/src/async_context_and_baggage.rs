@@ -44,7 +44,7 @@ async fn main() {
     let events = output.take();
     assert_eq!(events.len(), 3);
     assert_eq!(events[0].name, "query.started");
-    assert_eq!(events[1].source.get_str("service").unwrap(), "worker");
+    assert_eq!(events[1].source.get("service").unwrap(), "worker");
     assert_eq!(events[1].context.get("query_id"), Some("q42"));
     assert_eq!(events[1].context.get("partition_id"), Some("scan-7"));
     assert_eq!(events[1].context.get("session_id"), Some("s7"));

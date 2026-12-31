@@ -28,6 +28,7 @@ use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
 use monotelemetry::Sink;
 use monotelemetry::event::Body;
+use monotelemetry::event::ValueRef;
 use monotelemetry::sink::FilterSink;
 use monotelemetry::sink::JsonSink;
 use monotelemetry::sink::MapSink;
@@ -137,7 +138,7 @@ fn emitter_binding_tracks_live_context_while_a_snapshot_keeps_its_own() {
         ("app", Some("U7")),
         ("audit", None),
     ]) {
-        assert_eq!(event.source.get_str("service").unwrap(), service);
+        assert_eq!(event.source.get("service").unwrap(), service);
         assert_eq!(event.context.get("user_id"), user);
     }
 }
@@ -207,7 +208,7 @@ fn event_filters_run_once_after_name_selection() {
             FilterSink::by_name(kept.clone(), |name| name == "query"),
             move |event| {
                 seen.emit(event.clone());
-                event.source.get_str("service") == Some("db")
+                event.source.get("service").is_some_and(|v| v == "db")
                     && event.context.get("tenant") == Some("acme")
                     && matches!(
                         event.body.get("status").and_then(|v| v.as_str()),
@@ -477,18 +478,18 @@ fn source_keys_include_automatic_fields_and_respect_redaction() {
         Some(module_path!().into())
     );
     assert_eq!(edited.remove("code_location"), Some(location.into()));
-    assert_eq!(edited.get("component"), Some(&Value::Null));
-    assert_eq!(edited.get_str("component"), None);
+    assert_eq!(edited.get("component"), Some(ValueRef::Null));
+    assert_eq!(edited.get("component").unwrap().as_str(), None);
     assert!(!edited.contains_key("code_location"));
     assert_eq!(
         edited.iter().collect::<Vec<_>>(),
-        [("component", &Value::Null)]
+        [("component", ValueRef::Null)]
     );
     assert_eq!(
         serde_json::to_value(edited).unwrap(),
         serde_json::json!({"component": null})
     );
-    assert_eq!(source.get_str("component"), Some(module_path!()));
+    assert_eq!(source.get("component").unwrap(), module_path!());
 }
 
 #[test]
@@ -518,21 +519,21 @@ fn configured_source_fields_take_precedence_over_the_callsite() {
     }
     let events = memory.take();
     let first = &events[0].source;
-    assert_eq!(first.get_str("component").unwrap(), "later");
+    assert_eq!(first.get("component").unwrap(), "later");
     assert_eq!(events[0].body["source"], "user");
     assert_eq!(events[0].body["component"], "cart");
     assert_eq!(events[0].body["code_location"], "east");
     assert_eq!(first, &events[1].source);
     assert_eq!(first, &events[2].source);
     assert_eq!(
-        events[2].source.get_str("code_location").unwrap(),
+        events[2].source.get("code_location").unwrap(),
         "fallback.rs:1"
     );
-    assert_eq!(events[2].source.get_str("component").unwrap(), "later");
+    assert_eq!(events[2].source.get("component").unwrap(), "later");
     assert_eq!(first.iter().count(), 5);
-    assert_eq!(first.get("node").unwrap(), 12);
-    assert_eq!(first.get_str("cloud_region").unwrap(), "us");
-    assert_eq!(first.get_str("service").unwrap(), "api");
+    assert_eq!(first.get("node").unwrap().as_u64(), Some(12));
+    assert_eq!(first.get("cloud_region").unwrap(), "us");
+    assert_eq!(first.get("service").unwrap(), "api");
 
     let app = Emitter::builder()
         .source("component", None::<u32>)
@@ -541,8 +542,8 @@ fn configured_source_fields_take_precedence_over_the_callsite() {
         .build();
     monotelemetry::event!(app, "query");
     let source = memory.take().pop().unwrap().source;
-    assert_eq!(source.get("component"), Some(&Value::Null));
-    assert_eq!(source.get_str("code_location"), Some(""));
+    assert_eq!(source.get("component"), Some(ValueRef::Null));
+    assert_eq!(source.get("code_location").unwrap(), "");
     assert_eq!(source.iter().count(), 2);
 }
 
@@ -562,9 +563,9 @@ fn source_fields_are_independent_of_baggage_limits() {
     assert!(event.context.is_empty());
     let source = event.source;
     assert_eq!(source.iter().count(), baggage::MAX_MEMBERS + 2);
-    assert_eq!(source.get_str("component").unwrap(), module_path!());
-    assert_eq!(source.get("k1").unwrap(), 1);
-    assert_eq!(source.get_str("code_location").unwrap(), "fallback");
+    assert_eq!(source.get("component").unwrap(), module_path!());
+    assert_eq!(source.get("k1").unwrap().as_u64(), Some(1));
+    assert_eq!(source.get("code_location").unwrap(), "fallback");
 }
 
 #[tokio::test]
@@ -595,11 +596,11 @@ async fn changing_the_emitter_preserves_the_current_request_and_restores_the_rou
     .in_scope(request.clone())
     .await;
     let query = db.take().pop().unwrap();
-    assert_eq!(query.source.get_str("service").unwrap(), "db");
+    assert_eq!(query.source.get("service").unwrap(), "db");
     assert_eq!(query.context.get("request"), Some("r42"));
     assert_eq!(query.context.get("shard"), Some("3"));
     let response = api.take().pop().unwrap();
-    assert_eq!(response.source.get_str("service").unwrap(), "api");
+    assert_eq!(response.source.get("service").unwrap(), "api");
     assert_eq!(response.context, request.context());
     assert!(storage.scope().context().is_empty());
 }
@@ -647,11 +648,11 @@ fn explicit_emitter_routes_one_event_and_preserves_the_current_context() {
     let upload = &events[1];
     assert_eq!(upload.name, "file.uploaded");
     assert_eq!(upload.context, request.context());
-    assert_eq!(upload.source.get_str("service").unwrap(), "audit");
-    assert_eq!(upload.source.get_str("component").unwrap(), module_path!());
+    assert_eq!(upload.source.get("service").unwrap(), "audit");
+    assert_eq!(upload.source.get("component").unwrap(), module_path!());
     assert_eq!(
-        upload.source.get_str("code_location").unwrap(),
-        format!("{}:{line}", file!())
+        upload.source.get("code_location").unwrap(),
+        format!("{}:{line}", file!()).as_str()
     );
     assert_eq!(upload.body["size_bytes"], 4096);
     assert_eq!(upload.body["emitter"], "client");
@@ -1007,8 +1008,8 @@ fn serialized_and_owned_events_preserve_the_same_types() {
     let records = memory.take();
     assert_eq!(Value::Array(lines), serde_json::to_value(&records).unwrap());
     let record = &records[0];
-    assert_eq!(record.source.get_str("service").unwrap(), "local");
-    assert_eq!(record.source.get_str("component").unwrap(), module_path!());
+    assert_eq!(record.source.get("service").unwrap(), "local");
+    assert_eq!(record.source.get("component").unwrap(), module_path!());
     assert_eq!(record.context.get("service"), Some("peer"));
     assert_eq!(record.body["service"], "body");
     assert_eq!(record.body["stats"]["rows"], u64::MAX);
@@ -1031,15 +1032,22 @@ fn owned_fields_preserve_types_and_source_order() {
 
     impl Sink for Inspect {
         fn emit(&self, event: Event) {
-            let http = event.body.get("http").unwrap();
+            let Some(ValueRef::Object(http)) = event.body.get("http") else {
+                panic!("missing HTTP fields")
+            };
             assert_eq!(http.get("status").unwrap().as_u64(), Some(201));
             assert_eq!(http.get("method").unwrap().as_str(), Some("GET"));
             assert_eq!(event.body["message"], "read orders");
             assert_eq!(event.body["stats"]["rows"], 42);
-            let items = event.body.get("items").unwrap().as_array().unwrap();
-            assert_eq!(items[0].get("id").unwrap().as_u64(), Some(3));
-            assert_eq!(items[1].as_bool(), Some(false));
-            assert!(items[2].is_null());
+            let Some(ValueRef::Array(items)) = event.body.get("items") else {
+                panic!("missing items")
+            };
+            let Some(ValueRef::Object(item)) = items.get(0) else {
+                panic!("missing item")
+            };
+            assert_eq!(item.get("id").unwrap().as_u64(), Some(3));
+            assert_eq!(items.get(1).unwrap().as_bool(), Some(false));
+            assert_eq!(items.get(2), Some(ValueRef::Null));
         }
     }
 
@@ -1335,14 +1343,14 @@ fn a_map_can_rewrite_all_fields_without_affecting_siblings() {
     let original = untouched.take().pop().unwrap();
     assert_eq!(original.name, "internal");
     assert_eq!(original.body["secret"], true);
-    assert_eq!(original.source.get_str("service").unwrap(), "internal");
+    assert_eq!(original.source.get("service").unwrap(), "internal");
     assert_eq!(original.context.get("redacted"), None);
     let event = changed.take().pop().unwrap();
     assert_eq!(event.time, 0);
     assert_eq!(event.name, "public");
     assert!(!event.body.contains_key("secret"));
     assert_eq!(event.body["data"], original.body["data"]);
-    assert_eq!(event.source.get_str("service").unwrap(), "external");
+    assert_eq!(event.source.get("service").unwrap(), "external");
     assert_eq!(event.context.get("redacted"), Some("yes"));
 }
 
@@ -1359,8 +1367,8 @@ fn field_names_and_callsite_survive_mapping_and_fanout() {
     for recorder in [first, last] {
         let event = recorder.take().pop().unwrap();
         assert_eq!(
-            event.source.get_str("code_location").unwrap(),
-            format!("{}:{line}", file!())
+            event.source.get("code_location").unwrap(),
+            format!("{}:{line}", file!()).as_str()
         );
         assert_eq!(event.body["user_id"], 1);
         assert_eq!(event.body["post.id"], 2);

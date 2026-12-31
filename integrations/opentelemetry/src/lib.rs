@@ -22,6 +22,7 @@ use monotelemetry::Context;
 use monotelemetry::Event;
 use monotelemetry::Scope;
 use monotelemetry::Sink;
+use monotelemetry::event::ValueRef;
 use monotelemetry::sink::Drain;
 pub use opentelemetry;
 use opentelemetry::InstrumentationScope;
@@ -131,7 +132,7 @@ impl<S: Sink> Sink for SpanContextSink<S> {
     }
 
     fn emit(&self, mut event: Event) {
-        if event.context.get("trace_id").is_none() || event.context.get("span_id").is_none() {
+        if !event.context.contains_key("trace_id") || !event.context.contains_key("span_id") {
             event.context = with_span_ids(
                 std::mem::take(&mut event.context),
                 event_context().span().span_context(),
@@ -242,12 +243,12 @@ const RESOURCE_KEYS: &[(&str, &str)] = &[
     ("k8s_container", "k8s.container.name"),
 ];
 
-fn resource_value(key: &str, value: &Value) -> Option<opentelemetry::Value> {
+fn resource_value(key: &str, value: ValueRef<'_>) -> Option<opentelemetry::Value> {
     match key {
         "process_id" | "process.pid" => {
             let pid = match value {
-                Value::Number(n) => n.as_i64()?,
-                Value::String(text) if text.bytes().all(|b| b.is_ascii_digit()) => {
+                ValueRef::Number(n) => n.as_i64()?,
+                ValueRef::Str(text) if text.bytes().all(|b| b.is_ascii_digit()) => {
                     text.parse().ok()?
                 }
                 _ => return None,
@@ -276,7 +277,7 @@ pub fn resource(source: &Map<String, Value>) -> Resource {
     for &(key, name) in RESOURCE_KEYS {
         for field in [name, key] {
             if let Some(value) = source.get(field)
-                && let Some(value) = resource_value(field, value)
+                && let Some(value) = resource_value(field, ValueRef::from(value))
             {
                 attributes.push(KeyValue::new(name, value));
                 break;
@@ -296,7 +297,7 @@ impl Sink for OpenTelemetrySink {
     fn emit(&self, event: Event) {
         let target = self.use_component
             && (event.body.contains_key("level") || event.body.contains_key("message"));
-        let error_field = event.source.get_str("error_field");
+        let error_field = event.source.get("error_field").and_then(ValueRef::as_str);
 
         let mut record = self.logger.create_log_record();
         let elapsed = std::time::Duration::from_nanos(event.time.unsigned_abs());
@@ -353,10 +354,9 @@ impl Sink for OpenTelemetrySink {
             {
                 continue;
             }
-            if let Value::String(text) = value {
-                set_source(&mut record, target, key, text);
-            } else {
-                record.add_attribute(format!("source.{key}"), any_value(value.clone()));
+            match value {
+                ValueRef::Str(text) => set_source(&mut record, target, key, text.into()),
+                _ => record.add_attribute(format!("source.{key}"), any_value(value.into())),
             }
         }
         let context = event_context();
@@ -385,9 +385,13 @@ impl Sink for OpenTelemetrySink {
     }
 }
 
-fn set_source(record: &mut impl LogRecord, target: bool, key: &str, value: &str) {
-    if target && key == "component" && !value.is_empty() {
-        record.set_target(value.to_owned());
+fn set_source(record: &mut impl LogRecord, target: bool, key: &str, mut value: Cow<'static, str>) {
+    if key == "component" {
+        if target && !value.is_empty() {
+            record.set_target(value);
+        } else {
+            record.add_attribute("source.component", value);
+        }
         return;
     }
     if key == "code_location"
@@ -400,11 +404,20 @@ fn set_source(record: &mut impl LogRecord, target: bool, key: &str, value: &str)
         && let Ok(line) = suffix.parse::<u32>()
         && line > 0
     {
-        record.add_attribute("code.file.path", file.to_owned());
+        let end = file.len();
+        match &mut value {
+            Cow::Borrowed(s) => *s = &s[..end],
+            Cow::Owned(s) => s.truncate(end),
+        }
+        record.add_attribute("code.file.path", value);
         record.add_attribute("code.line.number", i64::from(line));
         return;
     }
-    record.add_attribute(format!("source.{key}"), value.to_owned());
+    if key == "code_location" {
+        record.add_attribute("source.code_location", value);
+    } else {
+        record.add_attribute(format!("source.{key}"), value);
+    }
 }
 
 fn severity(text: &str) -> Option<(&'static str, Severity)> {

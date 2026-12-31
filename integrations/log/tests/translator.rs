@@ -71,7 +71,7 @@ fn typed_records_respect_native_severity_name_and_context() {
         log::trace!(target: "db::query", rows = 7, (key.as_str()) = "orders"; "executing");
     }
     let [event, query]: [Event; 2] = memory.take().try_into().unwrap();
-    assert_eq!(query.source.get_str("component").unwrap(), "db::query");
+    assert_eq!(query.source.get("component").unwrap(), "db::query");
     assert_eq!(query.body["level"], "trace");
     assert_eq!(query.body["table"], "orders");
     assert!(
@@ -81,15 +81,15 @@ fn typed_records_respect_native_severity_name_and_context() {
             .any(|(key, value)| matches!(key, Cow::Borrowed("rows")) && value == 7)
     );
     assert_eq!(event.name, "log");
-    assert_eq!(event.source.get_str("component").unwrap(), "db::pool");
+    assert_eq!(event.source.get("component").unwrap(), "db::pool");
     assert_eq!(event.body["level"], "warn");
     assert_eq!(event.context.get("request_id"), Some("req-42"));
-    assert_eq!(event.source.get_str("service").unwrap(), "api");
+    assert_eq!(event.source.get("service").unwrap(), "api");
     assert_eq!(event.body["n"], 42);
     assert_eq!(event.body["message"], "structured");
     assert_eq!(event.body["ok"], false);
     assert_eq!(event.body["details"][1], 3);
-    assert_eq!(event.source.get_str("code_location").unwrap(), "pool.rs:7");
+    assert_eq!(event.source.get("code_location").unwrap(), "pool.rs:7");
     assert!(!event.body.contains_key("target"));
     assert_eq!(event.body["code.file.path"], "shadowed.rs");
     assert_eq!(event.body["code.line.number"], 90);
@@ -114,17 +114,11 @@ fn file_and_line_are_independent() {
         );
     }
     let events = memory.take();
-    assert_eq!(
-        events[0].source.get_str("code_location").unwrap(),
-        "pool.rs"
-    );
-    assert_eq!(events[1].source.get_str("code_location").unwrap(), ":7");
+    assert_eq!(events[0].source.get("code_location").unwrap(), "pool.rs");
+    assert_eq!(events[1].source.get("code_location").unwrap(), ":7");
     assert!(!events[2].source.contains_key("code_location"));
     assert!(!events[2].source.contains_key("component"));
-    assert_eq!(
-        events[3].source.get_str("component").unwrap(),
-        "worker::pool"
-    );
+    assert_eq!(events[3].source.get("component").unwrap(), "worker::pool");
     assert_eq!(events[2].body["code.file.path"], "driver.rs");
 }
 
@@ -214,7 +208,7 @@ fn filtering_and_formatting_cannot_emit_additional_events() {
     let emitter = Emitter::builder()
         .sink(FilterSink::by_event(memory.clone(), |event| {
             monotelemetry::event!("filtering");
-            event.source.get_str("component") != Some("ignored")
+            event.source.get("component").is_none_or(|v| v != "ignored")
         }))
         .build();
     {
@@ -230,7 +224,7 @@ fn filtering_and_formatting_cannot_emit_additional_events() {
     assert_eq!(events.len(), 2);
     assert_eq!(probe.0.get(), 4);
     assert_eq!(events[0].name, "log");
-    assert_eq!(events[0].source.get_str("component").unwrap(), "db::pool");
+    assert_eq!(events[0].source.get("component").unwrap(), "db::pool");
     assert_eq!(events[0].body["message"], "pool ready");
     assert_eq!(events[0].body["status"], "ready");
     assert_eq!(events[1].name, "done");
@@ -255,7 +249,7 @@ fn explicit_empty_values_block_log_defaults() {
     }
     let [first, second]: [Event; 2] = memory.take().try_into().unwrap();
     assert_eq!(first.body.len(), 2);
-    assert!(first.body["level"].is_null());
+    assert_eq!(first.body["level"], serde_json::Value::Null);
     assert_eq!(first.body["message"], false);
     assert_eq!(second.body.len(), 2);
     assert_eq!(second.body["level"], 0);

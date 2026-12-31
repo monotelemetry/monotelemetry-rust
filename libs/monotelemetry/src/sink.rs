@@ -79,8 +79,8 @@ impl<S: Sink> Sink for TraceIdSink<S> {
     }
 
     fn emit(&self, mut event: Event) {
-        if event.context.get("span_id").is_none()
-            && event.context.get("trace_id").is_none()
+        if !event.context.contains_key("span_id")
+            && !event.context.contains_key("trace_id")
             && let Some(trace) = Scope::current().trace_context()
         {
             event.context = std::mem::take(&mut event.context).with("trace_id", trace.trace_id());
@@ -180,7 +180,7 @@ impl<S: Sink, F: Fn(&Event) -> bool + Send + Sync + 'static> Sink for FilterSink
     }
 }
 
-/// Transforms an owned event for one output. Sibling outputs receive the original event.
+/// Transforms an event for one output. Sibling outputs receive the original event.
 ///
 /// ```rust
 /// use monotelemetry::sink::MapSink;
@@ -369,25 +369,18 @@ impl TerminalSink {
         write_label(line, &event.name);
         line.extend_from_slice(reset.as_bytes());
 
-        let write_key = |line: &mut Vec<u8>, name: &str| {
+        let source = self
+            .show_source
+            .then(|| event.source.iter())
+            .into_iter()
+            .flatten();
+        let context = event.context.iter().map(|(key, value)| (key, value.into()));
+        for (key, value) in event.body.iter().chain(source).chain(context) {
             let _ = write!(line, " {dim}");
-            write_label(line, name);
+            write_label(line, key);
             line.push(b'=');
             line.extend_from_slice(reset.as_bytes());
-        };
-        for (key, value) in event.body.iter() {
-            write_key(line, key);
-            let _ = serde_json::to_writer(&mut *line, value);
-        }
-        if self.show_source {
-            for (key, value) in event.source.iter() {
-                write_key(line, key);
-                let _ = serde_json::to_writer(&mut *line, value);
-            }
-        }
-        for (key, value) in event.context.iter() {
-            write_key(line, key);
-            let _ = serde_json::to_writer(&mut *line, value);
+            let _ = serde_json::to_writer(&mut *line, &value);
         }
         line.push(b'\n');
     }

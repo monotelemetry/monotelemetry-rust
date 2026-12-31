@@ -61,7 +61,7 @@ fn sinks_can_exclude_specific_levels_without_losing_unleveled_events() {
         assert_eq!(event.body["level"], level);
     }
     assert_eq!(events[5].name, "failed");
-    assert_eq!(events[5].source.get_str("component").unwrap(), "game");
+    assert_eq!(events[5].source.get("component").unwrap(), "game");
     assert_eq!(events[5].body["level"], 42);
     assert_eq!(events[5].body["message"], "no moves");
     assert_eq!(events[6].name, "order.paid");
@@ -107,7 +107,10 @@ fn the_translator_does_not_filter_sibling_layers() {
         .sink(FilterSink::by_event(
             FilterSink::by_name(memory.clone(), |name| name == "log"),
             |event| {
-                event.source.get_str("component") == Some("db::pool")
+                event
+                    .source
+                    .get("component")
+                    .is_some_and(|v| v == "db::pool")
                     && matches!(
                         event.body.get("level").and_then(|v| v.as_str()),
                         Some("info")
@@ -138,7 +141,7 @@ fn the_translator_does_not_filter_sibling_layers() {
         let events = memory.take();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].name, "log");
-        assert_eq!(events[0].source.get_str("component").unwrap(), "db::pool");
+        assert_eq!(events[0].source.get("component").unwrap(), "db::pool");
         assert_eq!(events[0].body["user_id"], 42);
         assert!(!events[0].body.contains_key("request_id"));
     };
@@ -183,14 +186,15 @@ fn explicit_names_and_raw_targets_are_independent() {
     assert!(
         events[..4]
             .iter()
-            .all(|e| e.source.get_str("component") == Some("sqlx::pool"))
+            .all(|e| e.source.get("component").is_some_and(|v| v == "sqlx::pool"))
     );
-    assert_eq!(events[4].source.get_str("component").unwrap(), "unrelated");
+    assert_eq!(events[4].source.get("component").unwrap(), "unrelated");
     assert_eq!(events[1].body["duration_ms"], 12);
     assert!(
         events[0]
             .source
-            .get_str("code_location")
+            .get("code_location")
+            .and_then(|v| v.as_str())
             .unwrap()
             .starts_with(concat!(file!(), ":"))
     );
@@ -381,10 +385,7 @@ fn suppressed_span_updates_clear_stale_values_without_formatting() {
     assert_eq!(events[1].body["attributes"]["keep"], "yes");
     assert!(events[1].body["attributes"].get("order").is_none());
     assert_eq!(events[0].name, "log");
-    assert_eq!(
-        events[0].source.get_str("component").unwrap(),
-        "shop::orders"
-    );
+    assert_eq!(events[0].source.get("component").unwrap(), "shop::orders");
     assert_eq!(events[0].body["keep"], "yes");
     assert!(!events[0].body.contains_key("order"));
 }

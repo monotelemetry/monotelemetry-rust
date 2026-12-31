@@ -169,12 +169,13 @@ impl Visit for Recorded {
     }
 }
 
-fn emit_record(
+fn emit_record<'a>(
     pending: PendingEvent<'_>,
     time: SystemTime,
-    meta: &Metadata<'_>,
+    meta: &Metadata<'a>,
+    capture: impl Fn(&'a str) -> Cow<'static, str>,
     body: Body,
-    error_field: Option<&str>,
+    error_field: Option<&'static str>,
 ) {
     let (target, module) = (meta.target(), meta.module_path());
     let (file, line) = (meta.file(), meta.line());
@@ -185,12 +186,15 @@ fn emit_record(
     };
     let file = file.unwrap_or_default();
     let location = match line {
-        Some(line) => Some(Cow::Owned(format!("{file}:{line}").into())),
-        None if !file.is_empty() => Some(Cow::Owned(file.into())),
+        Some(line) => Some(match generated_location(meta) {
+            Some((location, digits)) if !digits.starts_with(['+', '0']) => location.into(),
+            _ => format!("{file}:{line}").into(),
+        }),
+        None if !file.is_empty() => Some(capture(file)),
         None => None,
     };
     pending.emit(
-        (!component.is_empty()).then(|| Cow::Owned(component.into())),
+        (!component.is_empty()).then(|| capture(component)),
         location,
         |source| {
             if let Some(key) = error_field
@@ -321,7 +325,14 @@ where
             .and_then(WeakDispatch::upgrade)
             .unwrap_or_else(Dispatch::none);
         let _guard = ClosingSpanGuard(CLOSING_SPAN.replace(Some((id, dispatch))));
-        emit_record(pending, active.time, span.metadata(), body, None);
+        emit_record(
+            pending,
+            active.time,
+            span.metadata(),
+            Cow::Borrowed,
+            body,
+            None,
+        );
     }
 
     fn on_record(&self, id: &span::Id, values: &span::Record<'_>, ctx: layer::Context<'_, S>) {
@@ -388,20 +399,20 @@ where
             .entry("level")
             .or_insert_with(|| meta.level().as_str().to_ascii_lowercase().into());
         let error = fields.error.filter(|key| fields.values.contains_key(key));
-        emit_record(
-            pending,
-            SystemTime::now(),
-            meta,
-            fields.values.into_iter().collect(),
-            error,
-        );
+        let time = SystemTime::now();
+        let body = fields.values.into_iter().collect();
+        if let Some(meta) = normalized {
+            emit_record(pending, time, &meta, |s| s.to_owned().into(), body, error);
+        } else {
+            emit_record(pending, time, event.metadata(), Cow::Borrowed, body, error);
+        }
     }
 }
 
 fn event_name(meta: &Metadata<'_>) -> &'static str {
     let name = meta.name();
     if name.is_empty()
-        || is_generated_event_name(name, meta)
+        || generated_location(meta).is_some()
         || meta.callsite() == meta.as_log().as_trace().callsite()
     {
         return "log";
@@ -409,15 +420,8 @@ fn event_name(meta: &Metadata<'_>) -> &'static str {
     name
 }
 
-fn is_generated_event_name(name: &str, meta: &Metadata<'_>) -> bool {
-    let Some(rest) = name.strip_prefix("event ") else {
-        return false;
-    };
-    let (Some(file), Some(line)) = (meta.file(), meta.line()) else {
-        return false;
-    };
-    let Some(line_str) = rest.strip_prefix(file).and_then(|s| s.strip_prefix(':')) else {
-        return false;
-    };
-    !line_str.is_empty() && line_str.parse::<u32>().ok() == Some(line)
+fn generated_location(meta: &Metadata<'_>) -> Option<(&'static str, &'static str)> {
+    let location = meta.name().strip_prefix("event ")?;
+    let line = location.strip_prefix(meta.file()?)?.strip_prefix(':')?;
+    (line.parse::<u32>().ok()? == meta.line()?).then_some((location, line))
 }

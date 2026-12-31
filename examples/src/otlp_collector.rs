@@ -219,7 +219,11 @@ async fn main() {
     events.sort_by_key(|event| event.time);
     let mut saw_reqwest = false;
     for (event, record) in events.iter().zip(&records) {
-        let component = event.source.get_str("component").unwrap();
+        let component = event
+            .source
+            .get("component")
+            .and_then(|v| v.as_str())
+            .unwrap();
         saw_reqwest |= component.starts_with("reqwest::");
         assert_eq!(record.event_name, event.name);
         assert_eq!(i128::from(record.time_unix_nano), i128::from(event.time));
@@ -295,10 +299,11 @@ async fn main() {
         } else {
             module_path!()
         };
-        assert_eq!(events[i].source.get_str("component").unwrap(), component);
+        assert_eq!(events[i].source.get("component").unwrap(), component);
         let line = events[i]
             .source
-            .get_str("code_location")
+            .get("code_location")
+            .and_then(|v| v.as_str())
             .unwrap()
             .strip_prefix(concat!(file!(), ":"))
             .unwrap()
@@ -324,7 +329,7 @@ async fn main() {
         );
         assert!(record.span_id.is_empty());
         assert_eq!(events[i].name, name);
-        assert_eq!(events[i].source.get_str("service").unwrap(), "ingest");
+        assert_eq!(events[i].source.get("service").unwrap(), "ingest");
         println!("{record:?}");
     }
 }

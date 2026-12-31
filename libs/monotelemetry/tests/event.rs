@@ -12,11 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::borrow::Cow;
+
 use monotelemetry::Emitter;
 use monotelemetry::ScopedExt;
 use monotelemetry::event;
 use monotelemetry::event::Body;
+use monotelemetry::event::ValueRef;
 use monotelemetry::sink::FilterSink;
+use monotelemetry::sink::MapSink;
 use monotelemetry_test::Recorder;
 use serde::Serialize;
 use serde_json::json;
@@ -98,6 +102,65 @@ fn capture_moves_strings_and_json_and_borrows_serializable_objects() {
         json!(body),
         json!({"name": "orders", "path": "uploads/42", "stats": {"rows": stats.rows}, "plan": {"steps": ["scan", "limit"]}})
     );
+}
+
+#[test]
+fn filters_and_queued_outputs_share_the_same_field_model() {
+    let original = Recorder::default();
+    let edited = Recorder::default();
+    let app = Emitter::builder()
+        .source("service", "uploads")
+        .sink(MapSink::new(edited.clone(), |mut event| {
+            *event.body.get_mut("path").unwrap() = "redacted".into();
+            event
+        }))
+        .sink(FilterSink::by_event(original.clone(), |event| {
+            event.body.get("path").and_then(ValueRef::as_str) == Some("uploads/42")
+        }))
+        .build();
+    let mut path = String::from("uploads/42");
+    {
+        let _guard = app.scope().with("tenant", "acme").enter();
+        event!("upload", path = &path, label = path.as_str());
+    }
+    path.clear();
+    let event = original.take().pop().unwrap();
+    assert_eq!(event.context.get("tenant"), Some("acme"));
+    let mut keys = Vec::new();
+    for (key, value) in event
+        .body
+        .iter()
+        .chain(event.source.iter())
+        .chain(event.context.iter().map(|(key, value)| (key, value.into())))
+    {
+        let ValueRef::Str(text) = value else {
+            panic!("unexpected value for {key}")
+        };
+        let queued: Cow<'static, str> = text.into();
+        assert_eq!(queued, text.as_str(), "{key}");
+        if matches!(key, "component" | "code_location") {
+            assert!(matches!(queued, Cow::Borrowed(_)), "{key}");
+            assert_eq!(queued.as_ptr(), text.as_ptr(), "{key}");
+            assert_eq!(event.source.get(key), Some(value));
+        } else {
+            assert!(matches!(queued, Cow::Owned(_)), "{key}");
+        }
+        keys.push(key);
+    }
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "code_location",
+            "component",
+            "label",
+            "path",
+            "service",
+            "tenant"
+        ]
+    );
+    assert_eq!(event.body.get("path").unwrap(), "uploads/42");
+    assert_eq!(edited.take()[0].body["path"], "redacted");
 }
 
 #[test]

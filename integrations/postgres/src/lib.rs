@@ -23,12 +23,12 @@ use std::time::Duration;
 use monotelemetry::__private::warn;
 use monotelemetry::Event;
 use monotelemetry::Sink;
+use monotelemetry::event::ValueRef;
 use monotelemetry::sink::Drain;
 use monotelemetry_batch::Batch;
 pub use monotelemetry_batch::QueueConfig;
 use monotelemetry_batch::write_error;
 use pqb::query::Insert;
-use serde_json::Value;
 pub use sqlx;
 use sqlx::AssertSqlSafe;
 use sqlx::PgPool;
@@ -149,10 +149,8 @@ impl Sink for PostgresSink {
             || event
                 .context
                 .iter()
-                .any(|(key, value)| key.contains('\0') || value.contains('\0'))
-            || event
-                .body
-                .iter()
+                .map(|(key, value)| (key, ValueRef::from(value)))
+                .chain(event.body.iter())
                 .chain(event.source.iter())
                 .any(|(key, value)| key.contains('\0') || has_nul(value))
         {
@@ -166,11 +164,11 @@ impl Sink for PostgresSink {
     }
 }
 
-fn has_nul(value: &Value) -> bool {
+fn has_nul(value: ValueRef<'_>) -> bool {
     match value {
-        Value::String(text) => text.contains('\0'),
-        Value::Array(items) => items.iter().any(has_nul),
-        Value::Object(fields) => fields
+        ValueRef::Str(text) => text.contains('\0'),
+        ValueRef::Array(items) => items.iter().any(has_nul),
+        ValueRef::Object(fields) => fields
             .iter()
             .any(|(key, value)| key.contains('\0') || has_nul(value)),
         _ => false,
