@@ -51,63 +51,38 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::registry::SpanRef;
 
-/// Capture `tracing` events and completed spans using the active MonoTelemetry emitter.
+/// Creates a layer to add to an existing subscriber. Its filter applies only to this layer.
 ///
 /// ```rust
-/// use monotelemetry_tracing::Translator;
+/// use tracing_subscriber::layer::SubscriberExt;
 ///
+/// let subscriber = tracing_subscriber::registry().with(monotelemetry_tracing::layer());
+/// tracing::subscriber::with_default(subscriber, || tracing::info!("upload accepted"));
+/// ```
+pub fn layer<S>() -> impl Layer<S>
+where
+    S: Subscriber + for<'a> LookupSpan<'a> + 'static,
+{
+    let layer = TranslationLayer::default();
+    let active = layer.active.clone();
+    layer.with_filter(dynamic_filter_fn(move |meta, _| enabled(meta, &active)))
+}
+
+/// Installs the translator on a global registry. Returns an error if a
+/// global subscriber already exists.
+///
+/// ```rust
 /// monotelemetry::init("uploads", monotelemetry::sink::TerminalSink::new()).unwrap();
-/// Translator::new().install().unwrap();
+/// monotelemetry_tracing::install().unwrap();
 /// tracing::info!(size_bytes = 4096, "upload accepted");
 /// ```
-#[derive(Clone, Copy, Default)]
-pub struct Translator;
-
-impl Translator {
-    /// Creates a translator without installing a global subscriber.
-    ///
-    /// ```rust
-    /// let translator = monotelemetry_tracing::Translator::new();
-    /// translator.install().unwrap();
-    /// ```
-    pub const fn new() -> Self {
-        Self
-    }
-
-    /// Creates a layer to add to an existing subscriber. Its filter applies only to this layer.
-    ///
-    /// ```rust
-    /// use monotelemetry_tracing::Translator;
-    /// use tracing_subscriber::layer::SubscriberExt;
-    ///
-    /// let subscriber = tracing_subscriber::registry().with(Translator::new().layer());
-    /// tracing::subscriber::with_default(subscriber, || tracing::info!("upload accepted"));
-    /// ```
-    pub fn layer<S>(self) -> impl Layer<S>
-    where
-        S: Subscriber + for<'a> LookupSpan<'a> + 'static,
-    {
-        let layer = TranslationLayer::default();
-        let active = layer.active.clone();
-        layer.with_filter(dynamic_filter_fn(move |meta, _| enabled(meta, &active)))
-    }
-
-    /// Installs this translator on a global registry. Returns an error if a
-    /// global subscriber already exists.
-    ///
-    /// ```rust
-    /// monotelemetry::init("uploads", monotelemetry::sink::TerminalSink::new()).unwrap();
-    /// monotelemetry_tracing::Translator::new().install().unwrap();
-    /// tracing::info!(size_bytes = 4096, "upload accepted");
-    /// ```
-    pub fn install(self) -> Result<(), SetGlobalDefaultError> {
-        let layer = TranslationLayer::default();
-        let active = layer.active.clone();
-        let subscriber = tracing_subscriber::registry()
-            .with(layer)
-            .with(dynamic_filter_fn(move |meta, _| enabled(meta, &active)));
-        tracing_core::dispatcher::set_global_default(Dispatch::new(subscriber))
-    }
+pub fn install() -> Result<(), SetGlobalDefaultError> {
+    let layer = TranslationLayer::default();
+    let active = layer.active.clone();
+    let subscriber = tracing_subscriber::registry()
+        .with(layer)
+        .with(dynamic_filter_fn(move |meta, _| enabled(meta, &active)));
+    tracing_core::dispatcher::set_global_default(Dispatch::new(subscriber))
 }
 
 fn enabled(meta: &Metadata<'_>, active: &AtomicUsize) -> bool {
@@ -183,14 +158,14 @@ impl Visit for Recorded {
     }
 
     fn record_error(&mut self, field: &Field, value: &(dyn std::error::Error + 'static)) {
-        self.insert(field, to_json(&format_args!("{value}")));
+        self.insert(field, value.to_string().into());
         if self.error.is_none() {
             self.error = Some(field.name());
         }
     }
 
     fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
-        self.insert(field, to_json(&format_args!("{value:?}")));
+        self.insert(field, format!("{value:?}").into());
     }
 }
 
@@ -210,12 +185,12 @@ fn emit_record(
     };
     let file = file.unwrap_or_default();
     let location = match line {
-        Some(line) => Some(Cow::Owned(format!("{file}:{line}"))),
-        None if !file.is_empty() => Some(Cow::Owned(file.to_owned())),
+        Some(line) => Some(Cow::Owned(format!("{file}:{line}").into())),
+        None if !file.is_empty() => Some(Cow::Owned(file.into())),
         None => None,
     };
     pending.emit(
-        (!component.is_empty()).then(|| component.to_owned().into()),
+        (!component.is_empty()).then(|| Cow::Owned(component.into())),
         location,
         |source| {
             if let Some(key) = error_field

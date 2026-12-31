@@ -17,7 +17,7 @@ use std::env;
 use baggage::Baggage;
 use jiff::Timestamp;
 use monotelemetry::Emitter;
-use monotelemetry::sink::SinkExt as _;
+use monotelemetry::Sink as _;
 use monotelemetry_scopedb::ScopeDBSink;
 use monotelemetry_scopedb::scopedb_client::Client;
 use monotelemetry_scopedb::scopedb_client::Value;
@@ -39,8 +39,8 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
             .sink(sink.clone())
             .build()
     };
-    monotelemetry_log::Translator::new().install()?;
-    monotelemetry_tracing::Translator::new().install()?;
+    monotelemetry_log::install()?;
+    monotelemetry_tracing::install()?;
     let run_id = Timestamp::now().as_nanosecond().to_string();
     let comments = emitter("comments")
         .scope()

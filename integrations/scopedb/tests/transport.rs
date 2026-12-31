@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use monotelemetry::Emitter;
 use monotelemetry::Scope;
-use monotelemetry::sink::SinkExt as _;
+use monotelemetry::Sink as _;
 use monotelemetry_scopedb::ScopeDBSink;
 use monotelemetry_scopedb::scopedb_client::Client;
 use tokio::net::TcpListener;
@@ -29,8 +29,8 @@ async fn global_translators_do_not_recapture_the_transport() {
         .build()
         .unwrap();
     let sink = ScopeDBSink::new(client.table("events")).unwrap();
-    monotelemetry_log::Translator::new().install().unwrap();
-    monotelemetry_tracing::Translator::new().install().unwrap();
+    monotelemetry_log::install().unwrap();
+    monotelemetry_tracing::install().unwrap();
     Emitter::builder()
         .sink(sink.clone())
         .build()

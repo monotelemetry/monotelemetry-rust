@@ -27,7 +27,6 @@ use crate::Event;
 use crate::Scope;
 use crate::Sink;
 pub use crate::delivery::Drain;
-pub use crate::delivery::SinkExt;
 use crate::diagnostic::warn;
 use crate::diagnostic::warn_with_detail;
 
@@ -49,9 +48,12 @@ fn with_buffer(write: impl FnOnce(&mut Vec<u8>)) {
 /// Other outputs keep the original event.
 ///
 /// ```rust
-/// # use monotelemetry::{Sink, sink::TraceIdSink};
-/// fn routes(local: impl Sink, remote: impl Sink) -> impl Sink {
-///     (local, TraceIdSink::new(remote))
+/// # use monotelemetry::{Emitter, Sink, sink::TraceIdSink};
+/// fn routes(local: impl Sink, remote: impl Sink) -> Emitter {
+///     Emitter::builder()
+///         .sink(local)
+///         .sink(TraceIdSink::new(remote))
+///         .build()
 /// }
 /// ```
 #[derive(Clone, Debug)]
@@ -362,8 +364,7 @@ impl TerminalSink {
         } else {
             ("", "", "")
         };
-        let time = Timestamp::from_nanosecond(i128::from(event.time))
-            .expect("i64 nanoseconds fit in a timestamp");
+        let time = Timestamp::from_nanosecond(i128::from(event.time)).unwrap();
         let _ = write!(line, "{dim}{time:.3}{reset} {accent}");
         write_label(line, &event.name);
         line.extend_from_slice(reset.as_bytes());
@@ -379,13 +380,9 @@ impl TerminalSink {
             let _ = serde_json::to_writer(&mut *line, value);
         }
         if self.show_source {
-            for (key, value) in event.source.configured_fields() {
+            for (key, value) in event.source.iter() {
                 write_key(line, key);
                 let _ = serde_json::to_writer(&mut *line, value);
-            }
-            for (key, value) in event.source.callsite() {
-                write_key(line, key);
-                let _ = serde_json::to_writer(&mut *line, value.as_ref());
             }
         }
         for (key, value) in event.context.iter() {

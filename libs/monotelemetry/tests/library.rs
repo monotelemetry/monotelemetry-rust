@@ -18,7 +18,6 @@ use monotelemetry_test::Recorder;
 
 mod library {
     use monotelemetry_core::Body;
-    use monotelemetry_core::Context;
     use monotelemetry_core::Scope;
 
     pub fn record() {
@@ -26,7 +25,10 @@ mod library {
     }
 
     pub fn call(f: impl FnOnce()) {
-        let _guard = Context::current().with("operation", "lookup").bind();
+        let _guard = Scope::current()
+            .context()
+            .with("operation", "lookup")
+            .bind();
         record();
         f();
     }

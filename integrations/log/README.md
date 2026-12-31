@@ -9,11 +9,10 @@ cargo add monotelemetry monotelemetry-log log
 ```rust
 use monotelemetry::Scope;
 use monotelemetry::sink::TerminalSink;
-use monotelemetry_log::Translator;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     monotelemetry::init("uploads", TerminalSink::new())?;
-    Translator::new().install()?;
+    monotelemetry_log::install()?;
     let _file = Scope::current().with("file_id", "F42").enter();
     log::info!("upload accepted");
     Ok(())

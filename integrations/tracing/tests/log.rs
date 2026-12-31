@@ -16,7 +16,6 @@ use log::Log as _;
 use monotelemetry::Emitter;
 use monotelemetry::sink::FilterSink;
 use monotelemetry_test::Recorder;
-use monotelemetry_tracing::Translator;
 use tracing::Level;
 use tracing_log::LogTracer;
 use tracing_subscriber::layer::SubscriberExt as _;
@@ -27,8 +26,8 @@ fn log_records_have_the_same_name_and_fields_through_either_route() {
     let emitter = Emitter::builder()
         .sink(FilterSink::by_name(memory.clone(), |name| name == "log"))
         .build();
-    let subscriber = tracing_subscriber::registry().with(Translator::new().layer());
-    let direct = monotelemetry_log::Translator::new();
+    let subscriber = tracing_subscriber::registry().with(monotelemetry_tracing::layer());
+    let direct = monotelemetry_log::Translator;
     let forwarded = LogTracer::new();
     let record = log::Record::builder()
         .level(log::Level::Warn)
@@ -71,7 +70,7 @@ fn log_records_have_the_same_name_and_fields_through_either_route() {
 fn source_and_body_fields_are_independent_across_translators() {
     let memory = Recorder::default();
     let ctx = Emitter::builder().sink(memory.clone()).build().scope();
-    let subscriber = tracing_subscriber::registry().with(Translator::new().layer());
+    let subscriber = tracing_subscriber::registry().with(monotelemetry_tracing::layer());
     tracing::subscriber::with_default(subscriber, || {
         let _scope = ctx.enter();
         tracing::info!(
@@ -100,7 +99,7 @@ fn source_and_body_fields_are_independent_across_translators() {
             ("rows", log::kv::Value::from(12)),
             ("callsite", log::kv::Value::from("orders")),
         ];
-        monotelemetry_log::Translator::new().log(
+        monotelemetry_log::Translator.log(
             &log::Record::builder()
                 .level(log::Level::Info)
                 .target("db::pool")
@@ -138,8 +137,8 @@ fn probes_and_sink_order_do_not_change_event_filtering() {
     use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering;
 
-    let translator = monotelemetry_log::Translator::new();
-    let subscriber = tracing_subscriber::registry().with(Translator::new().layer());
+    let translator = monotelemetry_log::Translator;
+    let subscriber = tracing_subscriber::registry().with(monotelemetry_tracing::layer());
     tracing::subscriber::with_default(subscriber, || {
         for first in [true, false] {
             let kept = Recorder::default();
@@ -209,7 +208,7 @@ fn a_custom_sink_reads_the_same_scalar_types_from_all_three_sources() {
 
     let count = Arc::new(AtomicUsize::new(0));
     let emitter = Emitter::builder().sink(Check(count.clone())).build();
-    let subscriber = tracing_subscriber::registry().with(Translator::new().layer());
+    let subscriber = tracing_subscriber::registry().with(monotelemetry_tracing::layer());
     tracing::subscriber::with_default(subscriber, || {
         let _emitter = emitter.bind();
         monotelemetry::event!(
@@ -226,7 +225,7 @@ fn a_custom_sink_reads_the_same_scalar_types_from_all_three_sources() {
             ("cost", log::kv::Value::from(0.125)),
             ("status", log::kv::Value::from("ok")),
         ];
-        monotelemetry_log::Translator::new().log(
+        monotelemetry_log::Translator.log(
             &log::Record::builder()
                 .level(log::Level::Info)
                 .target("db::query")

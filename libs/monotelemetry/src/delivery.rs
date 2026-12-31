@@ -59,7 +59,7 @@ impl<'a> Drain<'a> {
         }
     }
 
-    async fn run(sink: &'a (impl Sink + ?Sized), shutdown: bool) {
+    pub(crate) async fn run(sink: &'a (impl Sink + ?Sized), shutdown: bool) {
         let mut drain = Self {
             shutdown,
             pending: Vec::new(),
@@ -140,15 +140,12 @@ pub trait Sink: Send + Sync + 'static {
     /// }
     /// ```
     fn drain<'a>(&'a self, _drain: &mut Drain<'a>) {}
-}
 
-/// Runs a single drain operation across a sink and all its children.
-pub trait SinkExt: Sink {
     /// Waits for pending writes while keeping buffered sinks open. Completion does not guarantee
     /// delivery.
     ///
     /// ```rust
-    /// # use monotelemetry::{Sink, sink::SinkExt};
+    /// # use monotelemetry::Sink;
     /// async fn checkpoint(output: &dyn Sink) {
     ///     output.flush().await;
     /// }
@@ -161,7 +158,7 @@ pub trait SinkExt: Sink {
     /// producers first. A separate flush is unnecessary. Completion does not guarantee delivery.
     ///
     /// ```rust
-    /// # use monotelemetry::{Sink, sink::SinkExt};
+    /// # use monotelemetry::Sink;
     /// async fn finish(output: &dyn Sink) {
     ///     output.shutdown().await;
     /// }
@@ -170,8 +167,6 @@ pub trait SinkExt: Sink {
         Box::pin(Drain::run(self, true))
     }
 }
-
-impl<T: Sink + ?Sized> SinkExt for T {}
 
 macro_rules! forward_sink {
     ($pointer:ident) => {
@@ -194,43 +189,24 @@ macro_rules! forward_sink {
 forward_sink!(Arc);
 forward_sink!(Box);
 
-fn fan_out<'a>(sinks: impl IntoIterator<Item = &'a dyn Sink>, event: Event) {
-    let mut last = None;
-    for sink in sinks {
-        if !sink.enabled(&event.name) {
-            continue;
-        }
-        if let Some(previous) = last.replace(sink) {
-            previous.emit(event.clone());
-        }
-    }
-    if let Some(sink) = last {
-        sink.emit(event);
-    }
-}
-
-impl<A: Sink, B: Sink> Sink for (A, B) {
-    fn enabled(&self, name: &str) -> bool {
-        self.0.enabled(name) || self.1.enabled(name)
-    }
-
-    fn emit(&self, event: Event) {
-        fan_out([&self.0 as &dyn Sink, &self.1], event);
-    }
-
-    fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
-        self.0.drain(drain);
-        self.1.drain(drain);
-    }
-}
-
 impl Sink for Vec<Box<dyn Sink>> {
     fn enabled(&self, name: &str) -> bool {
         self.iter().any(|sink| sink.enabled(name))
     }
 
     fn emit(&self, event: Event) {
-        fan_out(self.iter().map(Box::as_ref), event);
+        let mut last = None;
+        for sink in self {
+            if !sink.enabled(&event.name) {
+                continue;
+            }
+            if let Some(previous) = last.replace(sink) {
+                previous.emit(event.clone());
+            }
+        }
+        if let Some(sink) = last {
+            sink.emit(event);
+        }
     }
 
     fn drain<'a>(&'a self, drain: &mut Drain<'a>) {

@@ -24,7 +24,7 @@ use axum::http::StatusCode;
 use axum::http::Uri;
 use axum::routing::post;
 use monotelemetry::Emitter;
-use monotelemetry::sink::SinkExt as _;
+use monotelemetry::Sink as _;
 use monotelemetry_clickhouse::ClickHouseSink;
 use monotelemetry_clickhouse::clickhouse::Client;
 use monotelemetry_clickhouse::clickhouse::Compression;

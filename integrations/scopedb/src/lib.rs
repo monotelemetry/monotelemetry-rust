@@ -34,6 +34,7 @@ use scopedb_client::AppendOutcome;
 use scopedb_client::AppendStream;
 use scopedb_client::AppendTrySendError;
 use scopedb_client::Table;
+use serde_json::Map;
 use serde_json::Value as Json;
 use tokio::runtime::Builder;
 
@@ -160,10 +161,14 @@ impl Sink for ScopeDBSink {
         for value in row.body.values_mut() {
             encode_integers(value);
         }
-        if row.source.configured_fields().values().any(needs_encoding) {
-            for value in row.source.configured_values_mut() {
-                encode_integers(value);
+        if row.source.iter().any(|(_, value)| needs_encoding(value)) {
+            let mut fields = Map::new();
+            for (key, value) in row.source.iter() {
+                let mut value = value.clone();
+                encode_integers(&mut value);
+                fields.insert(key.to_owned(), value);
             }
+            row.source = fields.into();
         }
         if let Err(error) = self.0.stream.try_send(&row) {
             report_rejection(error);

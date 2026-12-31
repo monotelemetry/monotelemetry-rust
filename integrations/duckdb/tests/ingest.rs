@@ -22,7 +22,6 @@ use monotelemetry::Event;
 use monotelemetry::Sink;
 use monotelemetry::event::Body;
 use monotelemetry::sink::FilterSink;
-use monotelemetry::sink::SinkExt as _;
 use monotelemetry_duckdb::DuckDBSink;
 use monotelemetry_duckdb::duckdb::Connection;
 use serde_json::json;

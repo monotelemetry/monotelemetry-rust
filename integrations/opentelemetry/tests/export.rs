@@ -80,7 +80,7 @@ fn group(record: &SdkLogRecord, name: &str) -> HashMap<String, AnyValue> {
 fn explicit_log_fields_override_the_native_level_and_message() {
     let records = capture(|ctx| {
         let _guard = ctx.enter();
-        monotelemetry_log::Translator::new().log(
+        monotelemetry_log::Translator.log(
             &log::Record::builder()
                 .level(log::Level::Warn)
                 .args(format_args!("retry"))
@@ -500,7 +500,7 @@ fn native_events_and_captured_logs_use_the_same_fields() {
         (log::Level::Warn, Severity::Warn),
         (log::Level::Error, Severity::Error),
     ];
-    let translator = monotelemetry_log::Translator::new();
+    let translator = monotelemetry_log::Translator;
     let records = capture(|ctx| {
         let _scope = ctx.enter();
         for (level, _) in levels {
@@ -557,7 +557,7 @@ fn unrecognized_log_fields_remain_attributes() {
 
 #[test]
 fn log_errors_are_distinct_from_lookalike_fields() {
-    let translator = monotelemetry_log::Translator::new();
+    let translator = monotelemetry_log::Translator;
     let records = capture(|scope| {
         let _scope = scope.enter();
         let error = std::io::Error::other("offline");
@@ -682,7 +682,7 @@ fn rewritten_logs_only_export_the_remaining_error_field() {
     {
         let _emitter = app.bind();
         let error = std::io::Error::other("offline");
-        monotelemetry_log::Translator::new().log(
+        monotelemetry_log::Translator.log(
             &log::Record::builder()
                 .level(log::Level::Error)
                 .key_values(&[("err", log::kv::Value::from_dyn_error(&error))])
@@ -826,12 +826,17 @@ fn a_runtime_thread_name_does_not_disable_application_events() {
             let provider = SdkLoggerProvider::builder()
                 .with_simple_exporter(exporter.clone())
                 .build();
-            let app = Emitter::builder()
-                .sink(OpenTelemetrySink::new(provider.clone()))
-                .build();
-            monotelemetry::event!(app, "saved", level = "info", message = "done");
-            monotelemetry::event!(app, "log", level = "debug", message = "working");
-            assert_eq!(exporter.get_emitted_logs().unwrap().len(), 2);
+            for builder in [
+                Emitter::builder(),
+                Emitter::builder().source("component", "api"),
+            ] {
+                let app = builder
+                    .sink(OpenTelemetrySink::new(provider.clone()))
+                    .build();
+                monotelemetry::event!(app, "saved", level = "info", message = "done");
+                monotelemetry::event!(app, "log", level = "debug", message = "working");
+            }
+            assert_eq!(exporter.get_emitted_logs().unwrap().len(), 4);
             provider.shutdown().unwrap();
         })
         .unwrap()

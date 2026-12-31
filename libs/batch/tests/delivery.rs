@@ -23,7 +23,6 @@ use monotelemetry::Sink;
 use monotelemetry::sink::Drain;
 use monotelemetry::sink::FilterSink;
 use monotelemetry::sink::MapSink;
-use monotelemetry::sink::SinkExt as _;
 use monotelemetry_batch::Batch;
 use monotelemetry_batch::QueueConfig;
 use tokio::time::timeout;
@@ -291,10 +290,15 @@ async fn wrapped_outputs_share_a_writer_and_suppress_recursive_events() {
         Ok(())
     })
     .unwrap();
-    let outputs: Arc<dyn Sink> = Arc::new((
-        FilterSink::by_name(Wrapped(writer.clone()), |name| name == "file.saved"),
-        FilterSink::by_name(Wrapped(writer), |name| name == "file.indexed"),
-    ));
+    let routes: Vec<Box<dyn Sink>> = vec![
+        Box::new(FilterSink::by_name(Wrapped(writer.clone()), |name| {
+            name == "file.saved"
+        })),
+        Box::new(FilterSink::by_name(Wrapped(writer), |name| {
+            name == "file.indexed"
+        })),
+    ];
+    let outputs: Arc<dyn Sink> = Arc::new(routes);
     let app = Emitter::builder().sink(outputs.clone()).build();
     monotelemetry::event!(app, "file.saved");
     outputs.as_ref().flush().await;

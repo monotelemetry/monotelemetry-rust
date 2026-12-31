@@ -14,14 +14,13 @@
 
 use std::borrow::Cow;
 use std::collections::HashSet;
+use std::fmt;
 use std::iter::FusedIterator;
 use std::ops::Index;
-use std::ops::IndexMut;
 use std::sync::Arc;
 
 use serde::Serialize;
 use serde::Serializer;
-use serde::ser::SerializeMap as _;
 use serde_json::Map;
 use serde_json::Value as Json;
 use smallvec::SmallVec;
@@ -179,31 +178,6 @@ impl Body {
 #[derive(Clone, Debug)]
 pub struct BodyIntoIter(smallvec::IntoIter<InlineFields>);
 
-impl BodyIntoIter {
-    /// Borrows the remaining fields in iteration order.
-    ///
-    /// ```rust
-    /// # use monotelemetry_core::Body;
-    /// let body = Body::from([("size_bytes", 4096.into())]);
-    /// assert_eq!(body.into_iter().as_slice()[0].0, "size_bytes");
-    /// ```
-    pub fn as_slice(&self) -> &[(Cow<'static, str>, Json)] {
-        self.0.as_slice()
-    }
-
-    /// Borrows the remaining fields for editing.
-    ///
-    /// ```rust
-    /// # use monotelemetry_core::Body;
-    /// let mut fields = Body::from([("size_bytes", 4096.into())]).into_iter();
-    /// fields.as_mut_slice()[0].1 = 8192.into();
-    /// assert_eq!(fields.next().unwrap().1, 8192);
-    /// ```
-    pub fn as_mut_slice(&mut self) -> &mut [(Cow<'static, str>, Json)] {
-        self.0.as_mut_slice()
-    }
-}
-
 impl Iterator for BodyIntoIter {
     type Item = (Cow<'static, str>, Json);
 
@@ -250,12 +224,6 @@ impl Index<&str> for Body {
     }
 }
 
-impl IndexMut<&str> for Body {
-    fn index_mut(&mut self, key: &str) -> &mut Json {
-        self.get_mut(key).expect("missing body key")
-    }
-}
-
 impl Serialize for Body {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_map(self.iter())
@@ -290,12 +258,6 @@ impl<K: Into<Cow<'static, str>>> FromIterator<(K, Json)> for Body {
     }
 }
 
-impl From<Map<String, Json>> for Body {
-    fn from(map: Map<String, Json>) -> Self {
-        Self(map.into_iter().map(|(k, v)| (Cow::Owned(k), v)).collect())
-    }
-}
-
 /// Origin fields supplied by the emitter and the call site. Configured fields take precedence over
 /// automatic `component` and `code_location` values.
 ///
@@ -308,20 +270,36 @@ impl From<Map<String, Json>> for Body {
 #[derive(Debug, Clone, Default)]
 pub struct Source {
     fields: Arc<Map<String, Json>>,
-    component: Option<Cow<'static, str>>,
-    location: Option<Cow<'static, str>>,
+    component: Option<Cow<'static, Json>>,
+    location: Option<Cow<'static, Json>>,
 }
 
 impl Source {
     pub(crate) fn at(
         fields: &Arc<Map<String, Json>>,
-        component: Option<Cow<'static, str>>,
-        location: Option<Cow<'static, str>>,
+        component: Option<Cow<'static, Json>>,
+        location: Option<Cow<'static, Json>>,
     ) -> Self {
         Self {
             fields: fields.clone(),
             component: component.filter(|_| !fields.contains_key("component")),
             location: location.filter(|_| !fields.contains_key("code_location")),
+        }
+    }
+
+    /// Borrows a configured or automatic field, including JSON `null`.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::Source;
+    /// let mut source = Source::default();
+    /// source.insert("node".into(), 42.into());
+    /// assert_eq!(source.get("node").unwrap(), 42);
+    /// ```
+    pub fn get(&self, key: &str) -> Option<&Json> {
+        match key {
+            "component" if self.component.is_some() => self.component.as_deref(),
+            "code_location" if self.location.is_some() => self.location.as_deref(),
+            _ => self.fields.get(key),
         }
     }
 
@@ -334,11 +312,7 @@ impl Source {
     /// assert_eq!(source.get_str("service"), Some("uploads"));
     /// ```
     pub fn get_str(&self, key: &str) -> Option<&str> {
-        match key {
-            "component" if self.component.is_some() => self.component.as_deref(),
-            "code_location" if self.location.is_some() => self.location.as_deref(),
-            _ => self.fields.get(key)?.as_str(),
-        }
+        self.get(key)?.as_str()
     }
 
     /// Checks both configured and automatic fields.
@@ -350,49 +324,23 @@ impl Source {
     /// assert!(source.contains_key("service"));
     /// ```
     pub fn contains_key(&self, key: &str) -> bool {
-        self.fields.contains_key(key) || self.callsite().any(|(k, _)| k == key)
+        self.get(key).is_some()
     }
 
-    /// Yields only automatically captured fields. A configured field with the same name is
-    /// excluded.
+    /// Borrows each source field once, including automatic fields.
     ///
     /// ```rust
     /// # use monotelemetry_core::Source;
     /// let mut source = Source::default();
     /// source.insert("service".into(), "uploads".into());
-    /// source.insert("component".into(), "files".into());
-    /// assert_eq!(source.callsite().count(), 0);
+    /// assert_eq!(source.iter().next().unwrap().0, "service");
     /// ```
-    pub fn callsite(&self) -> impl Iterator<Item = (&'static str, &Cow<'static, str>)> {
-        self.component
-            .as_ref()
-            .map(|v| ("component", v))
-            .into_iter()
-            .chain(self.location.as_ref().map(|v| ("code_location", v)))
-    }
-
-    /// Counts configured and automatic fields together.
-    ///
-    /// ```rust
-    /// # use monotelemetry_core::Source;
-    /// let mut source = Source::default();
-    /// source.insert("service".into(), "uploads".into());
-    /// assert_eq!(source.len(), 1);
-    /// ```
-    pub fn len(&self) -> usize {
-        self.fields.len()
-            + usize::from(self.component.is_some())
-            + usize::from(self.location.is_some())
-    }
-
-    /// Returns whether both configured and automatic fields are absent.
-    ///
-    /// ```rust
-    /// # use monotelemetry_core::Source;
-    /// assert!(Source::default().is_empty());
-    /// ```
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &Json)> {
+        self.fields
+            .iter()
+            .map(|(k, v)| (k.as_str(), v))
+            .chain(self.component.as_deref().map(|v| ("component", v)))
+            .chain(self.location.as_deref().map(|v| ("code_location", v)))
     }
 
     /// Replaces a configured or automatic value and returns the old value. The new field counts as
@@ -418,58 +366,30 @@ impl Source {
     /// let mut source = Source::default();
     /// source.insert("service".into(), "uploads".into());
     /// assert_eq!(source.remove("service"), Some("uploads".into()));
-    /// assert!(source.is_empty());
+    /// assert!(!source.contains_key("service"));
     /// ```
     pub fn remove(&mut self, key: &str) -> Option<Json> {
-        let text = match key {
+        let automatic = match key {
             "component" => self.component.take(),
             "code_location" => self.location.take(),
             _ => None,
         };
-        if let Some(text) = text {
-            return Some(Json::String(text.into_owned()));
+        if let Some(value) = automatic {
+            return Some(value.into_owned());
         }
         Arc::make_mut(&mut self.fields).remove(key)
     }
 
-    /// Borrows the configured JSON fields, excluding automatic call-site fields.
-    ///
-    /// ```rust
-    /// # use monotelemetry_core::Source;
-    /// let mut source = Source::default();
-    /// source.insert("service".into(), "uploads".into());
-    /// assert_eq!(source.configured_fields()["service"], "uploads");
-    /// ```
-    pub fn configured_fields(&self) -> &Map<String, Json> {
-        &self.fields
-    }
-
-    /// Allows changes to configured values without touching automatic call-site fields.
-    ///
-    /// ```rust
-    /// # use monotelemetry_core::Source;
-    /// let mut source = Source::default();
-    /// source.insert("service".into(), "uploads".into());
-    /// for value in source.configured_values_mut() {
-    ///     *value = "redacted".into();
-    /// }
-    /// assert_eq!(source.get_str("service"), Some("redacted"));
-    /// ```
-    pub fn configured_values_mut(&mut self) -> impl Iterator<Item = &mut Json> {
-        Arc::make_mut(&mut self.fields).values_mut()
+    fn len(&self) -> usize {
+        self.fields.len()
+            + usize::from(self.component.is_some())
+            + usize::from(self.location.is_some())
     }
 }
 
 impl PartialEq for Source {
     fn eq(&self, other: &Self) -> bool {
-        self.len() == other.len()
-            && self.fields.iter().all(|(key, value)| match value {
-                Json::String(text) => other.get_str(key) == Some(text),
-                _ => other.fields.get(key) == Some(value),
-            })
-            && self
-                .callsite()
-                .all(|(key, value)| other.get_str(key) == Some(value))
+        self.len() == other.len() && self.iter().all(|(k, v)| other.get(k) == Some(v))
     }
 }
 
@@ -487,14 +407,7 @@ impl From<Map<String, Json>> for Source {
 
 impl Serialize for Source {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(Some(self.len()))?;
-        for (k, v) in self.fields.iter() {
-            map.serialize_entry(k, v)?;
-        }
-        for (key, value) in self.callsite() {
-            map.serialize_entry(key, value)?;
-        }
-        map.end()
+        serializer.collect_map(self.iter())
     }
 }
 
@@ -527,85 +440,40 @@ pub struct Event {
 }
 
 fn serialize_time<S: Serializer>(time: &i64, serializer: S) -> Result<S::Ok, S::Error> {
-    let seconds = time.div_euclid(1_000_000_000);
-    let mut nanos = time.rem_euclid(1_000_000_000);
-    let days = seconds.div_euclid(86_400) + 719_468;
-    let era = days / 146_097;
-    let day = days % 146_097;
-    let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
-    let ordinal = day - (365 * year + year / 4 - year / 100);
-    let march_month = (5 * ordinal + 2) / 153;
-    let day = ordinal - (153 * march_month + 2) / 5 + 1;
-    let month = (march_month + 2) % 12 + 1;
-    let year = era * 400 + year + i64::from(month <= 2);
-    let clock = seconds.rem_euclid(86_400);
-    let stamp = format_args!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}",
-        clock / 3600,
-        clock / 60 % 60,
-        clock % 60
-    );
-    if nanos == 0 {
-        return serializer.collect_str(&format_args!("{stamp}Z"));
-    }
-    let mut width = 9;
-    while nanos % 10 == 0 {
-        nanos /= 10;
-        width -= 1;
-    }
-    serializer.collect_str(&format_args!("{stamp}.{nanos:0width$}Z"))
+    serializer.collect_str(&Timestamp(*time))
 }
 
-impl Event {
-    /// Estimates the in-memory size in bytes for queue limits. The encoded size can differ.
-    ///
-    /// ```rust
-    /// # use monotelemetry_core::Event;
-    /// fn fits_budget(event: &Event, available: usize) -> bool {
-    ///     event.estimated_size() <= available
-    /// }
-    /// ```
-    pub fn estimated_size(&self) -> usize {
-        fn heap(value: &Json) -> usize {
-            match value {
-                Json::String(text) => text.capacity(),
-                Json::Array(items) => {
-                    items.capacity() * size_of::<Json>() + items.iter().map(heap).sum::<usize>()
-                }
-                Json::Object(map) => fields(map),
-                _ => 0,
-            }
+struct Timestamp(i64);
+
+impl fmt::Display for Timestamp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let time = self.0;
+        let seconds = time.div_euclid(1_000_000_000);
+        let mut nanos = time.rem_euclid(1_000_000_000);
+        let days = seconds.div_euclid(86_400) + 719_468;
+        let era = days / 146_097;
+        let day = days % 146_097;
+        let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
+        let ordinal = day - (365 * year + year / 4 - year / 100);
+        let march_month = (5 * ordinal + 2) / 153;
+        let day = ordinal - (153 * march_month + 2) / 5 + 1;
+        let month = (march_month + 2) % 12 + 1;
+        let year = era * 400 + year + i64::from(month <= 2);
+        let clock = seconds.rem_euclid(86_400);
+        let stamp = format_args!(
+            "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}",
+            clock / 3600,
+            clock / 60 % 60,
+            clock % 60
+        );
+        if nanos == 0 {
+            return write!(f, "{stamp}Z");
         }
-        fn fields(map: &Map<String, Json>) -> usize {
-            map.iter()
-                .map(|(k, v)| size_of::<(String, Json)>() + k.capacity() + heap(v))
-                .sum()
+        let mut width = 9;
+        while nanos % 10 == 0 {
+            nanos /= 10;
+            width -= 1;
         }
-        let mut bytes = size_of::<Self>();
-        if let Cow::Owned(name) = &self.name {
-            bytes += name.capacity();
-        }
-        if self.body.0.spilled() {
-            bytes += self.body.0.capacity() * size_of::<(Cow<'static, str>, Json)>();
-        }
-        for (key, value) in &self.body.0 {
-            if let Cow::Owned(k) = key {
-                bytes += k.capacity();
-            }
-            bytes += heap(value);
-        }
-        for text in [
-            self.source.component.as_ref(),
-            self.source.location.as_ref(),
-        ] {
-            if let Some(Cow::Owned(s)) = text {
-                bytes += s.capacity();
-            }
-        }
-        bytes += fields(&self.source.fields);
-        for (k, v) in &self.context {
-            bytes += k.len() + v.len() + size_of::<(String, String)>();
-        }
-        bytes
+        write!(f, "{stamp}.{nanos:0width$}Z")
     }
 }

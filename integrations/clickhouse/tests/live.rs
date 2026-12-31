@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use monotelemetry::Emitter;
-use monotelemetry::sink::SinkExt as _;
+use monotelemetry::Sink as _;
 use monotelemetry_clickhouse::ClickHouseSink;
 use monotelemetry_clickhouse::clickhouse::Client;
 use monotelemetry_test::Recorder;
@@ -102,7 +102,12 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(rows.len(), 2);
     let mut expected = memory.take();
     expected[0].body.remove("missing");
-    let stats = expected[0].body["stats"].as_object_mut().unwrap();
+    let stats = expected[0]
+        .body
+        .get_mut("stats")
+        .unwrap()
+        .as_object_mut()
+        .unwrap();
     stats.remove("missing");
     stats.remove("empty");
     for row in &mut rows {

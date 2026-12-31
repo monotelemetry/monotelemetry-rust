@@ -146,7 +146,6 @@ impl Sink for PostgresSink {
 
     fn emit(&self, event: Event) {
         if event.name.contains('\0')
-            || event.source.callsite().any(|(_, text)| text.contains('\0'))
             || event
                 .context
                 .iter()
@@ -154,13 +153,7 @@ impl Sink for PostgresSink {
             || event
                 .body
                 .iter()
-                .chain(
-                    event
-                        .source
-                        .configured_fields()
-                        .iter()
-                        .map(|(k, v)| (k.as_str(), v)),
-                )
+                .chain(event.source.iter())
                 .any(|(key, value)| key.contains('\0') || has_nul(value))
         {
             warn(

@@ -15,13 +15,12 @@
 use monotelemetry::Emitter;
 use monotelemetry::sink::FilterSink;
 use monotelemetry_test::Recorder;
-use monotelemetry_tracing::Translator;
 use tracing_log::LogTracer;
 
 #[test]
 fn only_name_filters_skip_evaluation_and_forwarded_logs_arrive_once() {
     LogTracer::init().unwrap();
-    Translator::new().install().unwrap();
+    monotelemetry_tracing::install().unwrap();
     assert!(!tracing::event_enabled!(tracing::Level::INFO));
     let memory = Recorder::default();
     let emitter = Emitter::builder()

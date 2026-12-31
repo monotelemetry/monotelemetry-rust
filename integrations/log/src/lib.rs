@@ -27,43 +27,27 @@ use monotelemetry::Scope;
 use monotelemetry::event::Body;
 use serde_json::Value as JsonValue;
 
-/// Route records from libraries using `log` through the active MonoTelemetry emitter. Each record
-/// becomes a `log` event with a message, severity and any structured fields.
+/// Routes log records through the active MonoTelemetry emitter.
 ///
 /// ```rust
-/// use monotelemetry_log::Translator;
-///
-/// monotelemetry::init("uploads", monotelemetry::sink::TerminalSink::new()).unwrap();
-/// Translator::new().install().unwrap();
-/// log::info!("upload accepted");
+/// let translator = monotelemetry_log::Translator;
+/// let logger: &dyn log::Log = &translator;
 /// ```
 #[derive(Clone, Copy, Default)]
 pub struct Translator;
 
-impl Translator {
-    /// Creates a logger without changing the process default.
-    ///
-    /// ```rust
-    /// let translator = monotelemetry_log::Translator::new();
-    /// let logger: &dyn log::Log = &translator;
-    /// ```
-    pub const fn new() -> Self {
-        Self
-    }
-
-    /// Installs the global logger and sets the runtime level filter to `Trace`. Returns an error if
-    /// a logger is already installed.
-    ///
-    /// ```rust
-    /// monotelemetry::init("uploads", monotelemetry::sink::TerminalSink::new()).unwrap();
-    /// monotelemetry_log::Translator::new().install().unwrap();
-    /// log::warn!("retrying upload");
-    /// ```
-    pub fn install(self) -> Result<(), log::SetLoggerError> {
-        log::set_boxed_logger(Box::new(self))?;
-        log::set_max_level(log::LevelFilter::Trace);
-        Ok(())
-    }
+/// Installs the global logger and sets the runtime level filter to `Trace`. Returns an error if
+/// a logger is already installed.
+///
+/// ```rust
+/// monotelemetry::init("uploads", monotelemetry::sink::TerminalSink::new()).unwrap();
+/// monotelemetry_log::install().unwrap();
+/// log::warn!("retrying upload");
+/// ```
+pub fn install() -> Result<(), log::SetLoggerError> {
+    log::set_logger(&Translator)?;
+    log::set_max_level(log::LevelFilter::Trace);
+    Ok(())
 }
 
 impl log::Log for Translator {
@@ -82,7 +66,7 @@ impl log::Log for Translator {
                 warn("log", "could not capture all fields");
             }
             let message = (!entries.0.contains_key(&kv::Key::from_str("message")))
-                .then(|| to_json(record.args()));
+                .then(|| JsonValue::String(record.args().to_string()));
             (entries.0, message)
         });
         let mut error_key = None;
@@ -119,12 +103,12 @@ impl log::Log for Translator {
         };
         let file = file.unwrap_or_default();
         let location = match line {
-            Some(line) => Some(Cow::Owned(format!("{file}:{line}"))),
-            None if !file.is_empty() => Some(Cow::Owned(file.to_owned())),
+            Some(line) => Some(Cow::Owned(format!("{file}:{line}").into())),
+            None if !file.is_empty() => Some(Cow::Owned(file.into())),
             None => None,
         };
         pending.emit(
-            (!component.is_empty()).then(|| component.to_owned().into()),
+            (!component.is_empty()).then(|| Cow::Owned(component.into())),
             location,
             |source| {
                 if let Some(key) = error_field
@@ -147,7 +131,7 @@ struct Entries<'a>(BTreeMap<kv::Key<'a>, (JsonValue, bool)>);
 impl<'a> kv::VisitSource<'a> for Entries<'a> {
     fn visit_pair(&mut self, key: kv::Key<'a>, value: kv::Value<'a>) -> Result<(), kv::Error> {
         let field = match value.to_borrowed_error() {
-            Some(error) => (to_json(&format_args!("{error}")), true),
+            Some(error) => (JsonValue::String(error.to_string()), true),
             None => (to_json(&value), false),
         };
         self.0.insert(key, field);

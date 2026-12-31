@@ -75,7 +75,7 @@ async fn repeated_fields_evaluate_in_order_and_only_the_last_value_is_recorded()
 }
 
 #[test]
-fn capture_moves_strings_and_borrows_other_values() {
+fn capture_moves_strings_and_json_and_borrows_serializable_objects() {
     #[derive(Serialize)]
     struct Stats {
         rows: u64,
@@ -86,14 +86,17 @@ fn capture_moves_strings_and_borrows_other_values() {
     let buffer = name.as_ptr();
     let mut path = String::from("uploads/42");
     let stats = Stats { rows: 7 };
-    event!(app, "query", name, path = &path, stats);
+    let plan = json!({"steps": ["scan", "limit"]});
+    let steps = plan["steps"].as_array().unwrap().as_ptr();
+    event!(app, "query", name, path = &path, stats, plan);
     path.clear();
 
     let body = records.take().pop().unwrap().body;
     assert_eq!(body["name"].as_str().unwrap().as_ptr(), buffer);
+    assert_eq!(body["plan"]["steps"].as_array().unwrap().as_ptr(), steps);
     assert_eq!(
         json!(body),
-        json!({"name": "orders", "path": "uploads/42", "stats": {"rows": stats.rows}})
+        json!({"name": "orders", "path": "uploads/42", "stats": {"rows": stats.rows}, "plan": {"steps": ["scan", "limit"]}})
     );
 }
 

@@ -32,13 +32,6 @@ use crate::scope::Emitting;
 pub(crate) static GLOBAL: OnceLock<EmitterHandle> = OnceLock::new();
 
 /// An emitter has already been installed for this process.
-///
-/// ```rust
-/// # use monotelemetry_core::EmitterHandle;
-/// let app = EmitterHandle::default();
-/// app.install().unwrap();
-/// assert!(app.install().is_err());
-/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SetGlobalEmitterError;
 
@@ -50,34 +43,14 @@ impl fmt::Display for SetGlobalEmitterError {
 
 impl std::error::Error for SetGlobalEmitterError {}
 
-/// Connects a scope to an event destination. Applications configure sinks through
-/// the `monotelemetry` crate.
+#[doc(hidden)]
 pub trait Dispatch: Send + Sync + 'static {
-    /// Checks the name before evaluating fields. Repeated checks must be side-effect free.
-    ///
-    /// ```rust
-    /// # use monotelemetry_core::Dispatch;
-    /// fn accepts(output: &dyn Dispatch) -> bool {
-    ///     output.enabled("file.uploaded")
-    /// }
-    /// ```
     fn enabled(&self, name: &str) -> bool;
 
-    /// Receives an event after the name check and field capture.
-    ///
-    /// ```rust
-    /// # use monotelemetry_core::{Dispatch, Event};
-    /// fn forward(output: &dyn Dispatch, event: Event) {
-    ///     if output.enabled(&event.name) {
-    ///         output.emit(event);
-    ///     }
-    /// }
-    /// ```
     fn emit(&self, event: Event);
 }
 
-/// Shared source fields and event destination. A default handle disables delivery
-/// even when a process default is installed.
+#[doc(hidden)]
 #[derive(Clone, Default)]
 pub struct EmitterHandle {
     source: Arc<Map<String, Json>>,
@@ -85,15 +58,6 @@ pub struct EmitterHandle {
 }
 
 impl EmitterHandle {
-    /// Associates source fields with a destination.
-    ///
-    /// ```rust
-    /// # use std::sync::Arc;
-    /// # use monotelemetry_core::{Dispatch, EmitterHandle};
-    /// fn handle(output: Arc<dyn Dispatch>) -> EmitterHandle {
-    ///     EmitterHandle::new(Default::default(), output)
-    /// }
-    /// ```
     pub fn new(source: Map<String, Json>, dispatch: Arc<dyn Dispatch>) -> Self {
         Self {
             source: Arc::new(source),
@@ -101,24 +65,10 @@ impl EmitterHandle {
         }
     }
 
-    /// Binds this destination until the guard drops. Drop it before `.await`.
-    ///
-    /// ```rust
-    /// # use monotelemetry_core::EmitterHandle;
-    /// let _guard = EmitterHandle::default().bind();
-    /// ```
     pub fn bind(&self) -> ScopeGuard {
         EMITTER.bind(self.clone())
     }
 
-    /// Installs this destination once for the process.
-    ///
-    /// ```rust
-    /// # use monotelemetry_core::{EmitterHandle, SetGlobalEmitterError};
-    /// fn start(handle: &EmitterHandle) -> Result<(), SetGlobalEmitterError> {
-    ///     handle.install()
-    /// }
-    /// ```
     pub fn install(&self) -> Result<(), SetGlobalEmitterError> {
         GLOBAL.set(self.clone()).map_err(|_| SetGlobalEmitterError)
     }
@@ -160,8 +110,8 @@ pub struct PendingEvent<'a> {
 impl PendingEvent<'_> {
     pub fn emit(
         self,
-        component: Option<Cow<'static, str>>,
-        location: Option<Cow<'static, str>>,
+        component: Option<Cow<'static, Json>>,
+        location: Option<Cow<'static, Json>>,
         body: impl FnOnce(&mut Source) -> Body,
         time: SystemTime,
     ) {
@@ -188,13 +138,15 @@ impl PendingEvent<'_> {
     #[inline(never)]
     pub fn emit_static<const N: usize>(
         self,
+        site: &'static OnceLock<(Json, Json)>,
         component: &'static str,
         location: &'static str,
         body: impl FnOnce() -> [(Cow<'static, str>, Json); N],
     ) {
+        let (component, location) = site.get_or_init(|| (component.into(), location.into()));
         self.emit(
-            Some(component.into()),
-            Some(location.into()),
+            Some(Cow::Borrowed(component)),
+            Some(Cow::Borrowed(location)),
             |_| Body::from_static(body()),
             SystemTime::now(),
         );

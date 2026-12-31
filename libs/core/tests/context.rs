@@ -18,9 +18,7 @@ use monotelemetry_core::Context;
 #[test]
 fn context_ignores_empty_keys_and_preserves_empty_values_and_properties() {
     let expected = Context::new().with("region", "");
-    let collected: Context = [("", "ignored"), ("region", "")].into_iter().collect();
     assert_eq!(expected.clone().with("", "ignored"), expected);
-    assert_eq!(collected, expected);
 
     let baggage = Baggage::from_header("region=;local").unwrap();
     let context = Context::from(baggage.clone().with("", "ignored"));

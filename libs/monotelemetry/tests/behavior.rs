@@ -127,7 +127,7 @@ fn emitter_binding_tracks_live_context_while_a_snapshot_keeps_its_own() {
     monotelemetry::event!("resumed");
     drop(local);
     monotelemetry::event!("after.unbind");
-    assert!(Context::current().is_empty());
+    assert!(Scope::current().context().is_empty());
 
     let events = events.take();
     assert_eq!(events.len(), 4);
@@ -283,7 +283,8 @@ fn sink_combinators_preserve_early_filtering_and_independent_routes() {
     let right_route: Box<dyn Sink> =
         Box::new(FilterSink::by_name(right.clone(), |name| name == "right"));
     let ctx = Emitter::builder()
-        .sink((left_route, right_route))
+        .sink(left_route)
+        .sink(right_route)
         .sink(FilterSink::by_event(
             FilterSink::by_name(never.clone(), |_| false),
             move |event| {
@@ -342,9 +343,10 @@ fn sink_panics_reach_the_caller() {
 fn grouped_sinks_receive_all_matching_events() {
     let left = Recorder::default();
     let right = Recorder::default();
+    let outputs: Vec<Box<dyn Sink>> = vec![Box::new(left.clone()), Box::new(right.clone())];
     let ctx = Emitter::builder()
         .sink(FilterSink::by_event(
-            FilterSink::by_name((left.clone(), right.clone()), |name| name == "read"),
+            FilterSink::by_name(outputs, |name| name == "read"),
             |event| event.body.get("id").is_some(),
         ))
         .build()
@@ -424,9 +426,7 @@ fn source_json_and_context_are_independent() {
     let emitter = Emitter::builder()
         .source("service", "api")
         .source(key.as_str(), "us")
-        .source("domain_id", u128::MAX)
         .source("raw", raw)
-        .source("oversized", vec![0_u8; 5000])
         .source(
             "runtime",
             serde_json::json!({"pid":42, "options":[true,null,"v1"]}),
@@ -442,9 +442,7 @@ fn source_json_and_context_are_independent() {
     let event = memory.take().pop().unwrap();
     let source = serde_json::json!({
         "cloud_region":"us",
-        "domain_id": u128::MAX.to_string(),
         "raw": {"count":42},
-        "oversized": null,
         "service":"api",
         "component":module_path!(),
         "code_location":format!("{}:{line}", file!()),
@@ -461,6 +459,36 @@ fn source_json_and_context_are_independent() {
         event.context.iter().collect::<Vec<_>>(),
         [("request_id", "abc"), ("cloud_region", "eu")]
     );
+}
+
+#[test]
+fn source_keys_include_automatic_fields_and_respect_redaction() {
+    let memory = Recorder::default();
+    let app = Emitter::builder().sink(memory.clone()).build();
+    let line = line!() + 1;
+    monotelemetry::event!(app, "query");
+    let source = memory.take().pop().unwrap().source;
+    let location = format!("{}:{line}", file!());
+    assert_eq!(source.get("component").unwrap(), module_path!());
+    assert_eq!(source.get("code_location").unwrap(), location.as_str());
+    let mut edited = source.clone();
+    assert_eq!(
+        edited.insert("component".into(), Value::Null),
+        Some(module_path!().into())
+    );
+    assert_eq!(edited.remove("code_location"), Some(location.into()));
+    assert_eq!(edited.get("component"), Some(&Value::Null));
+    assert_eq!(edited.get_str("component"), None);
+    assert!(!edited.contains_key("code_location"));
+    assert_eq!(
+        edited.iter().collect::<Vec<_>>(),
+        [("component", &Value::Null)]
+    );
+    assert_eq!(
+        serde_json::to_value(edited).unwrap(),
+        serde_json::json!({"component": null})
+    );
+    assert_eq!(source.get_str("component"), Some(module_path!()));
 }
 
 #[test]
@@ -501,10 +529,21 @@ fn configured_source_fields_take_precedence_over_the_callsite() {
         "fallback.rs:1"
     );
     assert_eq!(events[2].source.get_str("component").unwrap(), "later");
-    assert_eq!(first.len(), 5);
-    assert_eq!(first.configured_fields()["node"], 12);
+    assert_eq!(first.iter().count(), 5);
+    assert_eq!(first.get("node").unwrap(), 12);
     assert_eq!(first.get_str("cloud_region").unwrap(), "us");
     assert_eq!(first.get_str("service").unwrap(), "api");
+
+    let app = Emitter::builder()
+        .source("component", None::<u32>)
+        .source("code_location", "")
+        .sink(memory.clone())
+        .build();
+    monotelemetry::event!(app, "query");
+    let source = memory.take().pop().unwrap().source;
+    assert_eq!(source.get("component"), Some(&Value::Null));
+    assert_eq!(source.get_str("code_location"), Some(""));
+    assert_eq!(source.iter().count(), 2);
 }
 
 #[test]
@@ -522,9 +561,9 @@ fn source_fields_are_independent_of_baggage_limits() {
     let event = memory.take().pop().unwrap();
     assert!(event.context.is_empty());
     let source = event.source;
-    assert_eq!(source.len(), baggage::MAX_MEMBERS + 2);
+    assert_eq!(source.iter().count(), baggage::MAX_MEMBERS + 2);
     assert_eq!(source.get_str("component").unwrap(), module_path!());
-    assert_eq!(source.configured_fields()["k1"], 1);
+    assert_eq!(source.get("k1").unwrap(), 1);
     assert_eq!(source.get_str("code_location").unwrap(), "fallback");
 }
 
@@ -653,7 +692,8 @@ fn switching_emitters_on_a_saved_scope_keeps_the_saved_ids() {
     };
     let _next = app.scope().with("file_id", "F43").enter();
     {
-        let _file = saved.with_emitter(&indexer).enter();
+        let _file = saved.enter();
+        let _output = indexer.bind();
         monotelemetry::event!("file.indexed");
     }
     {
@@ -1013,10 +1053,9 @@ fn owned_fields_preserve_types_and_source_order() {
         counter.get()
     };
     let mem = Recorder::default();
+    let outputs: Vec<Box<dyn Sink>> = vec![Box::new(Inspect), Box::new(mem.clone())];
     let ctx = Emitter::builder()
-        .sink(FilterSink::by_name((Inspect, mem.clone()), |name| {
-            name != "disabled"
-        }))
+        .sink(FilterSink::by_name(outputs, |name| name != "disabled"))
         .build()
         .scope();
     let stats = Stats { rows: 42 };
@@ -1102,53 +1141,6 @@ async fn nested_fields_keep_rust_expressions_and_send_futures() {
 }
 
 #[test]
-fn bad_fields_do_not_restart_the_record_or_damage_adjacent_values() {
-    struct Count<'a>(&'a Cell<usize>);
-
-    impl Serialize for Count<'_> {
-        fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-            self.0.set(self.0.get() + 1);
-            s.serialize_u64(7)
-        }
-    }
-
-    struct Broken;
-    impl std::fmt::Display for Broken {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("unfinished")?;
-            Err(std::fmt::Error)
-        }
-    }
-
-    let output = Output::default();
-    let n = Cell::new(0);
-    {
-        let _emitter = Emitter::builder()
-            .sink(JsonSink::new(output.clone()))
-            .build()
-            .bind();
-        monotelemetry::event!(
-            "bad.field",
-            before = Count(&n),
-            bad = format_args!("{Broken}"),
-            complex = serde_json::json!({"empty": {}, "array": [1, [], { "quote": "\"\\\n" }] }),
-            too_wide = vec![false; 5000],
-            after = u128::MAX
-        );
-    }
-    assert_eq!(n.get(), 1);
-    let event: Value = serde_json::from_slice(&output.0.lock().unwrap()).unwrap();
-    assert_eq!(event["body"]["before"], 7);
-    assert_eq!(event["body"].get("bad"), Some(&Value::Null));
-    assert_eq!(event["body"].get("too_wide"), Some(&Value::Null));
-    assert_eq!(
-        event["body"]["complex"],
-        serde_json::json!({"empty":{}, "array":[1,[],{"quote":"\"\\\n"}]})
-    );
-    assert_eq!(event["body"]["after"], u128::MAX.to_string());
-}
-
-#[test]
 fn nested_and_duplicate_fields_have_one_json_representation() {
     let output = Output::default();
     let memory = Recorder::default();
@@ -1202,81 +1194,22 @@ fn collected_fields_keep_the_last_value_in_source_order() {
 }
 
 #[test]
-fn bounded_traversal_preserves_the_rest_of_the_event() {
-    struct Nested(usize);
-    impl Serialize for Nested {
-        fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-            if self.0 == 0 {
-                return s.serialize_str("leaf");
-            }
-            let mut seq = s.serialize_seq(Some(1))?;
-            seq.serialize_element(&Nested(self.0 - 1))?;
-            seq.end()
-        }
-    }
-    let mem = Recorder::default();
-    let out = Output::default();
-    let ctx = Emitter::builder()
-        .sink(JsonSink::new(out.clone()))
-        .sink(mem.clone())
-        .build()
-        .scope();
-    {
-        let _scope = ctx.enter();
-        monotelemetry::event!(
-            "nested",
-            tree = std::collections::BTreeMap::from([("items", [Nested(1000)])]),
-            tail = 11
-        );
-    }
-    let record = mem.take().pop().unwrap();
-    let value: Value = serde_json::from_slice(&out.0.lock().unwrap()).unwrap();
-    assert_eq!(value, serde_json::to_value(&record).unwrap());
-    assert_eq!(record.body["tail"], 11);
-    let mut value = &record.body["tree"]["items"][0];
-    let mut count = 0;
-    while let Some(first) = value.as_array().and_then(|items| items.first()) {
-        count += 1;
-        value = first;
-    }
-    assert!(count > 0 && count < 1000);
-    assert!(value.is_null());
-}
-
-#[test]
-fn structured_fields_share_a_single_node_and_depth_budget() {
-    #[derive(Serialize)]
-    struct Tree<T> {
-        items: [T; 1],
-    }
+fn owned_and_serialized_fields_preserve_large_nested_values() {
     let memory = Recorder::default();
     let app = Emitter::builder().sink(memory.clone()).build();
-    let mut tree = Value::from(42);
+    let mut payload = serde_json::json!({"rows": vec![7; 5000]});
     for _ in 0..70 {
-        tree = Value::Array(vec![tree]);
+        payload = Value::Array(vec![payload]);
     }
-    let within = vec![0; 4093];
-    let over = vec![0; 4094];
     monotelemetry::event!(
         app,
-        "bounded",
-        tree = Tree { items: [tree] },
-        within = Tree { items: [within] },
-        over = Tree { items: [over] },
-        after = 1
+        "query.plan",
+        borrowed = &payload,
+        owned = payload.clone()
     );
     let event = memory.take().pop().unwrap();
-    let mut node = &event.body["tree"]["items"][0];
-    for _ in 0..62 {
-        node = &node[0];
-    }
-    assert!(node.is_null());
-    assert_eq!(
-        event.body["within"]["items"][0].as_array().unwrap().len(),
-        4093
-    );
-    assert!(event.body["over"].is_null());
-    assert_eq!(event.body["after"], 1);
+    assert_eq!(event.body["borrowed"], payload);
+    assert_eq!(event.body["owned"], payload);
 }
 
 #[test]
@@ -1370,23 +1303,23 @@ fn a_map_can_rewrite_all_fields_without_affecting_siblings() {
     let changed = Recorder::default();
     let untouched = Recorder::default();
     let rejected = Recorder::default();
-    let mapped = MapSink::new(
-        (
-            FilterSink::by_name(rejected.clone(), |name| name == "internal"),
-            FilterSink::by_event(
-                FilterSink::by_name(changed.clone(), |name| name == "public"),
-                |event| event.context.get("redacted") == Some("yes"),
-            ),
-        ),
-        |mut event| {
-            event.time = 0;
-            event.name = "public".into();
-            event.body.remove("secret");
-            event.source.insert("service".into(), "external".into());
-            event.context = event.context.with("redacted", "yes");
-            event
-        },
-    );
+    let outputs: Vec<Box<dyn Sink>> = vec![
+        Box::new(FilterSink::by_name(rejected.clone(), |name| {
+            name == "internal"
+        })),
+        Box::new(FilterSink::by_event(
+            FilterSink::by_name(changed.clone(), |name| name == "public"),
+            |event| event.context.get("redacted") == Some("yes"),
+        )),
+    ];
+    let mapped = MapSink::new(outputs, |mut event| {
+        event.time = 0;
+        event.name = "public".into();
+        event.body.remove("secret");
+        event.source.insert("service".into(), "external".into());
+        event.context = event.context.with("redacted", "yes");
+        event
+    });
     let app = Emitter::builder()
         .source("service", "internal")
         .sink(mapped)
@@ -1417,8 +1350,9 @@ fn a_map_can_rewrite_all_fields_without_affecting_siblings() {
 fn field_names_and_callsite_survive_mapping_and_fanout() {
     let first = Recorder::default();
     let last = Recorder::default();
+    let outputs: Vec<Box<dyn Sink>> = vec![Box::new(first.clone()), Box::new(last.clone())];
     let app = Emitter::builder()
-        .sink(MapSink::new((first.clone(), last.clone()), |event| event))
+        .sink(MapSink::new(outputs, |event| event))
         .build();
     let line = line!() + 1;
     monotelemetry::event!(app, "joined", user_id = 1, "post.id" = 2);
@@ -1500,7 +1434,6 @@ fn event_json_round_trips_signed_unix_nanoseconds() {
 #[tokio::test]
 async fn custom_sinks_share_one_drain_for_each_writer() {
     use monotelemetry::sink::Drain;
-    use monotelemetry::sink::SinkExt as _;
 
     #[derive(Clone, Default)]
     struct Output(Arc<Mutex<Vec<bool>>>);

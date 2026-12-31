@@ -16,7 +16,6 @@ use monotelemetry::Emitter;
 use monotelemetry::Scope;
 use monotelemetry::sink::FilterSink;
 use monotelemetry::sink::TerminalSink;
-use monotelemetry_tracing::Translator;
 
 fn acquire() {
     let _span = tracing::info_span!("acquire", pool = "orders").entered();
@@ -35,7 +34,7 @@ fn main() {
         }))
         .build();
     emitter.install().unwrap();
-    Translator::new().install().unwrap();
+    monotelemetry_tracing::install().unwrap();
     let _scope = Scope::current().with("request_id", "req-1").enter();
     acquire();
     monotelemetry::event!("order.started", order_id = 42);

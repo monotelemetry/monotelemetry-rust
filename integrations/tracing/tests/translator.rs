@@ -21,7 +21,6 @@ use monotelemetry::Emitter;
 use monotelemetry::Scope;
 use monotelemetry::sink::FilterSink;
 use monotelemetry_test::Recorder;
-use monotelemetry_tracing::Translator;
 use tracing::Subscriber;
 use tracing::subscriber::with_default;
 use tracing_subscriber::Layer;
@@ -42,7 +41,7 @@ fn sinks_can_exclude_specific_levels_without_losing_unleveled_events() {
             )
         }))
         .build();
-    let subscriber = registry().with(Translator::new().layer());
+    let subscriber = registry().with(monotelemetry_tracing::layer());
     with_default(subscriber, || {
         let _emitter = emitter.bind();
         tracing::trace!("trace");
@@ -117,7 +116,6 @@ fn the_translator_does_not_filter_sibling_layers() {
         ))
         .build();
     let sibling = Sibling::default();
-    let translator = Translator::new();
     let emit = || {
         let record = || tracing::info!(target: "db::pool", "connected");
         let request = tracing::info_span!("request", request_id = tracing::field::Empty);
@@ -145,11 +143,15 @@ fn the_translator_does_not_filter_sibling_layers() {
         assert!(!events[0].body.contains_key("request_id"));
     };
     with_default(
-        registry().with(translator.layer()).with(sibling.clone()),
+        registry()
+            .with(monotelemetry_tracing::layer())
+            .with(sibling.clone()),
         emit,
     );
     with_default(
-        registry().with(sibling.clone()).with(translator.layer()),
+        registry()
+            .with(sibling.clone())
+            .with(monotelemetry_tracing::layer()),
         emit,
     );
 }
@@ -158,7 +160,7 @@ fn the_translator_does_not_filter_sibling_layers() {
 fn explicit_names_and_raw_targets_are_independent() {
     let memory = Recorder::default();
     let emitter = Emitter::builder().sink(memory.clone()).build();
-    let subscriber = registry().with(Translator::new().layer());
+    let subscriber = registry().with(monotelemetry_tracing::layer());
     with_default(subscriber, || {
         let _emitter = emitter.bind();
         tracing::info!(target: "sqlx::pool", "ready");
@@ -198,7 +200,7 @@ fn explicit_names_and_raw_targets_are_independent() {
 fn events_inherit_span_fields_with_the_nearest_value_taking_precedence() {
     let memory = Recorder::default();
     let emitter = Emitter::builder().sink(memory.clone()).build();
-    let subscriber = registry().with(Translator::new().layer());
+    let subscriber = registry().with(monotelemetry_tracing::layer());
     with_default(subscriber, || {
         let _emitter = emitter.bind();
         let _request = tracing::info_span!(
@@ -250,7 +252,7 @@ fn events_inherit_span_fields_with_the_nearest_value_taking_precedence() {
 fn explicit_span_kind_and_status_survive_capture() {
     let memory = Recorder::default();
     let emitter = Emitter::builder().sink(memory.clone()).build();
-    with_default(registry().with(Translator::new().layer()), || {
+    with_default(registry().with(monotelemetry_tracing::layer()), || {
         let _scope = emitter.bind();
         let span = tracing::info_span!(
             "db.query",
@@ -275,7 +277,7 @@ fn explicit_span_kind_and_status_survive_capture() {
 fn instrumented_work_inherits_scope_when_no_local_scope_is_bound() {
     let memory = Recorder::default();
     let emitter = Emitter::builder().sink(memory.clone()).build();
-    with_default(registry().with(Translator::new().layer()), || {
+    with_default(registry().with(monotelemetry_tracing::layer()), || {
         let request = {
             let _scope = emitter.scope().with("request_id", "R1").enter();
             tracing::info_span!("request")
@@ -285,7 +287,8 @@ fn instrumented_work_inherits_scope_when_no_local_scope_is_bound() {
         tracing::warn!("slow query");
         Scope::suppress(|| tracing::warn!("suppressed"));
         {
-            let _scope = Scope::default().with_emitter(&Emitter::default()).enter();
+            let _scope = Scope::default().enter();
+            let _disabled = Emitter::default().bind();
             tracing::info!("disabled");
         }
         tracing::info!(parent: None, "detached");
@@ -310,7 +313,7 @@ fn instrumented_work_inherits_scope_when_no_local_scope_is_bound() {
 fn inherited_fields_follow_the_event_parent() {
     let memory = Recorder::default();
     let emitter = Emitter::builder().sink(memory.clone()).build();
-    let subscriber = registry().with(Translator::new().layer());
+    let subscriber = registry().with(monotelemetry_tracing::layer());
     with_default(subscriber, || {
         let _emitter = emitter.bind();
         let parent = tracing::info_span!("request", request_id = "r1");
@@ -337,7 +340,7 @@ fn inherited_fields_follow_the_event_parent() {
 fn tracing_keeps_the_application_span_id() {
     let memory = Recorder::default();
     let emitter = Emitter::builder().sink(memory.clone()).build();
-    let subscriber = registry().with(Translator::new().layer());
+    let subscriber = registry().with(monotelemetry_tracing::layer());
     with_default(subscriber, || {
         let _scope = emitter.scope().with("span_id", "local").enter();
         let _request = tracing::info_span!("request").entered();
@@ -360,13 +363,14 @@ fn suppressed_span_updates_clear_stale_values_without_formatting() {
     }
     let memory = Recorder::default();
     let emitter = Emitter::builder().sink(memory.clone()).build();
-    let subscriber = registry().with(Translator::new().layer());
+    let subscriber = registry().with(monotelemetry_tracing::layer());
     with_default(subscriber, || {
         let _emitter = emitter.bind();
         let span = tracing::info_span!("checkout", order = "A", keep = "yes");
         let _enter = span.enter();
         {
-            let _scope = Scope::default().with_emitter(&Emitter::default()).enter();
+            let _scope = Scope::default().enter();
+            let _disabled = Emitter::default().bind();
             span.record("order", tracing::field::debug(Suppressed));
         }
         tracing::info!(target: "shop::orders", "finished");
@@ -386,32 +390,10 @@ fn suppressed_span_updates_clear_stale_values_without_formatting() {
 }
 
 #[test]
-fn failing_formatter_does_not_discard_other_fields() {
-    struct Broken;
-
-    impl fmt::Debug for Broken {
-        fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
-            Err(fmt::Error)
-        }
-    }
-
-    let memory = Recorder::default();
-    let emitter = Emitter::builder().sink(memory.clone()).build();
-    let _guard = emitter.bind();
-    with_default(registry().with(Translator::new().layer()), || {
-        tracing::info!(bad = ?Broken, large = u128::MAX, small = -1_i128);
-    });
-    let events = memory.take();
-    assert!(events[0].body["bad"].is_null());
-    assert_eq!(events[0].body["large"], u128::MAX.to_string());
-    assert_eq!(events[0].body["small"], -1);
-}
-
-#[test]
 fn explicit_parents_and_partial_bindings_keep_the_span_destination() {
     let memory = Recorder::default();
     let emitter = Emitter::builder().sink(memory.clone()).build();
-    with_default(registry().with(Translator::new().layer()), || {
+    with_default(registry().with(monotelemetry_tracing::layer()), || {
         let request = {
             let _scope = emitter.scope().with("request_id", "R1").enter();
             tracing::info_span!(

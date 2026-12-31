@@ -35,6 +35,7 @@ use monotelemetry::Event;
 use monotelemetry::Scope;
 use monotelemetry::Sink;
 use monotelemetry::sink::Drain;
+use serde_json::Value as Json;
 
 /// A bounded background writer. Clones share the queue and its lifecycle.
 ///
@@ -190,6 +191,31 @@ impl Batch {
     }
 }
 
+fn estimated_size(event: &Event) -> usize {
+    fn heap(value: &Json) -> usize {
+        match value {
+            Json::String(text) => text.capacity(),
+            Json::Array(items) => {
+                items.capacity() * size_of::<Json>() + items.iter().map(heap).sum::<usize>()
+            }
+            Json::Object(map) => map
+                .iter()
+                .map(|(k, v)| size_of::<(String, Json)>() + k.capacity() + heap(v))
+                .sum(),
+            _ => 0,
+        }
+    }
+
+    let mut bytes = size_of::<Event>() + event.name.len();
+    for (key, value) in event.body.iter().chain(event.source.iter()) {
+        bytes += size_of::<(String, Json)>() + key.len() + heap(value);
+    }
+    for (key, value) in event.context.iter() {
+        bytes += key.len() + value.len() + size_of::<(String, String)>();
+    }
+    bytes
+}
+
 impl Sink for Batch {
     fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
         let state = self.0.as_ref();
@@ -211,7 +237,7 @@ impl Sink for Batch {
     }
 
     fn emit(&self, event: Event) {
-        let bytes = event.estimated_size();
+        let bytes = estimated_size(&event);
         let limit = self.0.max_buffered_bytes;
         if bytes > limit {
             warn(self.0.name, "dropped an oversized event (byte limit)");

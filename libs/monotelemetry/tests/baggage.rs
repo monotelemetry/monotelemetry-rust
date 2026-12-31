@@ -73,7 +73,7 @@ fn external_keys_of_the_same_types_do_not_affect_mtel_bindings() {
             OTHER_CONTEXT.get().unwrap().get("user_id"),
             Some("external")
         );
-        let baggage = Baggage::from(Context::current());
+        let baggage = Baggage::from(Scope::current().context());
         assert_eq!(
             baggage.properties("user_id"),
             incoming.properties("user_id")
@@ -83,5 +83,5 @@ fn external_keys_of_the_same_types_do_not_affect_mtel_bindings() {
     let row = output.take().pop().unwrap();
     assert_eq!(row.context.get("post_id"), Some("P42"));
     assert_eq!(row.context.get("user_id"), Some("U7"));
-    assert_eq!(Baggage::from(Context::current()), incoming);
+    assert_eq!(Baggage::from(Scope::current().context()), incoming);
 }

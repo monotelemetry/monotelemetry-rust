@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::borrow::Cow;
 use std::fmt;
 
 use baggage::Baggage;
@@ -48,28 +47,17 @@ impl Context {
         Self(Baggage::new())
     }
 
-    /// Captures the active context, or an empty one when no fields are bound.
+    /// Replaces only the current context until the guard drops. Start from
+    /// `Scope::current().context()` to retain inherited IDs. Drop the guard before `.await`.
     ///
     /// ```rust
-    /// # use monotelemetry_core::Context;
-    /// let _guard = Context::new().with("file_id", "F42").bind();
-    /// assert_eq!(Context::current().get("file_id"), Some("F42"));
-    /// ```
-    pub fn current() -> Self {
-        CONTEXT.get().unwrap_or_default()
-    }
-
-    /// Replaces only the current context until the guard drops. Start from `Context::current()` to
-    /// retain inherited IDs. Drop the guard before `.await`.
-    ///
-    /// ```rust
-    /// # use monotelemetry_core::Context;
-    /// let ids = Context::current().with("file_id", "F42");
+    /// # use monotelemetry_core::Scope;
+    /// let ids = Scope::current().context().with("file_id", "F42");
     /// {
     ///     let _file = ids.bind();
-    ///     assert_eq!(Context::current(), ids);
+    ///     assert_eq!(Scope::current().context(), ids);
     /// }
-    /// assert!(Context::current().is_empty());
+    /// assert!(Scope::current().context().is_empty());
     /// ```
     pub fn bind(&self) -> ScopeGuard {
         CONTEXT.bind(self.clone())
@@ -135,7 +123,7 @@ impl Context {
     /// assert_eq!(ids.iter().next(), Some(("file_id", "F42")));
     /// ```
     pub fn iter(&self) -> impl ExactSizeIterator<Item = (&str, &str)> {
-        self.into_iter()
+        self.0.iter()
     }
 }
 
@@ -166,44 +154,5 @@ impl From<Baggage> for Context {
 impl From<Context> for Baggage {
     fn from(value: Context) -> Self {
         value.0
-    }
-}
-
-impl<K, V> FromIterator<(K, V)> for Context
-where
-    K: Into<Cow<'static, str>>,
-    V: Into<Cow<'static, str>>,
-{
-    fn from_iter<I: IntoIterator<Item = (K, V)>>(pairs: I) -> Self {
-        Self::from(Baggage::from_iter(pairs))
-    }
-}
-
-/// Borrowed fields yielded by iterating over a [`Context`].
-#[derive(Clone, Debug)]
-pub struct ContextIter<'a>(baggage::Iter<'a>);
-
-impl<'a> Iterator for ContextIter<'a> {
-    type Item = (&'a str, &'a str);
-
-    #[inline]
-    fn next(&mut self) -> Option<Self::Item> {
-        self.0.next()
-    }
-
-    #[inline]
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        self.0.size_hint()
-    }
-}
-
-impl ExactSizeIterator for ContextIter<'_> {}
-
-impl<'a> IntoIterator for &'a Context {
-    type Item = (&'a str, &'a str);
-    type IntoIter = ContextIter<'a>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        ContextIter(self.0.iter())
     }
 }

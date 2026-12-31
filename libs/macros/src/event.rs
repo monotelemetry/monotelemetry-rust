@@ -77,6 +77,10 @@ pub fn parse(input: ParseStream) -> Result<TokenStream> {
             use #sdk::__private::Input as _;
             match (#(#args,)*) {
                 #inputs => #pending.emit_static(
+                    {
+                        static SITE: #sdk::__private::Callsite = #sdk::__private::Callsite::new();
+                        &SITE
+                    },
                     ::core::module_path!(),
                     ::core::concat!(::core::file!(), ":", ::core::line!()),
                     || [#(#body),*],

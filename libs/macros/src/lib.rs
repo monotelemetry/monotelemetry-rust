@@ -72,8 +72,8 @@ fn parse_fields(input: ParseStream) -> Result<Punctuated<(LitStr, Expr), Token![
 /// `serde::Serialize`. Each expression is evaluated once in source order. Only the
 /// last value of a repeated key is recorded.
 ///
-/// A `String` moves into the event. Use `name = &name` to keep using the original.
-/// Other serializable values are borrowed during capture.
+/// A `String` or `serde_json::Value` moves into the event. Pass a reference to
+/// retain the original. Other serializable values are borrowed during capture.
 ///
 /// An explicit `Emitter` takes precedence over the local emitter and then
 /// the process default. If no emitter is available or every sink rejects

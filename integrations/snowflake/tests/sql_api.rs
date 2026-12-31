@@ -30,7 +30,6 @@ use monotelemetry::Context;
 use monotelemetry::Event;
 use monotelemetry::Sink;
 use monotelemetry::event::Body;
-use monotelemetry::sink::SinkExt as _;
 use monotelemetry_snowflake::SnowflakeConfig;
 use monotelemetry_snowflake::SnowflakeSink;
 use serde_json::Value as Json;

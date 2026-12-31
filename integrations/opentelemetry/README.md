@@ -20,4 +20,4 @@ Call `install(&provider)?` once at startup. For a new pipeline, follow the [OTLP
 
 If you export spans with `tracing-opentelemetry`, use `.with(monotelemetry_opentelemetry::tracing_layer(otel))` to register both layers. This lets `OpenTelemetrySink` and `SpanContextSink` read each closing span’s own IDs.
 
-If you register the layers separately, call `.with(Translator::new().layer()).with(otel)` in that order. Registering `otel` first removes the span context before MonoTelemetry can read it, so completed span events receive no automatic IDs.
+If you register the layers separately, call `.with(monotelemetry_tracing::layer()).with(otel)` in that order. Registering `otel` first removes the span context before MonoTelemetry can read it, so completed span events receive no automatic IDs.

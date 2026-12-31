@@ -119,7 +119,7 @@ async fn request_scope_carries_baggage_properties_and_trace_separately() {
     .await;
     let task = {
         let _guard = request.enter();
-        assert_eq!(Context::current().get("post_id"), Some("P42"));
+        assert_eq!(Scope::current().get("post_id"), Some("P42"));
         let _user = Scope::current().with("user_id", "U7").enter();
         async {
             monotelemetry::event!("comment.posted");
@@ -149,7 +149,7 @@ async fn request_scope_carries_baggage_properties_and_trace_separately() {
     assert_eq!(raw[0].context.get("traceparent"), Some("local"));
     assert_eq!(enriched[0].context.get("trace_id"), Some("custom"));
     assert_eq!(enriched[0].context.get("post_id"), Some("P42"));
-    assert!(Context::current().is_empty());
+    assert!(Scope::current().context().is_empty());
     assert!(Scope::current().trace_context().is_none());
 }
 
@@ -212,5 +212,5 @@ async fn cancellation_runs_cleanup_in_the_original_scope() {
     let events = output.take();
     assert_eq!(events[0].context.get("id"), Some("inner"));
     assert_eq!(events[0].context.get("trace_id"), Some(&PARENT[3..35]));
-    assert_eq!(Context::current().get("id"), Some("outer"));
+    assert_eq!(Scope::current().get("id"), Some("outer"));
 }

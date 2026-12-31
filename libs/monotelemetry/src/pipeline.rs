@@ -15,9 +15,9 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
+use monotelemetry_core::__private::Dispatch;
+use monotelemetry_core::__private::EmitterHandle;
 use monotelemetry_core::__private::PendingEvent;
-use monotelemetry_core::Dispatch;
-use monotelemetry_core::EmitterHandle;
 use monotelemetry_core::ScopeGuard;
 use monotelemetry_core::SetGlobalEmitterError;
 use serde::Serialize;
@@ -27,8 +27,8 @@ use serde_json::Value as Json;
 use crate::Event;
 use crate::Scope;
 use crate::Sink;
-use crate::sink::SinkExt as _;
-use crate::visit::to_json;
+use crate::delivery::Drain;
+use crate::input::to_json;
 
 #[derive(Default)]
 struct Outputs {
@@ -60,12 +60,6 @@ impl Dispatch for Outputs {
 pub struct Emitter {
     handle: EmitterHandle,
     outputs: Arc<Outputs>,
-}
-
-impl From<&Emitter> for EmitterHandle {
-    fn from(emitter: &Emitter) -> Self {
-        emitter.handle.clone()
-    }
 }
 
 impl Emitter {
@@ -109,7 +103,7 @@ impl Emitter {
     /// assert_eq!(saved.get("file_id"), Some("F42"));
     /// ```
     pub fn scope(&self) -> Scope {
-        Scope::current().with_emitter(self)
+        self.handle.scope()
     }
 
     /// Installs this emitter as the process default. A second installation returns
@@ -137,7 +131,7 @@ impl Emitter {
     /// }
     /// ```
     pub async fn flush(&self) {
-        self.outputs.sinks.flush().await
+        Drain::run(&self.outputs.sinks, false).await
     }
 
     /// Waits for pending writes and closes participating sinks, including shared clones. Finish
@@ -150,7 +144,7 @@ impl Emitter {
     /// }
     /// ```
     pub async fn shutdown(&self) {
-        self.outputs.sinks.shutdown().await
+        Drain::run(&self.outputs.sinks, true).await
     }
 
     /// Waits for pending writes while keeping buffered sinks open. Use this from synchronous code

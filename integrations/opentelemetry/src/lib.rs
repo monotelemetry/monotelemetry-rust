@@ -23,7 +23,6 @@ use monotelemetry::Event;
 use monotelemetry::Scope;
 use monotelemetry::Sink;
 use monotelemetry::sink::Drain;
-use monotelemetry_tracing::Translator;
 pub use opentelemetry;
 use opentelemetry::InstrumentationScope;
 use opentelemetry::Key;
@@ -49,7 +48,7 @@ use tracing_subscriber::registry::LookupSpan;
 /// Combines MonoTelemetry capture with an existing `tracing-opentelemetry` layer.
 /// Registers the translator first so [SpanContextSink] and [OpenTelemetrySink] can
 /// read the closing span’s IDs before the OpenTelemetry layer removes its context.
-/// If registering separately, use `.with(Translator::new().layer()).with(otel)`.
+/// If registering separately, use `.with(monotelemetry_tracing::layer()).with(otel)`.
 ///
 /// ```rust
 /// use monotelemetry_opentelemetry::opentelemetry;
@@ -69,7 +68,7 @@ pub fn tracing_layer<S>(otel: impl Layer<S>) -> impl Layer<S>
 where
     S: Subscriber + for<'a> LookupSpan<'a> + 'static,
 {
-    Translator::new().layer().and_then(otel)
+    monotelemetry_tracing::layer().and_then(otel)
 }
 
 fn event_context() -> opentelemetry::Context {
@@ -295,22 +294,6 @@ impl Sink for OpenTelemetrySink {
     }
 
     fn emit(&self, event: Event) {
-        const MAX_DEPTH: u8 = 24;
-
-        if event.name == "log"
-            && std::thread::current().name() == Some("reqwest-internal-sync-runtime")
-            && (event.source.configured_fields().contains_key("component")
-                || event.source.get_str("component").is_some_and(|name| {
-                    matches!(
-                        name.split("::").next(),
-                        Some(
-                            "hyper" | "hyper_util" | "reqwest" | "h2" | "rustls" | "tokio" | "mio"
-                        )
-                    )
-                }))
-        {
-            return;
-        }
         let target = self.use_component
             && (event.body.contains_key("level") || event.body.contains_key("message"));
         let error_field = event.source.get_str("error_field");
@@ -345,7 +328,7 @@ impl Sink for OpenTelemetrySink {
                     record.add_attribute(format!("body.{key}"), text);
                 }
             } else {
-                record.add_attribute(format!("body.{key}"), any_value(value, MAX_DEPTH));
+                record.add_attribute(format!("body.{key}"), any_value(value));
             }
         }
         if let Cow::Owned(name) = &event.name {
@@ -357,8 +340,7 @@ impl Sink for OpenTelemetrySink {
             record.set_body(event.name.into());
         }
 
-        for (key, value) in event.source.configured_fields() {
-            let key = key.as_str();
+        for (key, value) in event.source.iter() {
             if key == "error_field" && error_field.is_some() {
                 continue;
             }
@@ -372,15 +354,11 @@ impl Sink for OpenTelemetrySink {
                 continue;
             }
             if let Value::String(text) = value {
-                set_source(&mut record, target, key, text.clone().into());
+                set_source(&mut record, target, key, text);
             } else {
-                record.add_attribute(format!("source.{key}"), any_value(value.clone(), MAX_DEPTH));
+                record.add_attribute(format!("source.{key}"), any_value(value.clone()));
             }
         }
-        for (key, value) in event.source.callsite() {
-            set_source(&mut record, target, key, value.clone());
-        }
-
         let context = event_context();
         let span = context.span();
         let active = span.span_context();
@@ -407,9 +385,9 @@ impl Sink for OpenTelemetrySink {
     }
 }
 
-fn set_source(record: &mut impl LogRecord, target: bool, key: &str, value: Cow<'static, str>) {
+fn set_source(record: &mut impl LogRecord, target: bool, key: &str, value: &str) {
     if target && key == "component" && !value.is_empty() {
-        record.set_target(value);
+        record.set_target(value.to_owned());
         return;
     }
     if key == "code_location"
@@ -422,15 +400,11 @@ fn set_source(record: &mut impl LogRecord, target: bool, key: &str, value: Cow<'
         && let Ok(line) = suffix.parse::<u32>()
         && line > 0
     {
-        let path = match &value {
-            Cow::Borrowed(location) => AnyValue::from(&location[..file.len()]),
-            Cow::Owned(_) => AnyValue::from(file.to_owned()),
-        };
-        record.add_attribute("code.file.path", path);
+        record.add_attribute("code.file.path", file.to_owned());
         record.add_attribute("code.line.number", i64::from(line));
         return;
     }
-    record.add_attribute(format!("source.{key}"), value);
+    record.add_attribute(format!("source.{key}"), value.to_owned());
 }
 
 fn severity(text: &str) -> Option<(&'static str, Severity)> {
@@ -445,7 +419,7 @@ fn severity(text: &str) -> Option<(&'static str, Severity)> {
     .find(|(name, _)| text.eq_ignore_ascii_case(name))
 }
 
-fn any_value(value: Value, depth: u8) -> AnyValue {
+fn any_value(value: Value) -> AnyValue {
     match value {
         Value::Null => "null".into(),
         Value::Bool(value) => value.into(),
@@ -461,11 +435,7 @@ fn any_value(value: Value, depth: u8) -> AnyValue {
             }
             value.to_string().into()
         }
-        Value::Array(_) | Value::Object(_) if depth == 0 => "null".into(),
-        Value::Array(items) => items.into_iter().map(|v| any_value(v, depth - 1)).collect(),
-        Value::Object(map) => map
-            .into_iter()
-            .map(|(k, v)| (k, any_value(v, depth - 1)))
-            .collect(),
+        Value::Array(items) => items.into_iter().map(any_value).collect(),
+        Value::Object(map) => map.into_iter().map(|(k, v)| (k, any_value(v))).collect(),
     }
 }

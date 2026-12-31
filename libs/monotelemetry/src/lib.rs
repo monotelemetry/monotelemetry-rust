@@ -57,13 +57,11 @@ pub mod emitter {
 /// The fields that make up an [`Event`].
 pub mod event {
     pub use monotelemetry_core::Body;
-    pub use monotelemetry_core::BodyIntoIter;
     pub use monotelemetry_core::Source;
 }
 
 /// Scope guards, scoped futures and incoming trace context.
 pub mod scope {
-    pub use monotelemetry_core::ContextIter;
     pub use monotelemetry_core::ScopeGuard;
     pub use monotelemetry_core::Scoped;
     pub use monotelemetry_core::TraceContext;
@@ -78,14 +76,16 @@ mod pipeline;
 pub use self::pipeline::Emitter;
 
 mod diagnostic;
-mod visit;
+mod input;
 
 #[doc(hidden)]
 pub mod __private {
+    pub type Callsite = std::sync::OnceLock<(serde_json::Value, serde_json::Value)>;
+
     pub use crate::diagnostic::warn;
     pub use crate::diagnostic::warn_with_detail;
-    pub use crate::visit::Input;
-    pub use crate::visit::to_json;
+    pub use crate::input::Input;
+    pub use crate::input::to_json;
 }
 
 /// Installs the process default and sets `source.service`. Keep the returned

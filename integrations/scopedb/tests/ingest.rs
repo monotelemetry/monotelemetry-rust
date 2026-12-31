@@ -21,8 +21,8 @@ use axum::http::StatusCode;
 use axum::http::Uri;
 use axum::routing::post;
 use monotelemetry::Emitter;
+use monotelemetry::Sink as _;
 use monotelemetry::sink::MapSink;
-use monotelemetry::sink::SinkExt as _;
 use monotelemetry_scopedb::QueueConfig;
 use monotelemetry_scopedb::ScopeDBSink;
 use monotelemetry_scopedb::scopedb_client::CatalogTable;
@@ -163,9 +163,9 @@ async fn writes_typed_events_and_isolates_oversized_integers() {
         json!([0, i64::MAX, u64::MAX.to_string()])
     );
     assert_eq!(rows[1]["source"]["node"], u64::MAX.to_string());
-    assert_eq!(originals[0].source.configured_fields()["node"], u64::MAX);
+    assert_eq!(originals[0].source.get("node").unwrap(), u64::MAX);
     assert_eq!(
-        originals[0].source.configured_fields()["workers"]["ids"][2],
+        originals[0].source.get("workers").unwrap()["ids"][2],
         u64::MAX
     );
     assert_eq!(rows[0]["body"], json!({"count": 1, "role": "owner"}));

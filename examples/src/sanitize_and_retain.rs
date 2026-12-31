@@ -45,7 +45,8 @@ fn main() {
     let audit = Recorder::default();
     let emitter = Emitter::builder()
         .source("service", "billing")
-        .sink(Redact((all.clone(), JsonSink::default())))
+        .sink(Redact(all.clone()))
+        .sink(Redact(JsonSink::default()))
         .sink(Redact(FilterSink::by_name(audit.clone(), |name| {
             name == "payment.finished"
         })))

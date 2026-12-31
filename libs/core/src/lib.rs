@@ -23,22 +23,20 @@ pub use tracecontext::TraceContext;
 
 #[doc(hidden)]
 pub mod __private {
+    pub use crate::emitter::Dispatch;
+    pub use crate::emitter::EmitterHandle;
     pub use crate::emitter::PendingEvent;
     pub use crate::scope::current_or_parent;
 }
 
 mod context;
 pub use self::context::Context;
-pub use self::context::ContextIter;
 
 mod emitter;
-pub use self::emitter::Dispatch;
-pub use self::emitter::EmitterHandle;
 pub use self::emitter::SetGlobalEmitterError;
 
 mod event;
 pub use self::event::Body;
-pub use self::event::BodyIntoIter;
 pub use self::event::Event;
 pub use self::event::Source;
 

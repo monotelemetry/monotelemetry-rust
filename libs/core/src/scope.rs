@@ -22,8 +22,8 @@ use scopes::ScopeGuard;
 
 use crate::Body;
 use crate::Context;
-use crate::EmitterHandle;
 use crate::TraceContext;
+use crate::emitter::EmitterHandle;
 use crate::emitter::GLOBAL;
 use crate::emitter::PendingEvent;
 
@@ -98,6 +98,12 @@ pub fn current_or_parent(parent: impl FnOnce() -> Option<Scope>) -> Option<Scope
         return None;
     }
     Some(scope)
+}
+
+impl EmitterHandle {
+    pub fn scope(&self) -> Scope {
+        Scope(scopes::Scope::current().with(&EMITTER, self.clone()))
+    }
 }
 
 impl Scope {
@@ -185,18 +191,6 @@ impl Scope {
             Some(trace) => Self(self.0.with(&REMOTE, trace)),
             None => Self(self.0.without(&REMOTE)),
         }
-    }
-
-    /// Routes events in a derived scope through the supplied emitter, preserving the saved IDs.
-    ///
-    /// ```rust
-    /// # use monotelemetry_core::{Scope, EmitterHandle};
-    /// fn indexing_scope(file: &Scope, indexer: EmitterHandle) -> Scope {
-    ///     file.with_emitter(indexer)
-    /// }
-    /// ```
-    pub fn with_emitter(&self, emitter: impl Into<EmitterHandle>) -> Self {
-        Self(self.0.with(&EMITTER, emitter.into()))
     }
 
     /// Returns a new scope with one context field added or shadowed. Other bindings stay intact.
