@@ -30,7 +30,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .with("file_id", "F42")
             .enter();
         monotelemetry::event!("file.uploaded", size_bytes = 4096);
-        monotelemetry::event!("file.indexed", page_count = 3);
+        monotelemetry::event!("file.indexed", pages = 3);
     }
     app.shutdown().await;
     Ok(())

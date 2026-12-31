@@ -88,12 +88,7 @@ fn parse_fields(input: ParseStream) -> Result<Punctuated<(LitStr, Expr), Token![
 /// monotelemetry::init("uploads", TerminalSink::new())?;
 /// let _file = Scope::current().with("file_id", "F42").enter();
 /// let size_bytes = 4096;
-/// event!(
-///     "file.uploaded",
-///     size_bytes,
-///     content_type = "pdf",
-///     page_count = 3
-/// );
+/// event!("file.uploaded", size_bytes, content_type = "pdf", pages = 3);
 ///
 /// let indexer = Emitter::builder().sink(TerminalSink::new()).build();
 /// event!(indexer, "file.indexed", "index.tags" = ["pdf", "public"]);
@@ -119,7 +114,7 @@ pub fn event(input: TokenStream) -> TokenStream {
 ///
 /// #[monotelemetry::scope(project_id, file_id = id)]
 /// fn index(project_id: &str, id: u64) {
-///     monotelemetry::event!("file.indexed", page_count = 3);
+///     monotelemetry::event!("file.indexed", pages = 3);
 /// }
 ///
 /// monotelemetry::init("indexer", TerminalSink::new())?;

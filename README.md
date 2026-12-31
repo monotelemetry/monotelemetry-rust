@@ -40,14 +40,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .enter();
 
     monotelemetry::event!("file.uploaded", size_bytes = 4096);
-    monotelemetry::event!("file.indexed", page_count = 3);
+    monotelemetry::event!("file.indexed", pages = 3);
     Ok(())
 }
 ```
 
 Run `cargo run`. Both lines in the terminal should include `project_id="P7"` and `file_id="F42"`.
 
-- **Body** describes one occurrence. Only the upload records `size_bytes`.
+- **Body** describes one occurrence. Only the upload records `size_bytes` and only indexing records `pages`.
 - **Source** describes where the event came from. The emitter supplies `service`. The terminal hides source fields by default.
 - **Context** carries the IDs shared by both events. The guard keeps them active until it drops.
 
@@ -66,7 +66,7 @@ use monotelemetry::{Scope, ScopedExt};
 use monotelemetry::sink::TerminalSink;
 
 async fn index() {
-    monotelemetry::event!("file.indexed", page_count = 3);
+    monotelemetry::event!("file.indexed", pages = 3);
 }
 
 #[tokio::main(flavor = "current_thread")]

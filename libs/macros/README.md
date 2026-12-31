@@ -5,7 +5,7 @@ use monotelemetry::sink::TerminalSink;
 
 #[monotelemetry::scope(project_id, file_id = id)]
 fn index(project_id: &str, id: u64) {
-    monotelemetry::event!("file.indexed", page_count = 3);
+    monotelemetry::event!("file.indexed", pages = 3);
 }
 
 monotelemetry::init("indexer", TerminalSink::new()).unwrap();

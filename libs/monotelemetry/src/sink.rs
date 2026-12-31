@@ -151,13 +151,13 @@ impl<S: Sink, F: Fn(&Event) -> bool + Send + Sync + 'static> FilterSink<S, F, fa
     /// let sink = FilterSink::by_event(TerminalSink::new(), |event| {
     ///     event
     ///         .body
-    ///         .get("page_count")
+    ///         .get("pages")
     ///         .and_then(|v| v.as_u64())
     ///         .unwrap_or(0)
     ///         > 10
     /// });
     /// monotelemetry::init("uploads", sink).unwrap();
-    /// monotelemetry::event!("file.indexed", page_count = 12);
+    /// monotelemetry::event!("file.indexed", pages = 12);
     /// ```
     pub fn by_event(sink: S, accepts: F) -> Self {
         Self { sink, accepts }
