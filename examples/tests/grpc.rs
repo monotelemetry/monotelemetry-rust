@@ -158,7 +158,7 @@ async fn grpc_isolates_concurrent_calls_and_reuses_the_channel() {
     check("c").await;
 
     let mut events = output.take();
-    events.sort_by_key(|e| e.body["service"].as_str().unwrap().to_owned());
+    events.sort_by_key(|e| e.body.get("service").unwrap().as_str().unwrap().to_owned());
     let calls = [
         ("health.checked", Some("a,1")),
         ("health.rejected", Some("b=2")),

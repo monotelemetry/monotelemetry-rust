@@ -88,7 +88,7 @@ async fn main() -> Result<(), tower::BoxError> {
         assert_eq!(event.source.get("service").unwrap(), "notifications");
         assert_eq!(event.context, comment.context());
         assert_eq!(event.body.len(), 1);
-        assert_eq!(event.body["recipient_id"], recipient_id);
+        assert_eq!(event.body.get("recipient_id").unwrap(), recipient_id);
     }
     Ok(())
 }

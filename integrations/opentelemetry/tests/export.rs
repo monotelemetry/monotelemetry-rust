@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::borrow::Cow;
 use std::collections::HashMap;
 
 use log::Log as _;
@@ -21,7 +20,7 @@ use monotelemetry::Event;
 use monotelemetry::Scope;
 use monotelemetry::Sink;
 use monotelemetry::event::Body;
-use monotelemetry::scope::TraceContext;
+use monotelemetry::propagation;
 use monotelemetry::sink::MapSink;
 use monotelemetry::sink::TraceIdSink;
 use monotelemetry_opentelemetry::OpenTelemetrySink;
@@ -535,7 +534,7 @@ fn native_events_and_captured_logs_use_the_same_fields() {
     assert_eq!(event.body(), Some(&AnyValue::from("queued")));
     assert_eq!(event.severity_number(), Some(Severity::Info));
     assert_eq!(event.severity_text(), Some("INFO"));
-    assert!(matches!(event.target(), Some(Cow::Borrowed(target)) if *target == module_path!()));
+    assert_eq!(event.target().unwrap().as_ref(), module_path!());
     assert!(group(event, "body").is_empty());
 }
 
@@ -748,24 +747,24 @@ fn span_context_fills_only_compatible_ids() {
     let provider = SdkTracerProvider::builder().build();
     let span = provider.tracer("app").start("job");
     let ids = span.span_context();
-    let empty = monotelemetry::Context::new();
-    let trace = empty.clone().with("trace_id", ids.trace_id());
-    let span_only = empty.clone().with("span_id", ids.span_id());
-    let pair = trace.clone().with("span_id", ids.span_id());
+    let empty = app.scope();
+    let trace = empty.with("trace_id", ids.trace_id());
+    let span_only = empty.with("span_id", ids.span_id());
+    let pair = trace.with("span_id", ids.span_id());
     let _active = opentelemetry::Context::current_with_span(span).attach();
     for fields in [empty.clone(), trace, span_only, pair.clone()] {
-        let _scope = app.scope().with_context(fields).enter();
+        let _scope = fields.enter();
         monotelemetry::event!("job.started");
-        assert_eq!(output.take()[0].context, pair);
+        assert_eq!(output.take()[0].context, pair.context());
     }
     for fields in [
-        empty.clone().with("trace_id", "other"),
-        empty.clone().with("span_id", ""),
+        empty.with("trace_id", "other"),
+        empty.with("span_id", ""),
         pair.with("span_id", "other"),
     ] {
-        let _scope = app.scope().with_context(fields.clone()).enter();
+        let _scope = fields.enter();
         monotelemetry::event!("job.started");
-        assert_eq!(output.take()[0].context, fields);
+        assert_eq!(output.take()[0].context, fields.context());
     }
 }
 
@@ -777,7 +776,6 @@ fn incoming_and_active_ids_follow_wrapper_order() {
     let id = span.span_context().span_id().to_string();
     let _active = opentelemetry::Context::current_with_span(span).attach();
     let parent = "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01";
-    let remote = TraceContext::from_headers(parent, None).unwrap();
     let plain = Recorder::default();
     let mtel = Recorder::default();
     let otel = Recorder::default();
@@ -788,7 +786,10 @@ fn incoming_and_active_ids_follow_wrapper_order() {
         .build();
     let _guard = app.bind();
     monotelemetry::event!("scheduled");
-    let _scope = Scope::current().with_trace_context(remote).enter();
+    let _scope = propagation::receive(&Scope::current(), |name| {
+        (name == "traceparent").then_some(parent.as_bytes())
+    })
+    .enter();
     monotelemetry::event!("received");
     {
         let _guard = Scope::current().with("span_id", "other").enter();

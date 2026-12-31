@@ -205,7 +205,7 @@ impl BigQuerySink {
                 })?;
                 const LIMIT: usize = 9_500_000;
                 if row.len() + 11 > LIMIT {
-                    warn("BigQuerySink", "dropped an oversized event (row limit)");
+                    warn("BigQuerySink", "dropped an oversized event (row limit)", "");
                     continue;
                 }
                 if payload.len() + row.len() + 3 > LIMIT {
@@ -261,8 +261,8 @@ fn send(
 }
 
 impl Sink for BigQuerySink {
-    fn drains(&self, register: &mut dyn FnMut(&Drain)) {
-        self.batch.drains(register);
+    fn drains(&self) -> Vec<Drain> {
+        self.batch.drains()
     }
 
     fn emit(&self, event: Event) {

@@ -49,7 +49,7 @@ fn delivers_on_interval_and_on_last_drop_without_a_runtime() {
     assert_eq!(rows[0].name, "comment.posted");
     assert_eq!(rows[0].source.get("service").unwrap(), "comments");
     assert_eq!(rows[0].context.get("user_id"), Some("U7"));
-    assert_eq!(rows[0].body["mentions"], 2);
+    assert_eq!(rows[0].body.get("mentions").unwrap(), 2);
     {
         let _scope = scope.enter();
         monotelemetry::event!("comment.indexed");
@@ -242,8 +242,11 @@ async fn mapped_and_direct_emitters_share_a_batch_until_both_shut_down() {
         let (sent, received) = mpsc::channel();
         let batch = Batch::new("mapped", move |events| {
             for event in events {
-                sent.send((event.name.clone(), event.body["seq"].as_u64().unwrap()))
-                    .unwrap();
+                sent.send((
+                    event.name.clone(),
+                    event.body.get("seq").unwrap().as_u64().unwrap(),
+                ))
+                .unwrap();
             }
             Ok(())
         })
@@ -290,8 +293,8 @@ async fn wrapped_outputs_share_a_writer_and_suppress_recursive_events() {
             self.0.emit(event);
         }
 
-        fn drains(&self, register: &mut dyn FnMut(&Drain)) {
-            self.0.drains(register);
+        fn drains(&self) -> Vec<Drain> {
+            self.0.drains()
         }
     }
 

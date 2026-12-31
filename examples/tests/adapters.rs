@@ -29,7 +29,8 @@ use http_body::Frame;
 use http_body_util::BodyExt;
 use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
-use monotelemetry::scope::TraceContext;
+use monotelemetry::propagation;
+use monotelemetry::propagation::TraceContext;
 use poem::Endpoint;
 use poem::EndpointExt;
 use tower::Layer;
@@ -38,10 +39,16 @@ use tower::Service;
 const PARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
 
 fn client_scope() -> Scope {
-    Scope::default()
-        .with("user", "alice")
-        .with("trace_id", "domain")
-        .with_trace_context(TraceContext::from_headers(PARENT, Some("example=1")).unwrap())
+    propagation::receive(
+        &Scope::default()
+            .with("user", "alice")
+            .with("trace_id", "domain"),
+        |name| match name {
+            "traceparent" => Some(PARENT.as_bytes()),
+            "tracestate" => Some("example=1".as_bytes()),
+            _ => None,
+        },
+    )
 }
 
 #[test]
@@ -99,7 +106,7 @@ fn check_request_scope() {
     assert_eq!(scope.get("user"), Some("alice"));
     assert_eq!(scope.get("trace_id"), Some("domain"));
     assert_eq!(
-        scope.trace_context().unwrap().tracestate(),
+        propagation::trace_context(&scope).unwrap().tracestate(),
         Some("example=1")
     );
 }
@@ -156,7 +163,7 @@ async fn tower_scopes_service_dispatch_and_response_body_even_on_cancellation() 
             assert!(body.frame().await.is_none());
         }
         drop(body);
-        assert!(Scope::current().trace_context().is_none());
+        assert!(propagation::trace_context(&Scope::current()).is_none());
     }
 }
 
@@ -167,7 +174,7 @@ async fn poem_extracts_both_protocols_into_an_independent_request_scope() {
         assert_eq!(scope.get("user"), Some("bob"));
         assert_eq!(scope.get("trace_id"), None);
         assert_eq!(
-            scope.trace_context().and_then(TraceContext::tracestate),
+            propagation::trace_context(&scope).and_then(TraceContext::tracestate),
             Some("a=1,b=2")
         );
         "ok"
@@ -193,14 +200,16 @@ async fn poem_isolates_requests_and_rejects_multiple_parents() {
     let app = poem::endpoint::make(|_| async {
         tokio::task::yield_now().await;
         let scope = Scope::current();
-        assert!(scope.trace_context().is_none());
+        assert!(propagation::trace_context(&scope).is_none());
         assert_eq!(scope.get("user"), Some("alice"));
         assert_eq!(scope.get("trace_id"), None);
         "ok"
     })
-    .with(monotelemetry_poem::server().with_scope(
-        Scope::default().with_trace_context(TraceContext::from_headers(PARENT, None).unwrap()),
-    ));
+    .with(
+        monotelemetry_poem::server().with_scope(propagation::receive(&Scope::default(), |name| {
+            (name == "traceparent").then_some(PARENT.as_bytes())
+        })),
+    );
     let mut request = poem::Request::builder()
         .header("baggage", "user=alice")
         .finish();
@@ -211,7 +220,7 @@ async fn poem_isolates_requests_and_rejects_multiple_parents() {
         .headers_mut()
         .append("traceparent", PARENT.parse().unwrap());
     app.call(request).in_scope(client_scope()).await.unwrap();
-    assert!(Scope::current().trace_context().is_none());
+    assert!(propagation::trace_context(&Scope::current()).is_none());
 }
 
 #[test]
@@ -226,7 +235,8 @@ fn reqwest_and_awc_forward_to_actix_with_redirect_and_header_boundaries() {
                     let scope = Scope::current();
                     let user = scope.get("user").unwrap_or("-");
                     let trace_id = scope.get("trace_id").unwrap_or("-");
-                    let parent = scope.trace_context().map_or("-", |ctx| ctx.traceparent());
+                    let parent =
+                        propagation::trace_context(&scope).map_or("-", |ctx| ctx.traceparent());
                     HttpResponse::Found()
                         .insert_header(("location", "http://127.0.0.1:1/"))
                         .body(format!("{user} {trace_id} {parent}"))

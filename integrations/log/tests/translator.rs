@@ -72,8 +72,8 @@ fn typed_records_respect_native_severity_name_and_context() {
     }
     let [event, query]: [Event; 2] = memory.take().try_into().unwrap();
     assert_eq!(query.source.get("component").unwrap(), "db::query");
-    assert_eq!(query.body["level"], "trace");
-    assert_eq!(query.body["table"], "orders");
+    assert_eq!(query.body.get("level").unwrap(), "trace");
+    assert_eq!(query.body.get("table").unwrap(), "orders");
     assert!(
         query
             .body
@@ -82,17 +82,17 @@ fn typed_records_respect_native_severity_name_and_context() {
     );
     assert_eq!(event.name, "log");
     assert_eq!(event.source.get("component").unwrap(), "db::pool");
-    assert_eq!(event.body["level"], "warn");
+    assert_eq!(event.body.get("level").unwrap(), "warn");
     assert_eq!(event.context.get("request_id"), Some("req-42"));
     assert_eq!(event.source.get("service").unwrap(), "api");
-    assert_eq!(event.body["n"], 42);
-    assert_eq!(event.body["message"], "structured");
-    assert_eq!(event.body["ok"], false);
-    assert_eq!(event.body["details"][1], 3);
+    assert_eq!(event.body.get("n").unwrap(), 42);
+    assert_eq!(event.body.get("message").unwrap(), "structured");
+    assert_eq!(event.body.get("ok").unwrap(), false);
+    assert_eq!(event.body.get("details").unwrap()[1], 3);
     assert_eq!(event.source.get("code_location").unwrap(), "pool.rs:7");
     assert!(!event.body.contains_key("target"));
-    assert_eq!(event.body["code.file.path"], "shadowed.rs");
-    assert_eq!(event.body["code.line.number"], 90);
+    assert_eq!(event.body.get("code.file.path").unwrap(), "shadowed.rs");
+    assert_eq!(event.body.get("code.line.number").unwrap(), 90);
     assert!(!event.body.contains_key("callsite"));
 }
 
@@ -119,7 +119,7 @@ fn file_and_line_are_independent() {
     assert!(!events[2].source.contains_key("code_location"));
     assert!(!events[2].source.contains_key("component"));
     assert_eq!(events[3].source.get("component").unwrap(), "worker::pool");
-    assert_eq!(events[2].body["code.file.path"], "driver.rs");
+    assert_eq!(events[2].body.get("code.file.path").unwrap(), "driver.rs");
 }
 
 #[test]
@@ -162,9 +162,9 @@ fn all_levels_reach_sinks_and_preserve_conflicting_fields() {
         .iter()
         .zip(["error", "warn", "info", "debug", "trace"])
     {
-        assert_eq!(event.body["level"], expected);
+        assert_eq!(event.body.get("level").unwrap(), expected);
     }
-    assert_eq!(events[5].body["level"], 42);
+    assert_eq!(events[5].body.get("level").unwrap(), 42);
     assert!(!events[6].body.contains_key("level"));
     assert_eq!(selected.take(), [events[1].clone(), events[4].clone()]);
 }
@@ -225,8 +225,8 @@ fn filtering_and_formatting_cannot_emit_additional_events() {
     assert_eq!(probe.0.get(), 4);
     assert_eq!(events[0].name, "log");
     assert_eq!(events[0].source.get("component").unwrap(), "db::pool");
-    assert_eq!(events[0].body["message"], "pool ready");
-    assert_eq!(events[0].body["status"], "ready");
+    assert_eq!(events[0].body.get("message").unwrap(), "pool ready");
+    assert_eq!(events[0].body.get("status").unwrap(), "ready");
     assert_eq!(events[1].name, "done");
 }
 
@@ -249,11 +249,11 @@ fn explicit_empty_values_block_log_defaults() {
     }
     let [first, second]: [Event; 2] = memory.take().try_into().unwrap();
     assert_eq!(first.body.len(), 2);
-    assert_eq!(first.body["level"], serde_json::Value::Null);
-    assert_eq!(first.body["message"], false);
+    assert_eq!(first.body.get("level").unwrap(), &serde_json::Value::Null);
+    assert_eq!(first.body.get("message").unwrap(), false);
     assert_eq!(second.body.len(), 2);
-    assert_eq!(second.body["level"], 0);
-    assert_eq!(second.body["message"], "");
+    assert_eq!(second.body.get("level").unwrap(), 0);
+    assert_eq!(second.body.get("message").unwrap(), "");
 }
 
 #[test]
@@ -280,6 +280,6 @@ fn failing_formatter_preserves_structured_message() {
             .build(),
     );
     let events = memory.take();
-    assert_eq!(events[0].body["message"], 42);
-    assert_eq!(events[0].body["level"], "custom");
+    assert_eq!(events[0].body.get("message").unwrap(), 42);
+    assert_eq!(events[0].body.get("level").unwrap(), "custom");
 }

@@ -34,8 +34,7 @@
 //!
 //! Use [`ScopedExt`] to carry a scope into a new task. For a buffered destination,
 //! keep the emitter returned by [`init`] and call [`Emitter::shutdown`] after the
-//! last producer finishes. The `blocking` feature also provides synchronous
-//! flush and shutdown methods.
+//! last producer finishes.
 //!
 //! The [Rust guide](https://monotelemetry.io/docs/sdk/rust) covers middleware,
 //! database sinks and OpenTelemetry export.
@@ -44,6 +43,7 @@ pub use monotelemetry_core::Context;
 pub use monotelemetry_core::Event;
 pub use monotelemetry_core::Scope;
 pub use monotelemetry_core::ScopedExt;
+pub use monotelemetry_core::propagation;
 pub use monotelemetry_macros::event;
 pub use monotelemetry_macros::scope;
 
@@ -55,21 +55,16 @@ pub mod emitter {
 
 /// The fields that make up an [`Event`].
 pub mod event {
-    pub use monotelemetry_core::ArrayRef;
     pub use monotelemetry_core::Body;
-    pub use monotelemetry_core::NumberRef;
-    pub use monotelemetry_core::ObjectRef;
     pub use monotelemetry_core::Source;
-    pub use monotelemetry_core::StrRef;
-    pub use monotelemetry_core::ValueRef;
+    pub use serde_json::Value;
 }
 
-/// Scope guards, scoped futures and incoming trace context.
+/// Scope guards and scoped futures.
 pub mod scope {
     #[doc(no_inline)]
     pub use monotelemetry_core::ScopeGuard;
     pub use monotelemetry_core::Scoped;
-    pub use monotelemetry_core::TraceContext;
 }
 
 pub mod sink;
@@ -85,10 +80,7 @@ mod input;
 
 #[doc(hidden)]
 pub mod __private {
-    pub use monotelemetry_core::__private::estimated_size;
-
     pub use crate::diagnostic::warn;
-    pub use crate::diagnostic::warn_with_detail;
     pub use crate::input::Input;
     pub use crate::input::to_json;
 }

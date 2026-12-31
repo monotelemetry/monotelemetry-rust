@@ -29,7 +29,20 @@ use crate::Scope;
 use crate::Sink;
 pub use crate::delivery::Drain;
 use crate::diagnostic::warn;
-use crate::diagnostic::warn_with_detail;
+use crate::propagation;
+
+/// Skips events emitted during a synchronous callback. Use this around delivery code that could
+/// itself emit events.
+///
+/// ```rust
+/// # use monotelemetry::sink::suppress;
+/// fn deliver(send: impl FnOnce() -> std::io::Result<()>) -> std::io::Result<()> {
+///     suppress(send)
+/// }
+/// ```
+pub fn suppress<R>(f: impl FnOnce() -> R) -> R {
+    monotelemetry_core::__private::suppress(f)
+}
 
 thread_local! {
     static SCRATCH: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
@@ -82,15 +95,17 @@ impl<S: Sink> Sink for TraceIdSink<S> {
     fn emit(&self, mut event: Event) {
         if !event.context.contains_key("span_id")
             && !event.context.contains_key("trace_id")
-            && let Some(trace) = Scope::current().trace_context()
+            && let Some(trace) = propagation::trace_context(&Scope::current())
         {
-            event.context = std::mem::take(&mut event.context).with("trace_id", trace.trace_id());
+            event
+                .context
+                .insert("trace_id".into(), trace.trace_id().to_owned().into());
         }
         self.0.emit(event);
     }
 
-    fn drains(&self, register: &mut dyn FnMut(&Drain)) {
-        self.0.drains(register);
+    fn drains(&self) -> Vec<Drain> {
+        self.0.drains()
     }
 }
 
@@ -137,8 +152,8 @@ impl<S: Sink, F: Fn(&str) -> bool + Send + Sync + 'static> Sink for FilterSink<S
         }
     }
 
-    fn drains(&self, register: &mut dyn FnMut(&Drain)) {
-        self.sink.drains(register);
+    fn drains(&self) -> Vec<Drain> {
+        self.sink.drains()
     }
 }
 
@@ -176,8 +191,8 @@ impl<S: Sink, F: Fn(&Event) -> bool + Send + Sync + 'static> Sink for FilterSink
         }
     }
 
-    fn drains(&self, register: &mut dyn FnMut(&Drain)) {
-        self.sink.drains(register);
+    fn drains(&self) -> Vec<Drain> {
+        self.sink.drains()
     }
 }
 
@@ -231,8 +246,8 @@ impl<S: Sink, F: Fn(Event) -> Event + Send + Sync + 'static> Sink for MapSink<S,
         }
     }
 
-    fn drains(&self, register: &mut dyn FnMut(&Drain)) {
-        self.sink.drains(register);
+    fn drains(&self) -> Vec<Drain> {
+        self.sink.drains()
     }
 }
 
@@ -266,16 +281,17 @@ impl<W: io::Write + Send + 'static> JsonSink<W> {
     /// ```
     pub fn new(writer: W) -> Self {
         let writer = Arc::new(Mutex::new(writer));
-        let drain = Drain::new(writer.clone(), |writer, _| async move {
+        let flush = |writer: Arc<Mutex<W>>| async move {
             let mut writer = writer.lock().unwrap_or_else(PoisonError::into_inner);
             if let Err(error) = writer.flush() {
-                warn_with_detail(
+                warn(
                     "JsonSink",
                     "flush failed",
                     format_args!(" ({})", error.kind()),
                 );
             }
-        });
+        };
+        let drain = Drain::new(writer.clone(), flush, flush);
         Self { writer, drain }
     }
 }
@@ -284,14 +300,18 @@ impl<W: io::Write + Send + 'static> Sink for JsonSink<W> {
     fn emit(&self, event: Event) {
         with_buffer(|line| {
             if serde_json::to_writer(&mut *line, &event).is_err() {
-                warn("JsonSink", "dropped an event because JSON encoding failed");
+                warn(
+                    "JsonSink",
+                    "dropped an event because JSON encoding failed",
+                    "",
+                );
                 return;
             }
             line.push(b'\n');
-            Scope::suppress(|| {
+            suppress(|| {
                 let mut writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
                 if let Err(error) = writer.write_all(line) {
-                    warn_with_detail(
+                    warn(
                         "JsonSink",
                         "write failed",
                         format_args!(" ({})", error.kind()),
@@ -301,8 +321,8 @@ impl<W: io::Write + Send + 'static> Sink for JsonSink<W> {
         });
     }
 
-    fn drains(&self, register: &mut dyn FnMut(&Drain)) {
-        register(&self.drain);
+    fn drains(&self) -> Vec<Drain> {
+        vec![self.drain.clone()]
     }
 }
 
@@ -378,13 +398,19 @@ impl TerminalSink {
             .then(|| event.source.iter())
             .into_iter()
             .flatten();
-        let context = event.context.iter().map(|(key, value)| (key, value.into()));
-        for (key, value) in event.body.iter().chain(source).chain(context) {
+        let write_key = |line: &mut Vec<u8>, key: &str| {
             let _ = write!(line, " {dim}");
             write_label(line, key);
             line.push(b'=');
             line.extend_from_slice(reset.as_bytes());
-            let _ = serde_json::to_writer(&mut *line, &value);
+        };
+        for (key, value) in event.body.iter().chain(source) {
+            write_key(line, key);
+            let _ = serde_json::to_writer(&mut *line, value);
+        }
+        for (key, value) in event.context.iter() {
+            write_key(line, key);
+            let _ = serde_json::to_writer(&mut *line, value);
         }
         line.push(b'\n');
     }

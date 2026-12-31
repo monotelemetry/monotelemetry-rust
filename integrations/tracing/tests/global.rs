@@ -42,10 +42,16 @@ fn only_name_filters_skip_evaluation_and_forwarded_logs_arrive_once() {
         .build();
     {
         let _scope = emitter.scope().with("request_id", "req-42").enter();
-        let span = tracing::info_span!("session", tenant = "acme", phase = tracing::field::Empty);
-        let _enter = span.enter();
-        span.record("phase", "commit");
         let mut evaluations = 0;
+        let _session = tracing::info_span!(
+            "session",
+            tenant = {
+                evaluations += 1;
+                "acme"
+            }
+        )
+        .entered();
+        assert_eq!(evaluations, 0);
         tracing::info!(name: "read", target: "storage", n = { evaluations += 1; evaluations });
         assert_eq!(evaluations, 0);
         tracing::debug!(name: "retry", target: "storage", n = { evaluations += 1; evaluations });
@@ -62,9 +68,8 @@ fn only_name_filters_skip_evaluation_and_forwarded_logs_arrive_once() {
     for event in &events {
         assert_eq!(event.source.get("service").unwrap(), "api");
         assert_eq!(event.context.get("request_id"), Some("req-42"));
-        assert_eq!(event.body["level"], "warn");
-        assert_eq!(event.body["tenant"], "acme");
-        assert_eq!(event.body["phase"], "commit");
+        assert_eq!(event.body.get("level").unwrap(), "warn");
+        assert!(!event.body.contains_key("tenant"));
         let line = event
             .source
             .get("code_location")
@@ -82,7 +87,7 @@ fn only_name_filters_skip_evaluation_and_forwarded_logs_arrive_once() {
     assert_eq!(events[0].source.get("component").unwrap(), "storage");
     assert_eq!(events[1].name, "log");
     assert_eq!(events[1].source.get("component").unwrap(), "storage::retry");
-    assert_eq!(events[0].body["attempt"], 2);
-    assert_eq!(events[0].body["message"], "retry");
-    assert_eq!(events[1].body["message"], "reconnect");
+    assert_eq!(events[0].body.get("attempt").unwrap(), 2);
+    assert_eq!(events[0].body.get("message").unwrap(), "retry");
+    assert_eq!(events[1].body.get("message").unwrap(), "reconnect");
 }

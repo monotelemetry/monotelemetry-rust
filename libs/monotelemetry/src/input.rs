@@ -52,7 +52,7 @@ pub fn to_json<T: Serialize + ?Sized>(value: &T) -> Json {
     match serde_json::to_value(value) {
         Ok(value) => value,
         Err(_) => {
-            warn("event", "could not serialize a field, using null");
+            warn("event", "could not serialize a field, using null", "");
             Json::Null
         }
     }

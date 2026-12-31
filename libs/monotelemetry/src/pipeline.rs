@@ -24,13 +24,12 @@ use monotelemetry_core::__private::PendingEvent;
 use monotelemetry_core::ScopeGuard;
 use serde::Serialize;
 use serde_json::Map;
-use serde_json::Value as Json;
+use serde_json::Value;
 
 use crate::Event;
 use crate::Scope;
 use crate::Sink;
 use crate::delivery::Registration;
-use crate::event::ValueRef;
 use crate::input::to_json;
 
 /// An emitter has already been installed for this process.
@@ -175,34 +174,6 @@ impl Emitter {
         }
     }
 
-    /// Waits for pending writes while keeping buffered sinks open. Use this from synchronous code
-    /// with the `blocking` feature. Completion does not guarantee delivery.
-    ///
-    /// ```rust
-    /// # use monotelemetry::Emitter;
-    /// fn checkpoint(app: &Emitter) {
-    ///     app.blocking_flush();
-    /// }
-    /// ```
-    #[cfg(feature = "blocking")]
-    pub fn blocking_flush(&self) {
-        futures_executor::block_on(self.flush())
-    }
-
-    /// Runs [`Self::shutdown`] synchronously with the `blocking` feature. A shared database
-    /// writer stays open until its last emitter shuts down.
-    ///
-    /// ```rust
-    /// # use monotelemetry::Emitter;
-    /// fn finish(app: &Emitter) {
-    ///     app.blocking_shutdown();
-    /// }
-    /// ```
-    #[cfg(feature = "blocking")]
-    pub fn blocking_shutdown(&self) {
-        futures_executor::block_on(self.shutdown())
-    }
-
     #[doc(hidden)]
     pub fn prepare<'a>(
         &'a self,
@@ -224,7 +195,7 @@ impl Emitter {
 /// ```
 #[derive(Default)]
 pub struct EmitterBuilder {
-    source: Map<String, Json>,
+    source: Map<String, Value>,
     sinks: Vec<Box<dyn Sink>>,
 }
 
@@ -240,10 +211,8 @@ impl EmitterBuilder {
     ///     Some("uploads")
     /// );
     /// ```
-    pub fn source_fields(&self) -> impl ExactSizeIterator<Item = (&str, ValueRef<'_>)> {
-        self.source
-            .iter()
-            .map(|(key, value)| (key.as_str(), ValueRef::from(value)))
+    pub fn source_fields(&self) -> impl ExactSizeIterator<Item = (&str, &Value)> {
+        self.source.iter().map(|(key, value)| (key.as_str(), value))
     }
 
     /// Adds a JSON source field. Reusing a key replaces its value. Serialization errors produce a

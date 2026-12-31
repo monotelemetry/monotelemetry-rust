@@ -93,7 +93,9 @@ async fn sends_active_trace_ids_without_overwriting_explicit_context() {
             let span = current.span();
             let context = span.span_context();
             if context.is_valid() && event.context.get("trace_id").is_none() {
-                event.context = event.context.with("trace_id", context.trace_id());
+                event
+                    .context
+                    .insert("trace_id".into(), context.trace_id().to_string().into());
             }
             event
         }))
@@ -166,7 +168,7 @@ async fn writes_typed_events_and_isolates_oversized_integers() {
         Some(u64::MAX)
     );
     assert_eq!(
-        Value::from(originals[0].source.get("workers").unwrap())["ids"][2],
+        originals[0].source.get("workers").unwrap()["ids"][2],
         u64::MAX
     );
     assert_eq!(rows[0]["body"], json!({"count": 1, "role": "owner"}));
@@ -180,7 +182,7 @@ async fn writes_typed_events_and_isolates_oversized_integers() {
             "stats": {"score": 0.125, "delta": -2, "ids": [7, u64::MAX.to_string()]}
         })
     );
-    assert_eq!(originals[1].body["stats"]["ids"][1], u64::MAX);
+    assert_eq!(originals[1].body.get("stats").unwrap()["ids"][1], u64::MAX);
     emitter.shutdown().await;
     assert!(received.try_recv().is_err());
 }

@@ -20,12 +20,11 @@ use std::task::Poll;
 use baggage::Baggage;
 use http::Request;
 use http::Response;
-use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
 use monotelemetry::event::Body;
-use monotelemetry::scope::TraceContext;
+use monotelemetry::propagation;
 use monotelemetry::sink::TraceIdSink;
 use monotelemetry_test::Recorder;
 use tower::Layer;
@@ -137,7 +136,7 @@ async fn request_scope_carries_baggage_properties_and_trace_separately() {
             assert!(!headers["traceparent"].is_sensitive());
             assert_eq!(headers["tracestate"], "vendor=x");
             assert!(headers["tracestate"].is_sensitive());
-            let trace = scope.trace_context().unwrap();
+            let trace = propagation::trace_context(&scope).unwrap();
             assert_eq!(trace.traceparent(), PARENT);
             assert_eq!(trace.tracestate(), Some("vendor=x"));
         }
@@ -151,7 +150,7 @@ async fn request_scope_carries_baggage_properties_and_trace_separately() {
     assert_eq!(enriched[0].context.get("trace_id"), Some("custom"));
     assert_eq!(enriched[0].context.get("post_id"), Some("P42"));
     assert!(Scope::current().context().is_empty());
-    assert!(Scope::current().trace_context().is_none());
+    assert!(propagation::trace_context(&Scope::current()).is_none());
 }
 
 #[test]
@@ -162,10 +161,13 @@ fn trace_id_sink_reads_the_explicit_event_scope() {
         .build();
     let base = app.scope();
     let other = PARENT.replace("4bf9", "cccc");
-    let remote = base.with_trace_context(TraceContext::from_headers(&other, None).unwrap());
-    let _guard = base
-        .with_trace_context(TraceContext::from_headers(PARENT, None).unwrap())
-        .enter();
+    let remote = propagation::receive(&base, |name| {
+        (name == "traceparent").then_some(other.as_bytes())
+    });
+    let _guard = propagation::receive(&base, |name| {
+        (name == "traceparent").then_some(PARENT.as_bytes())
+    })
+    .enter();
     remote.emit("other", Body::default);
     base.emit("local", Body::default);
     {
@@ -192,10 +194,9 @@ async fn cancellation_runs_cleanup_in_the_original_scope() {
     let app = Emitter::builder()
         .sink(TraceIdSink::new(output.clone()))
         .build();
-    let inner = app
-        .scope()
-        .with("id", "inner")
-        .with_trace_context(TraceContext::from_headers(PARENT, None).unwrap());
+    let inner = propagation::receive(&app.scope().with("id", "inner"), |name| {
+        (name == "traceparent").then_some(PARENT.as_bytes())
+    });
     let mut child = Box::pin(
         async {
             let _guard = Cleanup;
@@ -208,10 +209,77 @@ async fn cancellation_runs_cleanup_in_the_original_scope() {
         Poll::Ready(())
     })
     .await;
-    let _outer = Context::new().with("id", "outer").bind();
+    let _outer = Scope::current().with("id", "outer").enter();
     drop(child);
     let events = output.take();
     assert_eq!(events[0].context.get("id"), Some("inner"));
     assert_eq!(events[0].context.get("trace_id"), Some(&PARENT[3..35]));
     assert_eq!(Scope::current().get("id"), Some("outer"));
+}
+
+#[tokio::test]
+async fn captured_and_ambient_routes_are_independent() {
+    let left = Recorder::default();
+    let right = Recorder::default();
+    let a = Emitter::builder().sink(left.clone()).build();
+    let b = Emitter::builder()
+        .sink(TraceIdSink::new(right.clone()))
+        .build();
+    let saved = receive(a.scope(), &[b"project_id=P7"]).await;
+    let _another = Scope::current().with("project_id", "other").enter();
+    assert_eq!(b.scope().get("project_id"), Some("other"));
+    let routed = {
+        let _guard = saved.enter();
+        let child = b.scope().with("file_id", "F42");
+        assert_eq!(child.get("project_id"), Some("P7"));
+        {
+            let _b = b.bind();
+            monotelemetry::event!("bound");
+        }
+        monotelemetry::event!(b, "explicit");
+        monotelemetry::event!("restored");
+        child
+    };
+    tokio::spawn(async { monotelemetry::event!("in_task") }.in_scope(routed))
+        .await
+        .unwrap();
+    assert_eq!(Scope::current().get("project_id"), Some("other"));
+    let original = left.take();
+    let routed = right.take();
+    assert_eq!(original.len(), 1);
+    assert_eq!(original[0].name, "restored");
+    assert!(original[0].context.get("trace_id").is_none());
+    assert_eq!(routed.len(), 3);
+    for e in &routed {
+        assert_eq!(e.context.get("trace_id"), Some(&PARENT[3..35]));
+        assert_eq!(e.context.get("project_id"), Some("P7"));
+    }
+    assert_eq!(routed[2].context.get("file_id"), Some("F42"));
+}
+
+#[test]
+fn missing_or_invalid_parent_clears_the_trace_but_keeps_the_request_fields() {
+    let base = propagation::receive(&Scope::default().with("region", "eu"), |name| match name {
+        "traceparent" => Some(PARENT.as_bytes()),
+        "tracestate" => Some("vendor=old".as_bytes()),
+        _ => None,
+    });
+    for parent in [None, Some("bad".as_bytes())] {
+        let request = propagation::receive(&base, |name| match name {
+            "traceparent" => parent,
+            "baggage" => Some("region=us,file_id=F42".as_bytes()),
+            _ => None,
+        });
+        assert!(propagation::trace_context(&request).is_none());
+        let _guard = request.enter();
+        let mut outgoing = Request::new(());
+        monotelemetry_tower::inject_request(&mut outgoing);
+        assert_eq!(outgoing.headers()["baggage"], "region=eu,file_id=F42");
+        assert!(!outgoing.headers().contains_key("traceparent"));
+        assert!(!outgoing.headers().contains_key("tracestate"));
+    }
+    assert_eq!(
+        propagation::trace_context(&base).unwrap().traceparent(),
+        PARENT
+    );
 }

@@ -16,9 +16,9 @@ use std::io;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
-use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::Event;
+use monotelemetry::Scope;
 use monotelemetry::Sink;
 use monotelemetry::event::Body;
 use monotelemetry::sink::FilterSink;
@@ -47,9 +47,10 @@ async fn preserves_typed_events_and_supports_field_queries() {
             ("node".into(), stats.clone()),
         ])
         .into(),
-        context: Context::default()
+        context: Scope::default()
             .with("user_id", "U1")
-            .with("post_id", "P42"),
+            .with("post_id", "P42")
+            .context(),
         body: Body::from([("mentions", 2.into()), ("stats", stats.clone())]),
     };
     let emitter = Emitter::builder().sink(sink.clone()).build();
@@ -150,11 +151,11 @@ fn writes_from_a_synchronous_program() {
     for n in 1..=3 {
         monotelemetry::event!(app, "file.saved", n);
     }
-    app.blocking_flush();
+    pollster::block_on(app.flush());
     for n in 4..=6 {
         monotelemetry::event!(app, "file.saved", n);
     }
-    app.blocking_shutdown();
+    pollster::block_on(app.shutdown());
     let values: String = db
         .query_row(
             "SELECT string_agg(body.n::VARCHAR, ',' ORDER BY body.n) FROM events",

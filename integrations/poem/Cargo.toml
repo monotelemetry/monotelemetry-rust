@@ -34,13 +34,11 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
-baggage = { workspace = true }
 http = { workspace = true }
 http-body = { workspace = true }
-monotelemetry-core = { workspace = true }
+monotelemetry-core = { workspace = true, features = ["propagation"] }
 pin-project-lite = { workspace = true }
 poem = { workspace = true }
-tracecontext = { workspace = true }
 
 [dev-dependencies]
 monotelemetry = { workspace = true }

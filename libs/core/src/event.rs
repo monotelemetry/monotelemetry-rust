@@ -16,35 +16,32 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt;
 use std::iter::FusedIterator;
-use std::ops::Index;
 use std::sync::Arc;
 
 use serde::Serialize;
 use serde::Serializer;
 use serde_json::Map;
-use serde_json::Value as Json;
+use serde_json::Value;
 use smallvec::SmallVec;
 
 use crate::Context;
-use crate::ValueRef;
 
-type InlineFields = [(Cow<'static, str>, Json); 4];
+type InlineFields = [(Cow<'static, str>, Value); 4];
 
-/// Owned JSON fields describing one event. Indexing a missing field panics. Use [`get`](Self::get)
-/// for optional fields.
+/// Owned JSON fields describing one event.
 ///
 /// ```rust
 /// # use monotelemetry_core::Body;
 /// let mut body = Body::default();
 /// body.insert("size_bytes".into(), 4096.into());
-/// assert_eq!(body["size_bytes"], 4096);
+/// assert_eq!(body.get("size_bytes").unwrap(), 4096);
 /// ```
 #[derive(Debug, Clone, Default, Eq)]
 pub struct Body(SmallVec<InlineFields>);
 
 impl Body {
     #[inline]
-    pub(crate) fn from_static<const N: usize>(fields: [(Cow<'static, str>, Json); N]) -> Self {
+    pub(crate) fn from_static<const N: usize>(fields: [(Cow<'static, str>, Value); N]) -> Self {
         let mut body = Self::default();
         if N > body.0.inline_size() {
             return Self(SmallVec::from_vec(Vec::from(fields)));
@@ -61,8 +58,8 @@ impl Body {
     /// body.insert("size_bytes".into(), 4096.into());
     /// assert_eq!(body.get("size_bytes").unwrap().as_u64(), Some(4096));
     /// ```
-    pub fn get(&self, key: &str) -> Option<ValueRef<'_>> {
-        self.lookup(key).map(ValueRef::from)
+    pub fn get(&self, key: &str) -> Option<&Value> {
+        self.0.iter().find(|(k, _)| k == key).map(|(_, v)| v)
     }
 
     /// Borrows a field for editing without creating a missing key.
@@ -74,9 +71,9 @@ impl Body {
     /// if let Some(size) = body.get_mut("size_bytes") {
     ///     *size = 8192.into();
     /// }
-    /// assert_eq!(body["size_bytes"], 8192);
+    /// assert_eq!(body.get("size_bytes").unwrap(), 8192);
     /// ```
-    pub fn get_mut(&mut self, key: &str) -> Option<&mut Json> {
+    pub fn get_mut(&mut self, key: &str) -> Option<&mut Value> {
         self.0.iter_mut().find(|(k, _)| k == key).map(|(_, v)| v)
     }
 
@@ -90,7 +87,7 @@ impl Body {
     /// assert!(body.contains_key("checksum"));
     /// ```
     pub fn contains_key(&self, key: &str) -> bool {
-        self.lookup(key).is_some()
+        self.get(key).is_some()
     }
 
     /// Sets a field and returns its previous value, if any.
@@ -102,7 +99,7 @@ impl Body {
     /// let old = body.insert("size_bytes".into(), 8192.into());
     /// assert_eq!(old, Some(4096.into()));
     /// ```
-    pub fn insert(&mut self, key: Cow<'static, str>, value: Json) -> Option<Json> {
+    pub fn insert(&mut self, key: Cow<'static, str>, value: Value) -> Option<Value> {
         if let Some(old) = self.get_mut(&key) {
             return Some(std::mem::replace(old, value));
         }
@@ -119,7 +116,7 @@ impl Body {
     /// assert_eq!(body.remove("size_bytes"), Some(4096.into()));
     /// assert!(body.is_empty());
     /// ```
-    pub fn remove(&mut self, key: &str) -> Option<Json> {
+    pub fn remove(&mut self, key: &str) -> Option<Value> {
         let i = self.0.iter().position(|(k, _)| k == key)?;
         Some(self.0.remove(i).1)
     }
@@ -133,8 +130,8 @@ impl Body {
     /// let keys: Vec<_> = body.iter().map(|(key, _)| key).collect();
     /// assert_eq!(keys, ["size_bytes"]);
     /// ```
-    pub fn iter(&self) -> impl ExactSizeIterator<Item = (&str, ValueRef<'_>)> {
-        self.0.iter().map(|(k, v)| (k.as_ref(), ValueRef::from(v)))
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = (&str, &Value)> {
+        self.0.iter().map(|(k, v)| (k.as_ref(), v))
     }
 
     /// Borrows each value for editing while keeping the keys.
@@ -146,9 +143,9 @@ impl Body {
     /// for value in body.values_mut() {
     ///     *value = serde_json::Value::Null;
     /// }
-    /// assert!(body["size_bytes"].is_null());
+    /// assert!(body.get("size_bytes").unwrap().is_null());
     /// ```
-    pub fn values_mut(&mut self) -> impl Iterator<Item = &mut Json> {
+    pub fn values_mut(&mut self) -> impl Iterator<Item = &mut Value> {
         self.0.iter_mut().map(|(_, v)| v)
     }
 
@@ -173,10 +170,6 @@ impl Body {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
-
-    fn lookup(&self, key: &str) -> Option<&Json> {
-        self.0.iter().find(|(k, _)| k == key).map(|(_, v)| v)
-    }
 }
 
 /// Owned fields yielded by consuming a [`Body`].
@@ -184,7 +177,7 @@ impl Body {
 pub struct BodyIntoIter(smallvec::IntoIter<InlineFields>);
 
 impl Iterator for BodyIntoIter {
-    type Item = (Cow<'static, str>, Json);
+    type Item = (Cow<'static, str>, Value);
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
@@ -208,7 +201,7 @@ impl ExactSizeIterator for BodyIntoIter {}
 impl FusedIterator for BodyIntoIter {}
 
 impl IntoIterator for Body {
-    type Item = (Cow<'static, str>, Json);
+    type Item = (Cow<'static, str>, Value);
     type IntoIter = BodyIntoIter;
 
     fn into_iter(self) -> Self::IntoIter {
@@ -222,27 +215,20 @@ impl PartialEq for Body {
     }
 }
 
-impl Index<&str> for Body {
-    type Output = Json;
-    fn index(&self, key: &str) -> &Json {
-        self.lookup(key).expect("missing body key")
-    }
-}
-
 impl Serialize for Body {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_map(self.iter())
     }
 }
 
-impl<const N: usize> From<[(&'static str, Json); N]> for Body {
-    fn from(fields: [(&'static str, Json); N]) -> Self {
+impl<const N: usize> From<[(&'static str, Value); N]> for Body {
+    fn from(fields: [(&'static str, Value); N]) -> Self {
         fields.into_iter().collect()
     }
 }
 
-impl<K: Into<Cow<'static, str>>> FromIterator<(K, Json)> for Body {
-    fn from_iter<T: IntoIterator<Item = (K, Json)>>(iter: T) -> Self {
+impl<K: Into<Cow<'static, str>>> FromIterator<(K, Value)> for Body {
+    fn from_iter<T: IntoIterator<Item = (K, Value)>>(iter: T) -> Self {
         let mut body = Self(iter.into_iter().map(|(key, v)| (key.into(), v)).collect());
         let fields = &mut body.0;
         if fields.is_sorted_by(|a, b| a.0 < b.0) {
@@ -274,16 +260,16 @@ impl<K: Into<Cow<'static, str>>> FromIterator<(K, Json)> for Body {
 /// ```
 #[derive(Debug, Clone, Default)]
 pub struct Source {
-    fields: Arc<Map<String, Json>>,
-    component: Option<Cow<'static, str>>,
-    location: Option<Cow<'static, str>>,
+    fields: Arc<Map<String, Value>>,
+    component: Option<Cow<'static, Value>>,
+    location: Option<Cow<'static, Value>>,
 }
 
 impl Source {
     pub(crate) fn at(
-        fields: &Arc<Map<String, Json>>,
-        component: Option<Cow<'static, str>>,
-        location: Option<Cow<'static, str>>,
+        fields: &Arc<Map<String, Value>>,
+        component: Option<Cow<'static, Value>>,
+        location: Option<Cow<'static, Value>>,
     ) -> Self {
         Self {
             fields: fields.clone(),
@@ -300,13 +286,13 @@ impl Source {
     /// source.insert("node".into(), 42.into());
     /// assert_eq!(source.get("node").unwrap().as_u64(), Some(42));
     /// ```
-    pub fn get(&self, key: &str) -> Option<ValueRef<'_>> {
+    pub fn get(&self, key: &str) -> Option<&Value> {
         if let Some(value) = self.fields.get(key) {
-            return Some(ValueRef::from(value));
+            return Some(value);
         }
         match key {
-            "component" => self.component.as_ref().map(ValueRef::origin),
-            "code_location" => self.location.as_ref().map(ValueRef::origin),
+            "component" => self.component.as_deref(),
+            "code_location" => self.location.as_deref(),
             _ => None,
         }
     }
@@ -322,7 +308,7 @@ impl Source {
     /// }
     /// assert_eq!(source.get("node").unwrap(), "redacted");
     /// ```
-    pub fn get_mut(&mut self, key: &str) -> Option<&mut Json> {
+    pub fn get_mut(&mut self, key: &str) -> Option<&mut Value> {
         if let Some(value) = self.take_automatic(key) {
             return Some(Arc::make_mut(&mut self.fields).entry(key).or_insert(value));
         }
@@ -352,19 +338,15 @@ impl Source {
     /// source.insert("service".into(), "uploads".into());
     /// assert_eq!(source.iter().next().unwrap().0, "service");
     /// ```
-    pub fn iter(&self) -> impl Iterator<Item = (&str, ValueRef<'_>)> {
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &Value)> {
         self.fields
             .iter()
-            .map(|(k, v)| (k.as_str(), ValueRef::from(v)))
-            .chain(
-                self.component
-                    .as_ref()
-                    .map(|v| ("component", ValueRef::origin(v))),
-            )
+            .map(|(k, v)| (k.as_str(), v))
+            .chain(self.component.as_ref().map(|v| ("component", v.as_ref())))
             .chain(
                 self.location
                     .as_ref()
-                    .map(|v| ("code_location", ValueRef::origin(v))),
+                    .map(|v| ("code_location", v.as_ref())),
             )
     }
 
@@ -381,7 +363,7 @@ impl Source {
     /// }
     /// assert_eq!(source.get("region").unwrap(), "eu");
     /// ```
-    pub fn values_mut(&mut self) -> impl Iterator<Item = &mut Json> {
+    pub fn values_mut(&mut self) -> impl Iterator<Item = &mut Value> {
         for key in ["component", "code_location"] {
             if let Some(value) = self.take_automatic(key) {
                 Arc::make_mut(&mut self.fields).insert(key.to_owned(), value);
@@ -400,7 +382,7 @@ impl Source {
     /// let old = source.insert("service".into(), "indexer".into());
     /// assert_eq!(old, Some("uploads".into()));
     /// ```
-    pub fn insert(&mut self, key: Cow<'static, str>, value: Json) -> Option<Json> {
+    pub fn insert(&mut self, key: Cow<'static, str>, value: Value) -> Option<Value> {
         let automatic = self.take_automatic(&key);
         Arc::make_mut(&mut self.fields)
             .insert(key.into_owned(), value)
@@ -416,7 +398,7 @@ impl Source {
     /// assert_eq!(source.remove("service"), Some("uploads".into()));
     /// assert!(!source.contains_key("service"));
     /// ```
-    pub fn remove(&mut self, key: &str) -> Option<Json> {
+    pub fn remove(&mut self, key: &str) -> Option<Value> {
         if let Some(value) = self.take_automatic(key) {
             return Some(value);
         }
@@ -426,13 +408,13 @@ impl Source {
         Arc::make_mut(&mut self.fields).remove(key)
     }
 
-    fn take_automatic(&mut self, key: &str) -> Option<Json> {
+    fn take_automatic(&mut self, key: &str) -> Option<Value> {
         let value = match key {
             "component" => self.component.take(),
             "code_location" => self.location.take(),
             _ => None,
         }?;
-        Some(Json::String(value.into_owned()))
+        Some(value.into_owned())
     }
 
     /// Counts configured and automatic fields.
@@ -468,8 +450,8 @@ impl PartialEq for Source {
 
 impl Eq for Source {}
 
-impl From<Map<String, Json>> for Source {
-    fn from(fields: Map<String, Json>) -> Self {
+impl From<Map<String, Value>> for Source {
+    fn from(fields: Map<String, Value>) -> Self {
         Self {
             fields: Arc::new(fields),
             component: None,
@@ -487,13 +469,13 @@ impl Serialize for Source {
 /// An owned record of one occurrence, ready for delivery to a sink.
 ///
 /// ```rust
-/// # use monotelemetry_core::{Event, Body, Source, Context};
+/// # use monotelemetry_core::{Event, Body, Source, Scope};
 /// let event = Event {
 ///     time: 0,
 ///     name: "file.uploaded".into(),
 ///     body: Body::default(),
 ///     source: Source::default(),
-///     context: Context::new().with("file_id", "F42"),
+///     context: Scope::default().with("file_id", "F42").context(),
 /// };
 /// assert_eq!(event.context.get("file_id"), Some("F42"));
 /// ```
@@ -510,40 +492,6 @@ pub struct Event {
     pub source: Source,
     /// Shared fields captured when the event was emitted.
     pub context: Context,
-}
-
-#[doc(hidden)]
-pub fn estimated_size(event: &Event) -> usize {
-    fn heap(value: &Json) -> usize {
-        match value {
-            Json::String(text) => text.capacity(),
-            Json::Array(items) => {
-                items.capacity() * size_of::<Json>() + items.iter().map(heap).sum::<usize>()
-            }
-            Json::Object(map) => map
-                .iter()
-                .map(|(k, v)| size_of::<(String, Json)>() + k.capacity() + heap(v))
-                .sum(),
-            _ => 0,
-        }
-    }
-
-    let mut bytes = size_of::<Event>() + event.name.len();
-    for (key, value) in &event.body.0 {
-        bytes += size_of::<(String, Json)>() + key.len() + heap(value);
-    }
-    for (key, value) in event.source.fields.iter() {
-        bytes += size_of::<(String, Json)>() + key.len() + heap(value);
-    }
-    for field in [&event.source.component, &event.source.location] {
-        if let Some(Cow::Owned(value)) = field {
-            bytes += value.capacity();
-        }
-    }
-    for (key, value) in event.context.iter() {
-        bytes += key.len() + value.len() + size_of::<(String, String)>();
-    }
-    bytes
 }
 
 fn serialize_time<S: Serializer>(time: &i64, serializer: S) -> Result<S::Ok, S::Error> {

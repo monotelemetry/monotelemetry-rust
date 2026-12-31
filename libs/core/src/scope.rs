@@ -15,21 +15,18 @@
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::fmt;
-use std::time::SystemTime;
 
 use scopes::Key;
 use scopes::ScopeGuard;
 
 use crate::Body;
 use crate::Context;
-use crate::TraceContext;
 use crate::emitter::EmitterHandle;
 use crate::emitter::GLOBAL;
 use crate::emitter::PendingEvent;
 
-pub static CONTEXT: Key<Context> = Key::new();
+static CONTEXT: Key<Context> = Key::new();
 pub static EMITTER: Key<EmitterHandle> = Key::new();
-static REMOTE: Key<TraceContext> = Key::new();
 
 thread_local! {
     static EMITTING: Cell<bool> = const { Cell::new(false) };
@@ -52,8 +49,7 @@ impl Drop for Emitting {
     }
 }
 
-/// A snapshot of the bindings used to emit events, including context, a local emitter and incoming
-/// trace headers.
+/// A snapshot of the current bindings, including context and a local emitter.
 ///
 /// Derive a scope for related work. Use [`enter`](Self::enter) for synchronous code or
 /// [`ScopedExt`](crate::ScopedExt) for a future or stream. A new task needs an explicit binding.
@@ -68,7 +64,7 @@ impl Drop for Emitting {
 /// ```
 #[derive(Clone, Default)]
 #[must_use = "Enter the returned scope or bind it to work."]
-pub struct Scope(scopes::Scope);
+pub struct Scope(pub(crate) scopes::Scope);
 
 impl From<Scope> for scopes::Scope {
     fn from(value: Scope) -> Self {
@@ -76,34 +72,16 @@ impl From<Scope> for scopes::Scope {
     }
 }
 
-#[inline]
-#[doc(hidden)]
-pub fn current_or_parent(parent: impl FnOnce() -> Option<Scope>) -> Option<Scope> {
-    if EMITTING.try_with(Cell::get).ok()? {
-        return None;
-    }
-    let mut scope = Scope::current();
-    if scope.0.get(&EMITTER).is_none()
-        && let Some(mut inherited) = parent()
-    {
-        if let Some(fields) = scope.0.get(&CONTEXT) {
-            inherited = inherited.with_context(inherited.context().overlay(fields));
-        }
-        if let Some(trace) = scope.trace_context() {
-            inherited = inherited.with_trace_context(trace.clone());
-        }
-        scope = inherited;
-    }
-    if !scope.emitter()?.has_dispatch() {
-        return None;
-    }
-    Some(scope)
-}
-
 impl EmitterHandle {
     pub fn scope(&self) -> Scope {
         Scope(scopes::Scope::current().with(&EMITTER, self.clone()))
     }
+}
+
+#[doc(hidden)]
+pub fn suppress<R>(f: impl FnOnce() -> R) -> R {
+    let _guard = Emitting::enter();
+    f()
 }
 
 impl Scope {
@@ -122,24 +100,6 @@ impl Scope {
         Self(scopes::Scope::current())
     }
 
-    fn emitter(&self) -> Option<&EmitterHandle> {
-        self.0.get(&EMITTER).or_else(|| GLOBAL.get())
-    }
-
-    /// Skips events emitted during a synchronous callback. Use this around delivery code that could
-    /// itself emit events.
-    ///
-    /// ```rust
-    /// # use monotelemetry_core::Scope;
-    /// fn deliver(send: impl FnOnce() -> std::io::Result<()>) -> std::io::Result<()> {
-    ///     Scope::suppress(send)
-    /// }
-    /// ```
-    pub fn suppress<R>(f: impl FnOnce() -> R) -> R {
-        let _guard = Emitting::enter();
-        f()
-    }
-
     /// Returns the context captured by this scope, including inherited fields.
     ///
     /// ```rust
@@ -152,45 +112,17 @@ impl Scope {
         self.0.get(&CONTEXT).cloned().unwrap_or_default()
     }
 
-    /// Returns incoming W3C Trace Context, kept separate from event fields.
-    ///
-    /// ```rust
-    /// # use monotelemetry_core::Scope;
-    /// let scope = Scope::current().with("trace_id", "local");
-    /// assert!(scope.trace_context().is_none());
-    /// ```
-    pub fn trace_context(&self) -> Option<&TraceContext> {
-        self.0.get(&REMOTE)
-    }
-
     /// Replaces the entire context in a new scope. Use [`with`](Self::with) to change one field.
     ///
     /// ```rust
     /// # use monotelemetry_core::{Scope, Context};
     /// let file = Scope::current().with("file_id", "F42");
-    /// let clean = file.with_context(Context::new());
+    /// let clean = file.with_context(Context::default());
     /// assert!(clean.context().is_empty());
     /// assert_eq!(file.get("file_id"), Some("F42"));
     /// ```
     pub fn with_context(&self, context: Context) -> Self {
         Self(self.0.with(&CONTEXT, context))
-    }
-
-    /// Sets the incoming W3C Trace Context in a new scope, or clears it with `None`.
-    ///
-    /// ```rust
-    /// # use monotelemetry_core::{Scope, TraceContext};
-    /// let header = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
-    /// let trace = TraceContext::from_headers(header, None).unwrap();
-    /// let request = Scope::current().with_trace_context(trace);
-    /// assert_eq!(request.trace_context().unwrap().traceparent(), header);
-    /// assert!(request.with_trace_context(None).trace_context().is_none());
-    /// ```
-    pub fn with_trace_context(&self, trace: impl Into<Option<TraceContext>>) -> Self {
-        match trace.into() {
-            Some(trace) => Self(self.0.with(&REMOTE, trace)),
-            None => Self(self.0.without(&REMOTE)),
-        }
     }
 
     /// Returns a new scope with one context field added or shadowed. Other bindings stay intact.
@@ -235,7 +167,8 @@ impl Scope {
 
     #[doc(hidden)]
     pub fn prepare(&self, name: impl Into<Cow<'static, str>>) -> Option<PendingEvent<'_>> {
-        self.emitter()?.prepare(self, name)
+        let emitter = self.0.get(&EMITTER).or_else(|| GLOBAL.get())?;
+        emitter.prepare(self, name)
     }
 
     /// Emits with the saved bindings, even outside the scope. Unlike `event!`, this call supplies
@@ -251,7 +184,7 @@ impl Scope {
     /// ```
     pub fn emit(&self, name: &'static str, body: impl FnOnce() -> Body) {
         if let Some(pending) = self.prepare(name) {
-            pending.emit(None, None, |_| body(), SystemTime::now());
+            pending.emit(None, None, |_, _| body());
         }
     }
 }

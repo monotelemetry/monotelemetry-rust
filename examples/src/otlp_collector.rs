@@ -19,7 +19,7 @@ use flate2::read::GzDecoder;
 use monotelemetry::Emitter;
 use monotelemetry::ScopedExt;
 use monotelemetry::Sink;
-use monotelemetry::scope::TraceContext;
+use monotelemetry::propagation;
 use monotelemetry::sink::TraceIdSink;
 use monotelemetry_opentelemetry::OpenTelemetrySink;
 use monotelemetry_opentelemetry::opentelemetry::Context;
@@ -173,12 +173,10 @@ async fn main() {
     .in_scope(request.clone())
     .await;
 
-    let trace = TraceContext::from_headers(
-        "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
-        None,
-    )
-    .unwrap();
-    let incoming = request.with_trace_context(trace);
+    let parent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    let incoming = propagation::receive(&request, |name| {
+        (name == "traceparent").then_some(parent.as_bytes())
+    });
     async {
         monotelemetry::event!("ingest.started");
         log::info!(target: "db::pool", rows = 1_000u64; "read batch");
@@ -248,40 +246,47 @@ async fn main() {
     let expected = [
         ("ingest.started", ""),
         ("log", "INFO"),
-        ("span", ""),
         ("retry", "WARN"),
         ("log", "WARN"),
+        ("span", ""),
         ("ingest.finished", ""),
     ];
     assert_eq!(records.len(), expected.len());
     assert_eq!(events.len(), expected.len());
     assert!(events[0].body.is_empty());
-    assert_eq!(events[1].body["level"], "info");
-    assert_eq!(events[3].body["level"], "warn");
-    assert_eq!(events[4].body["level"], "warn");
+    assert_eq!(events[1].body.get("level").unwrap(), "info");
+    assert_eq!(events[2].body.get("level").unwrap(), "warn");
+    assert_eq!(events[3].body.get("level").unwrap(), "warn");
     assert!(events[5].body.get("level").is_none());
-    assert_eq!(events[1].body["rows"], 1_000);
-    assert_eq!(events[3].body["pool"], "ingest");
-    assert_eq!(events[3].body["cause"], "offline");
+    assert_eq!(events[1].body.get("rows").unwrap(), 1_000);
+    assert_eq!(events[4].body.get("attributes").unwrap()["pool"], "ingest");
+    assert_eq!(events[2].body.get("cause").unwrap(), "offline");
     assert_eq!(
-        attribute(&records[3].attributes, "exception.message"),
+        attribute(&records[2].attributes, "exception.message"),
         &Value::StringValue("offline".into())
     );
-    assert!(records[3].attributes.iter().all(|a| a.key != "error.type"));
-    assert_eq!(events[2].body["span_name"], "refresh");
-    assert_eq!(events[2].context, events[3].context);
-    assert_eq!(events[2].context, events[4].context);
-    assert!(events[2].body["duration_s"].as_f64().unwrap() >= 0.0);
+    assert!(records[2].attributes.iter().all(|a| a.key != "error.type"));
+    assert_eq!(events[4].body.get("span_name").unwrap(), "refresh");
+    assert_eq!(events[4].context, events[2].context);
+    assert_eq!(events[4].context, events[3].context);
+    assert!(events[4].body.get("duration_s").unwrap().as_f64().unwrap() >= 0.0);
     assert_eq!(
         attribute(&records[1].attributes, "body.rows"),
         &Value::IntValue(1_000)
     );
+    for record in &records[2..4] {
+        assert!(record.attributes.iter().all(|a| a.key != "body.pool"));
+    }
+    let Value::KvlistValue(attributes) = attribute(&records[4].attributes, "body.attributes")
+    else {
+        panic!("expected span attributes");
+    };
     assert_eq!(
-        attribute(&records[3].attributes, "body.pool"),
+        attribute(&attributes.values, "pool"),
         &Value::StringValue("ingest".into())
     );
     assert_eq!(
-        attribute(&records[3].attributes, "body.attempt"),
+        attribute(&records[2].attributes, "body.attempt"),
         &Value::IntValue(1)
     );
     for (i, (name, severity)) in expected.into_iter().enumerate() {

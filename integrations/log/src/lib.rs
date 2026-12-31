@@ -18,13 +18,13 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::time::SystemTime;
 
 use log::kv;
 use monotelemetry::__private::to_json;
 use monotelemetry::__private::warn;
 use monotelemetry::Scope;
 use monotelemetry::event::Body;
+use monotelemetry::sink::suppress;
 use serde_json::Value as JsonValue;
 
 /// Routes log records through the active MonoTelemetry emitter.
@@ -60,10 +60,10 @@ impl log::Log for Translator {
         let Some(pending) = scope.prepare("log") else {
             return;
         };
-        let (fields, message) = Scope::suppress(|| {
+        let (fields, message) = suppress(|| {
             let mut entries = Entries::default();
             if record.key_values().visit(&mut entries).is_err() {
-                warn("log", "could not capture all fields");
+                warn("log", "could not capture all fields", "");
             }
             let message = (!entries.0.contains_key(&kv::Key::from_str("message")))
                 .then(|| JsonValue::String(record.args().to_string()));
@@ -95,30 +95,21 @@ impl log::Log for Translator {
         let (target, module) = (record.target(), record.module_path());
         let (file, line) = (record.file(), record.line());
         let error_field = error_key.as_deref();
-        let time = SystemTime::now();
         let component = if target.is_empty() {
             module.unwrap_or_default()
         } else {
             target
         };
-        let component = match record.module_path_static() {
-            _ if component.is_empty() => None,
-            Some(path) if path == component => Some(path.into()),
-            _ => Some(component.to_owned().into()),
-        };
         let file = file.unwrap_or_default();
         let location = match line {
-            Some(line) => Some(format!("{file}:{line}").into()),
+            Some(line) => Some(format!("{file}:{line}")),
             None if file.is_empty() => None,
-            None => Some(match record.file_static() {
-                Some(path) => path.into(),
-                None => file.to_owned().into(),
-            }),
+            None => Some(file.to_owned()),
         };
         pending.emit(
-            component,
-            location,
-            |source| {
+            (!component.is_empty()).then(|| Cow::Owned(component.into())),
+            location.map(|s| Cow::Owned(s.into())),
+            |source, _| {
                 if let Some(key) = error_field
                     && !source.contains_key("error_field")
                 {
@@ -126,7 +117,6 @@ impl log::Log for Translator {
                 }
                 body
             },
-            time,
         );
     }
 

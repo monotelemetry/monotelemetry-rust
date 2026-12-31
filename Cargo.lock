@@ -2412,7 +2412,6 @@ version = "0.0.3"
 dependencies = [
  "async-trait",
  "baggage",
- "futures-executor",
  "futures-util",
  "jiff",
  "monotelemetry-core",
@@ -2497,6 +2496,7 @@ dependencies = [
  "duckdb",
  "monotelemetry",
  "monotelemetry-batch",
+ "pollster",
  "serde_json",
  "tokio",
 ]
@@ -2547,14 +2547,12 @@ dependencies = [
 name = "monotelemetry-poem"
 version = "0.0.3"
 dependencies = [
- "baggage",
  "http 1.6.0",
  "http-body",
  "monotelemetry",
  "monotelemetry-core",
  "pin-project-lite",
  "poem",
- "tracecontext",
 ]
 
 [[package]]
@@ -2647,7 +2645,6 @@ version = "0.0.3"
 dependencies = [
  "log",
  "monotelemetry",
- "monotelemetry-core",
  "monotelemetry-log",
  "monotelemetry-test",
  "serde_json",
@@ -2938,6 +2935,12 @@ dependencies = [
  "quote",
  "syn 2.0.119",
 ]
+
+[[package]]
+name = "pollster"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e9b9cf600136f5b976fbc5727d58c26e1ecab8ee23088d44ef1c7af793550ab"
 
 [[package]]
 name = "portable-atomic"

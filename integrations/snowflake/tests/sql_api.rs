@@ -29,6 +29,7 @@ use jiff::Timestamp;
 use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::Event;
+use monotelemetry::Scope;
 use monotelemetry::Sink;
 use monotelemetry::event::Body;
 use monotelemetry_snowflake::SnowflakeConfig;
@@ -82,7 +83,7 @@ fn event() -> Event {
         time: -1,
         name: "comment.posted".into(),
         source: Default::default(),
-        context: Context::new(),
+        context: Context::default(),
         body: Default::default(),
     }
 }
@@ -109,7 +110,10 @@ async fn binds_the_table_and_typed_events_in_one_insert() {
             ("node".into(), nested.clone()),
         ])
         .into(),
-        context: Context::new().with("user_id", "U7").with("post_id", "P42"),
+        context: Scope::default()
+            .with("user_id", "U7")
+            .with("post_id", "P42")
+            .context(),
         body: Body::from([("mentions", 3.into()), ("nested", nested.clone())]),
     });
     sink.clone().emit(event());

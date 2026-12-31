@@ -17,7 +17,8 @@ use std::time::Duration;
 use monotelemetry::Emitter;
 use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
-use monotelemetry::scope::TraceContext;
+use monotelemetry::propagation;
+use monotelemetry::propagation::TraceContext;
 use monotelemetry::sink::TraceIdSink;
 use monotelemetry_test::Recorder;
 use poem::Body;
@@ -45,7 +46,7 @@ async fn reqwest_propagates_to_selected_poem_routes() {
         tokio::task::yield_now().await;
         monotelemetry::event!("file.indexed");
         let scope = Scope::current();
-        let trace = scope.trace_context();
+        let trace = propagation::trace_context(&scope);
         format!(
             "{}:{}:{}",
             scope.get("file_id").unwrap_or_default(),
@@ -56,7 +57,7 @@ async fn reqwest_propagates_to_selected_poem_routes() {
     .with(monotelemetry_poem::server().with_scope(app.scope().with("workspace_id", "local")));
     let public = make(|_| async {
         let scope = Scope::current();
-        let trace = scope.trace_context();
+        let trace = propagation::trace_context(&scope);
         assert!(scope.context().is_empty());
         assert!(trace.is_none());
         "ok"
@@ -84,11 +85,17 @@ async fn reqwest_propagates_to_selected_poem_routes() {
     let http = Client::new();
     let client =
         monotelemetry_reqwest::client(Client::builder().timeout(Duration::from_secs(5))).unwrap();
-    let upload = Scope::default()
-        .with("workspace_id", "remote")
-        .with("file_id", "F42")
-        .with("owner", "from_scope")
-        .with_trace_context(TraceContext::from_headers(PARENT, Some("vendor=one")).unwrap());
+    let upload = propagation::receive(
+        &Scope::default()
+            .with("workspace_id", "remote")
+            .with("file_id", "F42")
+            .with("owner", "from_scope"),
+        |name| match name {
+            "traceparent" => Some(PARENT.as_bytes()),
+            "tracestate" => Some("vendor=one".as_bytes()),
+            _ => None,
+        },
+    );
     let first = client
         .get(format!("{url}/index"))
         .header("baggage", "owner=explicit;property")

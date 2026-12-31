@@ -16,7 +16,7 @@ use std::future::poll_fn;
 use std::time::Duration;
 
 use monotelemetry::Emitter;
-use monotelemetry::Scope;
+use monotelemetry::sink::suppress;
 use monotelemetry_scopedb::ScopeDBSink;
 use monotelemetry_scopedb::scopedb_client::Client;
 use tokio::net::TcpListener;
@@ -35,9 +35,8 @@ async fn global_translators_do_not_recapture_the_transport() {
     monotelemetry::event!("comment.posted");
     log::warn!("moderation pending");
     tracing::info!("indexing");
-    let reset = poll_fn(|cx| {
-        Scope::suppress(|| listener.poll_accept(cx).map(|result| drop(result.unwrap())))
-    });
+    let reset =
+        poll_fn(|cx| suppress(|| listener.poll_accept(cx).map(|result| drop(result.unwrap()))));
     tokio::time::timeout(Duration::from_secs(6), async {
         tokio::join!(emitter.flush(), reset)
     })

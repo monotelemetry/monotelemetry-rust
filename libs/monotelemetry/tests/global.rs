@@ -17,6 +17,7 @@ use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
 use monotelemetry::emitter::SetGlobalEmitterError;
 use monotelemetry::sink::FilterSink;
+use monotelemetry::sink::suppress;
 use monotelemetry_test::Recorder;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -60,7 +61,7 @@ async fn global_emitter_is_only_used_outside_explicit_scopes() {
         {
             let _scope = Scope::default().enter();
             monotelemetry::event!("unscoped");
-            Scope::suppress(|| monotelemetry::event!("suppressed"));
+            suppress(|| monotelemetry::event!("suppressed"));
         }
         monotelemetry::event!("request");
     }

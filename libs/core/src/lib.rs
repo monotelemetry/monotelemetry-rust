@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![deny(missing_docs)]
 #![forbid(unsafe_code)]
 #![doc = include_str!("../README.md")]
@@ -20,15 +21,16 @@
 pub use scopes::ScopeGuard;
 pub use scopes::Scoped;
 pub use scopes::ScopedExt;
-pub use tracecontext::TraceContext;
+
+#[cfg(feature = "propagation")]
+pub mod propagation;
 
 #[doc(hidden)]
 pub mod __private {
     pub use crate::emitter::Dispatch;
     pub use crate::emitter::EmitterHandle;
     pub use crate::emitter::PendingEvent;
-    pub use crate::event::estimated_size;
-    pub use crate::scope::current_or_parent;
+    pub use crate::scope::suppress;
 }
 
 mod context;
@@ -43,10 +45,3 @@ pub use self::event::Source;
 
 mod scope;
 pub use self::scope::Scope;
-
-mod value;
-pub use self::value::ArrayRef;
-pub use self::value::NumberRef;
-pub use self::value::ObjectRef;
-pub use self::value::StrRef;
-pub use self::value::ValueRef;

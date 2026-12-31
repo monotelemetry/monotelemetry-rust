@@ -49,7 +49,7 @@ async fn main() {
     assert_eq!(events[1].context.get("partition_id"), Some("scan-7"));
     assert_eq!(events[1].context.get("session_id"), Some("s7"));
     assert_eq!(events[2].context, events[0].context);
-    assert_eq!(events[2].body["outcome"], "ok");
+    assert_eq!(events[2].body.get("outcome").unwrap(), "ok");
 }
 
 async fn execute(worker: Scope) {

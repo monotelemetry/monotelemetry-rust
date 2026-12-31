@@ -22,6 +22,7 @@ use serde_json::Map;
 use serde_json::Value as Json;
 
 use crate::Body;
+use crate::Context;
 use crate::Event;
 use crate::Scope;
 use crate::Source;
@@ -60,10 +61,6 @@ impl EmitterHandle {
         GLOBAL.set(self.clone()).is_ok()
     }
 
-    pub(crate) fn has_dispatch(&self) -> bool {
-        self.dispatch.is_some()
-    }
-
     #[doc(hidden)]
     pub fn prepare<'a>(
         &'a self,
@@ -97,26 +94,26 @@ pub struct PendingEvent<'a> {
 impl PendingEvent<'_> {
     pub fn emit(
         self,
-        component: Option<Cow<'static, str>>,
-        location: Option<Cow<'static, str>>,
-        body: impl FnOnce(&mut Source) -> Body,
-        time: SystemTime,
+        component: Option<Cow<'static, Json>>,
+        location: Option<Cow<'static, Json>>,
+        body: impl FnOnce(&mut Source, &mut Context) -> Body,
     ) {
         let Some(_guard) = Emitting::enter() else {
             return;
         };
         let _scope = self.scope.enter();
         let mut source = Source::at(self.source, component, location);
+        let mut context = self.scope.context();
         let event = Event {
-            time: match time.duration_since(SystemTime::UNIX_EPOCH) {
+            time: match SystemTime::now().duration_since(SystemTime::UNIX_EPOCH) {
                 Ok(elapsed) => i64::try_from(elapsed.as_nanos()).unwrap_or(i64::MAX),
                 Err(before) => {
                     i64::try_from(-(before.duration().as_nanos() as i128)).unwrap_or(i64::MIN)
                 }
             },
             name: self.name,
-            context: self.scope.context(),
-            body: body(&mut source),
+            body: body(&mut source, &mut context),
+            context,
             source,
         };
         self.dispatch.emit(event);
@@ -125,15 +122,13 @@ impl PendingEvent<'_> {
     #[inline(never)]
     pub fn emit_static<const N: usize>(
         self,
-        component: &'static str,
-        location: &'static str,
+        site: &'static [Json; 2],
         body: impl FnOnce() -> [(Cow<'static, str>, Json); N],
     ) {
         self.emit(
-            Some(Cow::Borrowed(component)),
-            Some(Cow::Borrowed(location)),
-            |_| Body::from_static(body()),
-            SystemTime::now(),
+            Some(Cow::Borrowed(&site[0])),
+            Some(Cow::Borrowed(&site[1])),
+            |_, _| Body::from_static(body()),
         );
     }
 }

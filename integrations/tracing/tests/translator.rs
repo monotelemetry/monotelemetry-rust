@@ -16,10 +16,12 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
+use std::time::SystemTime;
 
 use monotelemetry::Emitter;
 use monotelemetry::Scope;
 use monotelemetry::sink::FilterSink;
+use monotelemetry::sink::suppress;
 use monotelemetry_test::Recorder;
 use tracing::Subscriber;
 use tracing::subscriber::with_default;
@@ -58,12 +60,12 @@ fn sinks_can_exclude_specific_levels_without_losing_unleveled_events() {
         .iter()
         .zip(["trace", "debug", "info", "warn", "error"])
     {
-        assert_eq!(event.body["level"], level);
+        assert_eq!(event.body.get("level").unwrap(), level);
     }
     assert_eq!(events[5].name, "failed");
     assert_eq!(events[5].source.get("component").unwrap(), "game");
-    assert_eq!(events[5].body["level"], 42);
-    assert_eq!(events[5].body["message"], "no moves");
+    assert_eq!(events[5].body.get("level").unwrap(), 42);
+    assert_eq!(events[5].body.get("message").unwrap(), "no moves");
     assert_eq!(events[6].name, "order.paid");
     assert!(!events[6].body.contains_key("level"));
     assert_eq!(selected.take(), events[2..]);
@@ -142,7 +144,7 @@ fn the_translator_does_not_filter_sibling_layers() {
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].name, "log");
         assert_eq!(events[0].source.get("component").unwrap(), "db::pool");
-        assert_eq!(events[0].body["user_id"], 42);
+        assert!(!events[0].body.contains_key("user_id"));
         assert!(!events[0].body.contains_key("request_id"));
     };
     with_default(
@@ -189,7 +191,7 @@ fn explicit_names_and_raw_targets_are_independent() {
             .all(|e| e.source.get("component").is_some_and(|v| v == "sqlx::pool"))
     );
     assert_eq!(events[4].source.get("component").unwrap(), "unrelated");
-    assert_eq!(events[1].body["duration_ms"], 12);
+    assert_eq!(events[1].body.get("duration_ms").unwrap(), 12);
     assert!(
         events[0]
             .source
@@ -201,12 +203,12 @@ fn explicit_names_and_raw_targets_are_independent() {
 }
 
 #[test]
-fn events_inherit_span_fields_with_the_nearest_value_taking_precedence() {
+fn nested_span_fields_stay_on_their_own_completion_events() {
     let memory = Recorder::default();
     let emitter = Emitter::builder().sink(memory.clone()).build();
     let subscriber = registry().with(monotelemetry_tracing::layer());
     with_default(subscriber, || {
-        let _emitter = emitter.bind();
+        let _scope = emitter.scope().with("file_id", "F42").enter();
         let _request = tracing::info_span!(
             "request",
             request_id = "r1",
@@ -226,13 +228,17 @@ fn events_inherit_span_fields_with_the_nearest_value_taking_precedence() {
     assert_eq!(events[0].name, "log");
     assert_eq!(events[1].name, "app.finished");
     assert_eq!(events[2].name, "span");
-    assert_eq!(events[2].body["span_name"], "detail");
+    assert_eq!(events[2].body.get("span_name").unwrap(), "detail");
     assert_eq!(events[3].name, "span");
-    assert_eq!(events[3].body["span_name"], "request");
-    assert_eq!(events[3].body["attributes"]["level"], "info");
-    assert!(events[3].time <= events[2].time);
-    assert!(events[2].time <= events[0].time);
+    assert_eq!(events[3].body.get("span_name").unwrap(), "request");
+    assert_eq!(
+        events[3].body.get("attributes").unwrap(),
+        &serde_json::json!({"request_id": "r1", "order": 1, "tenant": "root", "level": "info"})
+    );
+    assert!(events[3].time >= events[2].time);
+    assert!(events[2].time >= events[1].time);
     for event in &events {
+        assert_eq!(event.context.get("file_id"), Some("F42"));
         assert!(event.context.get("span_id").is_none());
         assert!(event.context.get("trace_id").is_none());
         assert!(!event.body.contains_key("parent_span_id"));
@@ -240,15 +246,16 @@ fn events_inherit_span_fields_with_the_nearest_value_taking_precedence() {
     }
     assert_eq!(events[0].context, events[2].context);
     assert_eq!(events[2].context, events[3].context);
-    assert!(events[2].body["duration_s"].as_f64().unwrap() >= 0.0);
-    assert_eq!(events[2].body["attributes"]["order"], 2);
+    assert!(events[2].body.get("duration_s").unwrap().as_f64().unwrap() >= 0.0);
+    assert_eq!(
+        events[2].body.get("attributes").unwrap(),
+        &serde_json::json!({"order": 2, "region": "eu", "message": "scope"})
+    );
     let body = &events[0].body;
-    assert_eq!(body["request_id"], "r1");
-    assert_eq!(body["level"], "warn");
-    assert_eq!(body["order"], 2);
-    assert_eq!(body["region"], "eu");
-    assert_eq!(body["tenant"], "event");
-    assert!(!body.contains_key("message"));
+    assert_eq!(body.len(), 3);
+    assert_eq!(body.get("level").unwrap(), "warn");
+    assert_eq!(body.get("tenant").unwrap(), "event");
+    assert_eq!(body.get("attempt").unwrap(), 2);
     assert!(events[1].body.is_empty());
 }
 
@@ -271,73 +278,54 @@ fn explicit_span_kind_and_status_survive_capture() {
     let events = memory.take();
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].name, "span");
-    assert_eq!(events[0].body["kind"], "client");
-    assert_eq!(events[0].body["attributes"], serde_json::json!({"rows": 0}));
-    assert_eq!(events[0].body["status"], "error");
-    assert_eq!(events[0].body["status_message"], "missing table");
+    assert_eq!(events[0].body.get("kind").unwrap(), "client");
+    assert_eq!(
+        events[0].body.get("attributes").unwrap(),
+        &serde_json::json!({"rows": 0})
+    );
+    assert_eq!(events[0].body.get("status").unwrap(), "error");
+    assert_eq!(
+        events[0].body.get("status_message").unwrap(),
+        "missing table"
+    );
 }
 
 #[test]
-fn instrumented_work_inherits_scope_when_no_local_scope_is_bound() {
+fn entering_a_span_does_not_restore_its_creation_scope() {
     let memory = Recorder::default();
     let emitter = Emitter::builder().sink(memory.clone()).build();
+    let now = || {
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos() as i64
+    };
     with_default(registry().with(monotelemetry_tracing::layer()), || {
         let request = {
             let _scope = emitter.scope().with("request_id", "R1").enter();
             tracing::info_span!("request")
         };
-        let _guard = request.enter();
-        let _child = tracing::info_span!("db.query").entered();
-        tracing::warn!("slow query");
-        Scope::suppress(|| tracing::warn!("suppressed"));
         {
-            let _scope = Scope::default().enter();
-            let _disabled = Emitter::default().bind();
-            tracing::info!("disabled");
+            let _guard = request.enter();
+            let _child = tracing::info_span!("db.query").entered();
+            tracing::warn!("unbound");
+            assert_eq!(Scope::current().get("request_id"), None);
         }
-        tracing::info!(parent: None, "detached");
-        let detached = tracing::info_span!(parent: None, "detached", rows = tracing::field::Empty);
         let _scope = emitter.scope().with("request_id", "R2").enter();
-        tracing::info!("local");
-        detached.record("rows", 42);
-        tracing::info!(parent: &detached, "finished");
+        request.in_scope(|| tracing::info!("local"));
+        suppress(|| tracing::warn!("suppressed"));
+        let before_close = now();
+        drop(request);
+        let after_close = now();
+        let events = memory.take();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].body.get("message").unwrap(), "local");
+        assert_eq!(events[0].context.get("request_id"), Some("R2"));
+        assert_eq!(events[1].name, "span");
+        assert_eq!(events[1].context.get("request_id"), Some("R1"));
+        assert!((before_close..=after_close).contains(&events[1].time));
+        assert_eq!(Scope::current().get("request_id"), Some("R2"));
     });
-    let events = memory.take();
-    assert_eq!(events.len(), 5);
-    for (index, event) in events.iter().enumerate() {
-        let expected = if matches!(index, 1 | 2) { "R2" } else { "R1" };
-        assert_eq!(event.context.get("request_id"), Some(expected));
-    }
-    assert_eq!(events[0].body["message"], "slow query");
-    assert_eq!(events[1].body["message"], "local");
-    assert_eq!(events[2].body["rows"], 42);
-}
-
-#[test]
-fn inherited_fields_follow_the_event_parent() {
-    let memory = Recorder::default();
-    let emitter = Emitter::builder().sink(memory.clone()).build();
-    let subscriber = registry().with(monotelemetry_tracing::layer());
-    with_default(subscriber, || {
-        let _emitter = emitter.bind();
-        let parent = tracing::info_span!("request", request_id = "r1");
-        let _other = tracing::info_span!("worker", worker_id = 2).entered();
-        tracing::info!(parent: &parent, "started");
-        parent.record("request_id", "r2");
-        tracing::info!(parent: &parent, "finished");
-        tracing::info!(parent: None, "detached");
-    });
-    let events = memory.take();
-    assert_eq!(events.len(), 5);
-    assert_eq!(events[4].body["attributes"]["request_id"], "r2");
-    assert_eq!(events[0].context, events[4].context);
-    assert_eq!(events[1].context, events[4].context);
-    assert!(events[2].context.get("span_id").is_none());
-    let events = &events[..3];
-    assert_eq!(events[0].body["request_id"], "r1");
-    assert_eq!(events[1].body["request_id"], "r2");
-    assert!(!events[2].body.contains_key("request_id"));
-    assert!(events.iter().all(|e| !e.body.contains_key("worker_id")));
 }
 
 #[test]
@@ -382,18 +370,27 @@ fn suppressed_span_updates_clear_stale_values_without_formatting() {
     let events = memory.take();
     assert_eq!(events.len(), 2);
     assert_eq!(events[1].name, "span");
-    assert_eq!(events[1].body["attributes"]["keep"], "yes");
-    assert!(events[1].body["attributes"].get("order").is_none());
+    assert_eq!(events[1].body.get("attributes").unwrap()["keep"], "yes");
+    assert!(
+        events[1]
+            .body
+            .get("attributes")
+            .unwrap()
+            .get("order")
+            .is_none()
+    );
     assert_eq!(events[0].name, "log");
     assert_eq!(events[0].source.get("component").unwrap(), "shop::orders");
-    assert_eq!(events[0].body["keep"], "yes");
+    assert!(!events[0].body.contains_key("keep"));
     assert!(!events[0].body.contains_key("order"));
 }
 
 #[test]
-fn explicit_parents_and_partial_bindings_keep_the_span_destination() {
+fn logs_use_the_current_scope_and_their_own_fields_even_with_an_explicit_parent() {
     let memory = Recorder::default();
     let emitter = Emitter::builder().sink(memory.clone()).build();
+    let worker = Recorder::default();
+    let other = Emitter::builder().sink(worker.clone()).build();
     with_default(registry().with(monotelemetry_tracing::layer()), || {
         let request = {
             let _scope = emitter.scope().with("request_id", "R1").enter();
@@ -404,20 +401,28 @@ fn explicit_parents_and_partial_bindings_keep_the_span_destination() {
                 otel.name = "read"
             )
         };
+        let _worker = other.bind();
         tracing::info!(parent: &request, "explicit");
         let _entered = request.enter();
         let _fields = Scope::current().with("step", "parse").enter();
         request.record("count", 2);
         tracing::info!("inside");
     });
-    let events = memory.take();
-    assert_eq!(events.len(), 3);
-    assert_eq!(events[0].body["message"], "explicit");
-    assert_eq!(events[1].context.get("request_id"), Some("R1"));
+    let events = worker.take();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].body.get("message").unwrap(), "explicit");
+    assert_eq!(events[1].context.get("request_id"), None);
     assert_eq!(events[1].context.get("step"), Some("parse"));
-    assert_eq!(events[1].body["count"], 2);
-    assert!(!events[1].body.contains_key("otel.kind"));
-    assert!(!events[1].body.contains_key("otel.name"));
-    assert_eq!(events[2].body["span_name"], "read");
-    assert_eq!(events[2].body["kind"], "server");
+    for event in &events {
+        assert!(!event.body.contains_key("count"));
+        assert!(!event.body.contains_key("otel.kind"));
+        assert!(!event.body.contains_key("otel.name"));
+    }
+    let spans = memory.take();
+    assert_eq!(spans.len(), 1);
+    assert_eq!(spans[0].context.get("request_id"), Some("R1"));
+    assert_eq!(spans[0].context.get("step"), None);
+    assert_eq!(spans[0].body.get("span_name").unwrap(), "read");
+    assert_eq!(spans[0].body.get("kind").unwrap(), "server");
+    assert_eq!(spans[0].body.get("attributes").unwrap()["count"], 2);
 }

@@ -12,13 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::borrow::Cow;
-
 use monotelemetry::Emitter;
 use monotelemetry::ScopedExt;
 use monotelemetry::event;
 use monotelemetry::event::Body;
-use monotelemetry::event::ValueRef;
+use monotelemetry::event::Value;
 use monotelemetry::sink::FilterSink;
 use monotelemetry::sink::MapSink;
 use monotelemetry_test::Recorder;
@@ -64,10 +62,10 @@ async fn repeated_fields_evaluate_in_order_and_only_the_last_value_is_recorded()
         body.iter().map(|(key, _)| key).collect::<Vec<_>>(),
         ["label", "items", "attempt"]
     );
-    assert_eq!(body["attempt"], 4);
+    assert_eq!(body.get("attempt").unwrap(), 4);
     assert_eq!(
-        body["items"],
-        json!([[{"type":3,"parts":[false,[{"k":2}]]}],[42]])
+        body.get("items").unwrap(),
+        &json!([[{"type":3,"parts":[false,[{"k":2}]]}],[42]])
     );
     assert_eq!(
         serde_json::to_string(body)
@@ -96,8 +94,14 @@ fn capture_moves_strings_and_json_and_borrows_serializable_objects() {
     path.clear();
 
     let body = records.take().pop().unwrap().body;
-    assert_eq!(body["name"].as_str().unwrap().as_ptr(), buffer);
-    assert_eq!(body["plan"]["steps"].as_array().unwrap().as_ptr(), steps);
+    assert_eq!(body.get("name").unwrap().as_str().unwrap().as_ptr(), buffer);
+    assert_eq!(
+        body.get("plan").unwrap()["steps"]
+            .as_array()
+            .unwrap()
+            .as_ptr(),
+        steps
+    );
     assert_eq!(
         json!(body),
         json!({"name": "orders", "path": "uploads/42", "stats": {"rows": stats.rows}, "plan": {"steps": ["scan", "limit"]}})
@@ -115,7 +119,7 @@ fn filters_and_queued_outputs_share_the_same_field_model() {
             event
         }))
         .sink(FilterSink::by_event(original.clone(), |event| {
-            event.body.get("path").and_then(ValueRef::as_str) == Some("uploads/42")
+            event.body.get("path").and_then(Value::as_str) == Some("uploads/42")
         }))
         .build();
     let mut path = String::from("uploads/42");
@@ -127,26 +131,11 @@ fn filters_and_queued_outputs_share_the_same_field_model() {
     let event = original.take().pop().unwrap();
     assert_eq!(event.context.get("tenant"), Some("acme"));
     let mut keys = Vec::new();
-    for (key, value) in event
-        .body
-        .iter()
-        .chain(event.source.iter())
-        .chain(event.context.iter().map(|(key, value)| (key, value.into())))
-    {
-        let ValueRef::Str(text) = value else {
-            panic!("unexpected value for {key}")
-        };
-        let queued: Cow<'static, str> = text.into();
-        assert_eq!(queued, text.as_str(), "{key}");
-        if matches!(key, "component" | "code_location") {
-            assert!(matches!(queued, Cow::Borrowed(_)), "{key}");
-            assert_eq!(queued.as_ptr(), text.as_ptr(), "{key}");
-            assert_eq!(event.source.get(key), Some(value));
-        } else {
-            assert!(matches!(queued, Cow::Owned(_)), "{key}");
-        }
+    for (key, value) in event.body.iter().chain(event.source.iter()) {
+        assert!(value.is_string(), "{key}");
         keys.push(key);
     }
+    keys.extend(event.context.iter().map(|(key, _)| key));
     keys.sort_unstable();
     assert_eq!(
         keys,
@@ -160,7 +149,7 @@ fn filters_and_queued_outputs_share_the_same_field_model() {
         ]
     );
     assert_eq!(event.body.get("path").unwrap(), "uploads/42");
-    assert_eq!(edited.take()[0].body["path"], "redacted");
+    assert_eq!(edited.take()[0].body.get("path").unwrap(), "redacted");
 }
 
 #[test]
@@ -220,8 +209,8 @@ fn name_filter_uses_the_event_name_before_evaluating_body_fields() {
     assert!(!evaluated);
     let events = records.take();
     assert_eq!(events.len(), 3);
-    assert_eq!(events[0].body["name"], "miss");
-    assert_eq!(events[1].body["cache"], "memory");
+    assert_eq!(events[0].body.get("name").unwrap(), "miss");
+    assert_eq!(events[1].body.get("cache").unwrap(), "memory");
     for event in events {
         assert_eq!(event.name, "cache.miss");
         assert_eq!(event.context.get("file_id"), Some("F42"));

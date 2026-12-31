@@ -35,7 +35,13 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
 actix-web = ["dep:actix-http", "dep:actix-web", "dep:pin-project-lite"]
-awc = ["dep:actix-http", "dep:actix-service", "dep:awc"]
+awc = [
+  "dep:actix-http",
+  "dep:actix-service",
+  "dep:awc",
+  "dep:baggage",
+  "dep:tracecontext",
+]
 default = ["actix-web"]
 
 [dependencies]
@@ -43,10 +49,10 @@ actix-http = { workspace = true, optional = true }
 actix-service = { workspace = true, optional = true }
 actix-web = { workspace = true, optional = true }
 awc = { workspace = true, optional = true }
-baggage = { workspace = true }
-monotelemetry-core = { workspace = true }
+baggage = { workspace = true, optional = true }
+monotelemetry-core = { workspace = true, features = ["propagation"] }
 pin-project-lite = { workspace = true, optional = true }
-tracecontext = { workspace = true }
+tracecontext = { workspace = true, optional = true }
 
 [dev-dependencies]
 monotelemetry = { workspace = true }

@@ -29,13 +29,12 @@ use flume::Receiver;
 use flume::RecvTimeoutError;
 use flume::Sender;
 use flume::TrySendError;
-use monotelemetry::__private::estimated_size;
 use monotelemetry::__private::warn;
-use monotelemetry::__private::warn_with_detail;
 use monotelemetry::Event;
-use monotelemetry::Scope;
 use monotelemetry::Sink;
+use monotelemetry::event::Value;
 use monotelemetry::sink::Drain;
+use monotelemetry::sink::suppress;
 
 /// A bounded background writer. Clones share the queue and its lifecycle.
 ///
@@ -185,43 +184,78 @@ impl Batch {
         });
         let weak = Arc::downgrade(&state);
         thread::Builder::new().name(name.into()).spawn(move || {
-            Scope::suppress(|| {
+            suppress(|| {
                 run(rx, name, weak, write);
                 drop(done);
             });
         })?;
-        let drain = Drain::new(state.clone(), |state, shutdown| async move {
-            if shutdown {
+        let drain = Drain::new(
+            state.clone(),
+            |state| async move {
+                let queue = state.queue.lock().unwrap().sender.clone();
+                let Some(queue) = queue else {
+                    let _ = state.finished.recv_async().await;
+                    return;
+                };
+                let (reply, result) = flume::bounded(1);
+                if queue.into_send_async(Message::Flush(reply)).await.is_err()
+                    || result.recv_async().await.is_err()
+                {
+                    warn(
+                        state.name,
+                        "writer stopped before finishing pending writes",
+                        "",
+                    );
+                }
+            },
+            |state| async move {
                 state.queue.lock().unwrap().sender.take();
                 let _ = state.finished.recv_async().await;
-                return;
-            }
-            let queue = state.queue.lock().unwrap().sender.clone();
-            let Some(queue) = queue else {
-                let _ = state.finished.recv_async().await;
-                return;
-            };
-            let (reply, result) = flume::bounded(1);
-            if queue.into_send_async(Message::Flush(reply)).await.is_err()
-                || result.recv_async().await.is_err()
-            {
-                warn(state.name, "writer stopped before finishing pending writes");
-            }
-        });
+            },
+        );
         Ok(Self { state, drain })
     }
 }
 
+fn estimated_size(event: &Event) -> usize {
+    fn heap(value: &Value) -> usize {
+        match value {
+            Value::String(text) => text.capacity(),
+            Value::Array(items) => {
+                items.capacity() * size_of::<Value>() + items.iter().map(heap).sum::<usize>()
+            }
+            Value::Object(map) => map
+                .iter()
+                .map(|(k, v)| size_of::<(String, Value)>() + k.capacity() + heap(v))
+                .sum(),
+            _ => 0,
+        }
+    }
+
+    let mut bytes = size_of::<Event>() + event.name.len();
+    for (key, value) in event.body.iter().chain(event.source.iter()) {
+        bytes += size_of::<(String, Value)>() + key.len() + heap(value);
+    }
+    for (key, value) in event.context.iter() {
+        bytes += key.len() + value.len() + size_of::<(String, String)>();
+    }
+    bytes
+}
+
 impl Sink for Batch {
-    fn drains(&self, register: &mut dyn FnMut(&Drain)) {
-        register(&self.drain);
+    fn drains(&self) -> Vec<Drain> {
+        vec![self.drain.clone()]
     }
 
     fn emit(&self, event: Event) {
         let bytes = estimated_size(&event);
         let limit = self.state.max_buffered_bytes;
         if bytes > limit {
-            warn(self.state.name, "dropped an oversized event (byte limit)");
+            warn(
+                self.state.name,
+                "dropped an oversized event (byte limit)",
+                "",
+            );
             return;
         }
         let mut queue = self.state.queue.lock().unwrap();
@@ -242,7 +276,7 @@ impl Sink for Batch {
             },
         };
         drop(queue);
-        warn(self.state.name, message);
+        warn(self.state.name, message, "");
     }
 }
 
@@ -292,7 +326,7 @@ fn run(
                     Some(diagnostic) => diagnostic.0.as_str(),
                     None => &error.kind().to_string(),
                 };
-                warn_with_detail(
+                warn(
                     name,
                     format_args!("batch write failed ({reason})"),
                     format_args!(" [batch size: {}]", rows.len()),

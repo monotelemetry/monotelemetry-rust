@@ -24,10 +24,9 @@ use std::time::Duration;
 
 use monotelemetry::__private::warn;
 use monotelemetry::Event;
-use monotelemetry::Scope;
 use monotelemetry::Sink;
-use monotelemetry::event::ValueRef;
 use monotelemetry::sink::Drain;
+use monotelemetry::sink::suppress;
 pub use monotelemetry_batch::QueueConfig;
 pub use scopedb_client;
 use scopedb_client::AppendFailurePolicy;
@@ -107,9 +106,9 @@ impl ScopeDBSink {
                     _ => "could not confirm the batch write",
                 };
                 if let Some(status) = failure.error.http_status() {
-                    warn("ScopeDB", format_args!("{reason} (HTTP {status})"));
+                    warn("ScopeDB", format_args!("{reason} (HTTP {status})"), "");
                 } else {
-                    warn("ScopeDB", reason);
+                    warn("ScopeDB", reason, "");
                 }
             });
         let (ready, started) = mpsc::sync_channel(1);
@@ -117,7 +116,7 @@ impl ScopeDBSink {
         thread::Builder::new()
             .name("monotelemetry-scopedb".into())
             .spawn(move || {
-                Scope::suppress(|| {
+                suppress(|| {
                     let runtime = match Builder::new_current_thread().enable_all().build() {
                         Ok(runtime) => runtime,
                         Err(error) => {
@@ -137,28 +136,32 @@ impl ScopeDBSink {
                             stopping.recv().await;
                         }
                         if stream.shutdown().await.is_err() {
-                            warn("ScopeDB", "shutdown failed");
+                            warn("ScopeDB", "shutdown failed", "");
                         }
                     });
                 })
             })?;
         let stream = started.recv().map_err(io::Error::other)??;
         let writer = Arc::new(Writer { stream, stop });
-        let drain = Drain::new(writer.clone(), |writer, shutdown| async move {
-            if shutdown {
+        let drain = Drain::new(
+            writer.clone(),
+            |writer| async move {
+                if writer.stream.flush().await.is_err() {
+                    warn("ScopeDB", "flush failed", "");
+                }
+            },
+            |writer| async move {
                 let _ = writer.stop.try_send(());
                 writer.stop.closed().await;
-            } else if writer.stream.flush().await.is_err() {
-                warn("ScopeDB", "flush failed");
-            }
-        });
+            },
+        );
         Ok(Self { writer, drain })
     }
 }
 
 impl Sink for ScopeDBSink {
-    fn drains(&self, register: &mut dyn FnMut(&Drain)) {
-        register(&self.drain);
+    fn drains(&self) -> Vec<Drain> {
+        vec![self.drain.clone()]
     }
 
     fn emit(&self, mut row: Event) {
@@ -182,14 +185,14 @@ fn report_rejection(error: AppendTrySendError) {
         AppendTrySendError::Closed => "dropped an event because the stream is closed",
         _ => "dropped an invalid or oversized event",
     };
-    warn("ScopeDB", reason);
+    warn("ScopeDB", reason, "");
 }
 
-fn needs_encoding(value: ValueRef<'_>) -> bool {
+fn needs_encoding(value: &Json) -> bool {
     match value {
-        ValueRef::Number(n) => n.as_u64().is_some() && n.as_i64().is_none(),
-        ValueRef::Array(a) => a.iter().any(needs_encoding),
-        ValueRef::Object(o) => o.iter().any(|(_, v)| needs_encoding(v)),
+        Json::Number(n) => n.as_u64().is_some() && n.as_i64().is_none(),
+        Json::Array(a) => a.iter().any(needs_encoding),
+        Json::Object(o) => o.values().any(needs_encoding),
         _ => false,
     }
 }

@@ -129,8 +129,8 @@ impl ClickHouseSink {
 }
 
 impl Sink for ClickHouseSink {
-    fn drains(&self, register: &mut dyn FnMut(&Drain)) {
-        self.batch.drains(register);
+    fn drains(&self) -> Vec<Drain> {
+        self.batch.drains()
     }
 
     fn emit(&self, event: Event) {

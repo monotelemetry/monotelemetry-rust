@@ -21,8 +21,8 @@ use axum::body::Bytes;
 use axum::http::Uri;
 use axum::routing::post;
 use monotelemetry::Emitter;
-use monotelemetry::Scope;
 use monotelemetry::sink::FilterSink;
+use monotelemetry::sink::suppress;
 use monotelemetry_test::Recorder;
 mod common;
 use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest;
@@ -58,7 +58,7 @@ fn global_otlp_output_filters_verbose_transport_logs() {
     let (events, observed) = mpsc::channel();
     let (stop, stopped) = oneshot::channel();
     let receiver = std::thread::spawn(move || {
-        Scope::suppress(|| {
+        suppress(|| {
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()

@@ -20,10 +20,8 @@ use std::borrow::Cow;
 
 use monotelemetry::Context;
 use monotelemetry::Event;
-use monotelemetry::Scope;
 use monotelemetry::Sink;
 use monotelemetry::emitter::EmitterBuilder;
-use monotelemetry::event::ValueRef;
 use monotelemetry::sink::Drain;
 pub use opentelemetry;
 use opentelemetry::InstrumentationScope;
@@ -35,7 +33,9 @@ use opentelemetry::logs::Logger as _;
 use opentelemetry::logs::LoggerProvider as _;
 use opentelemetry::logs::Severity;
 use opentelemetry::trace::SpanContext;
+use opentelemetry::trace::SpanId;
 use opentelemetry::trace::TraceContextExt as _;
+use opentelemetry::trace::TraceId;
 pub use opentelemetry_sdk;
 use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::logs::LoggerProviderBuilder;
@@ -48,9 +48,8 @@ use tracing_subscriber::Layer;
 use tracing_subscriber::registry::LookupSpan;
 
 /// Combines MonoTelemetry capture with an existing `tracing-opentelemetry` layer.
-/// Registers the translator first so [SpanContextSink] and [OpenTelemetrySink] can
-/// read the closing span’s IDs before the OpenTelemetry layer removes its context.
-/// If registering separately, use `.with(monotelemetry_tracing::layer()).with(otel)`.
+/// The closing span supplies its own trace ID and span ID to every sink.
+/// Register this combination once, in place of the two separate layers.
 ///
 /// ```rust
 /// use monotelemetry_opentelemetry::opentelemetry;
@@ -70,36 +69,53 @@ pub fn tracing_layer<S>(otel: impl Layer<S>) -> impl Layer<S>
 where
     S: Subscriber + for<'a> LookupSpan<'a> + 'static,
 {
-    monotelemetry_tracing::layer().and_then(otel)
+    monotelemetry_tracing::layer_with_span_context(|id, dispatch, fields| {
+        if let Some(context) = tracing_opentelemetry::get_otel_context(id, dispatch) {
+            fill_span_ids(fields, context.span().span_context());
+        }
+    })
+    .and_then(otel)
 }
 
-fn event_context() -> opentelemetry::Context {
-    let Some((id, dispatch)) = monotelemetry_tracing::closing_span() else {
-        return opentelemetry::Context::current();
-    };
-    Scope::suppress(|| tracing_opentelemetry::get_otel_context(&id, &dispatch)).unwrap_or_default()
-}
-
-fn with_span_ids(fields: Context, span: &SpanContext) -> Context {
+fn fill_span_ids(fields: &mut Context, span: &SpanContext) {
     if !span.is_valid() {
-        return fields;
+        return;
     }
-    match (fields.get("trace_id"), fields.get("span_id")) {
-        (None, None) => fields
-            .with("trace_id", span.trace_id())
-            .with("span_id", span.span_id()),
-        (Some(id), None) if id == span.trace_id().to_string() => {
-            fields.with("span_id", span.span_id())
-        }
-        (None, Some(id)) if id == span.span_id().to_string() => {
-            fields.with("trace_id", span.trace_id())
-        }
-        _ => fields,
+    let trace_id = span.trace_id().to_string();
+    let span_id = span.span_id().to_string();
+    if fields.get("trace_id").is_some_and(|id| id != trace_id)
+        || fields.get("span_id").is_some_and(|id| id != span_id)
+    {
+        return;
     }
+    if !fields.contains_key("trace_id") {
+        fields.insert("trace_id".into(), trace_id.into());
+    }
+    if !fields.contains_key("span_id") {
+        fields.insert("span_id".into(), span_id.into());
+    }
+}
+
+fn is_span_summary(event: &Event) -> bool {
+    event.name == "span"
+        && event.body.get("span_name").is_some_and(Value::is_string)
+        && event.body.get("kind").is_some_and(Value::is_string)
+}
+
+fn recorded_ids(fields: &Context) -> Option<(TraceId, SpanId)> {
+    let trace = fields.get("trace_id")?;
+    let span = fields.get("span_id")?;
+    if trace.len() != 32 || span.len() != 16 {
+        return None;
+    }
+    let trace = TraceId::from_hex(trace).ok()?;
+    let span = SpanId::from_hex(span).ok()?;
+    (trace != TraceId::INVALID && span != SpanId::INVALID).then_some((trace, span))
 }
 
 /// Fills missing `context.trace_id` and `context.span_id` from the active OpenTelemetry span.
-/// If either ID conflicts or the span is invalid, both fields stay unchanged.
+/// Completed spans keep their recorded IDs. If either ID conflicts or the active
+/// span is invalid, both fields stay unchanged.
 ///
 /// ```rust
 /// use monotelemetry::sink::TerminalSink;
@@ -133,17 +149,19 @@ impl<S: Sink> Sink for SpanContextSink<S> {
     }
 
     fn emit(&self, mut event: Event) {
-        if !event.context.contains_key("trace_id") || !event.context.contains_key("span_id") {
-            event.context = with_span_ids(
-                std::mem::take(&mut event.context),
-                event_context().span().span_context(),
+        if !is_span_summary(&event)
+            && (!event.context.contains_key("trace_id") || !event.context.contains_key("span_id"))
+        {
+            fill_span_ids(
+                &mut event.context,
+                opentelemetry::Context::current().span().span_context(),
             );
         }
         self.0.emit(event);
     }
 
-    fn drains(&self, register: &mut dyn FnMut(&Drain)) {
-        self.0.drains(register);
+    fn drains(&self) -> Vec<Drain> {
+        self.0.drains()
     }
 }
 
@@ -245,12 +263,12 @@ const RESOURCE_KEYS: &[(&str, &str)] = &[
     ("k8s_container", "k8s.container.name"),
 ];
 
-fn resource_value(key: &str, value: ValueRef<'_>) -> Option<opentelemetry::Value> {
+fn resource_value(key: &str, value: &Value) -> Option<opentelemetry::Value> {
     match key {
         "process_id" | "process.pid" => {
             let pid = match value {
-                ValueRef::Number(n) => n.as_i64()?,
-                ValueRef::Str(text) if text.bytes().all(|b| b.is_ascii_digit()) => {
+                Value::Number(n) => n.as_i64()?,
+                Value::String(text) if text.bytes().all(|b| b.is_ascii_digit()) => {
                     text.parse().ok()?
                 }
                 _ => return None,
@@ -287,9 +305,24 @@ impl Sink for OpenTelemetrySink {
     }
 
     fn emit(&self, event: Event) {
+        let trace = if is_span_summary(&event) {
+            recorded_ids(&event.context).map(|(trace, span)| (trace, span, None))
+        } else {
+            opentelemetry::Context::map_current(|cx| {
+                let span = cx.span();
+                let active = span.span_context();
+                active.is_valid().then(|| {
+                    (
+                        active.trace_id(),
+                        active.span_id(),
+                        Some(active.trace_flags()),
+                    )
+                })
+            })
+        };
         let target = self.use_component
             && (event.body.contains_key("level") || event.body.contains_key("message"));
-        let error_field = event.source.get("error_field").and_then(ValueRef::as_str);
+        let error_field = event.source.get("error_field").and_then(Value::as_str);
 
         let mut record = self.logger.create_log_record();
         let elapsed = std::time::Duration::from_nanos(event.time.unsigned_abs());
@@ -347,29 +380,22 @@ impl Sink for OpenTelemetrySink {
                 continue;
             }
             match value {
-                ValueRef::Str(text) => set_source(&mut record, target, key, text.into()),
-                _ => record.add_attribute(format!("source.{key}"), any_value(value.into())),
+                Value::String(text) => set_source(&mut record, target, key, text.clone()),
+                _ => record.add_attribute(format!("source.{key}"), any_value(value.clone())),
             }
         }
-        let context = event_context();
-        let span = context.span();
-        let active = span.span_context();
         for (key, value) in event.context.iter() {
-            if active.is_valid()
-                && ((key == "trace_id" && value == active.trace_id().to_string())
-                    || (key == "span_id" && value == active.span_id().to_string()))
+            if let Some((trace_id, span_id, _)) = trace
+                && ((key == "trace_id" && value == trace_id.to_string())
+                    || (key == "span_id" && value == span_id.to_string()))
             {
                 continue;
             }
             record.add_attribute(format!("context.{key}"), value.to_owned());
         }
         let _guard;
-        if active.is_valid() {
-            record.set_trace_context(
-                active.trace_id(),
-                active.span_id(),
-                Some(active.trace_flags()),
-            );
+        if let Some((trace_id, span_id, flags)) = trace {
+            record.set_trace_context(trace_id, span_id, flags);
         } else if opentelemetry::Context::map_current(|cx| cx.has_active_span()) {
             _guard = opentelemetry::Context::new().attach();
         }
@@ -377,7 +403,7 @@ impl Sink for OpenTelemetrySink {
     }
 }
 
-fn set_source(record: &mut impl LogRecord, target: bool, key: &str, mut value: Cow<'static, str>) {
+fn set_source(record: &mut impl LogRecord, target: bool, key: &str, mut value: String) {
     if key == "component" {
         if target && !value.is_empty() {
             record.set_target(value);
@@ -397,10 +423,7 @@ fn set_source(record: &mut impl LogRecord, target: bool, key: &str, mut value: C
         && line > 0
     {
         let end = file.len();
-        match &mut value {
-            Cow::Borrowed(s) => *s = &s[..end],
-            Cow::Owned(s) => s.truncate(end),
-        }
+        value.truncate(end);
         record.add_attribute("code.file.path", value);
         record.add_attribute("code.line.number", i64::from(line));
         return;

@@ -14,11 +14,13 @@
 
 use baggage::Baggage;
 use monotelemetry_core::Context;
+use monotelemetry_core::Scope;
 
 #[test]
 fn context_ignores_empty_keys_and_preserves_empty_values_and_properties() {
-    let expected = Context::new().with("region", "");
-    assert_eq!(expected.clone().with("", "ignored"), expected);
+    let local = Scope::default().with("region", "");
+    let expected = local.context();
+    assert_eq!(local.with("", "ignored").context(), expected);
 
     let baggage = Baggage::from_header("region=;local").unwrap();
     let context = Context::from(baggage.clone().with("", "ignored"));

@@ -16,78 +16,38 @@ use std::borrow::Cow;
 use std::fmt;
 
 use baggage::Baggage;
-use scopes::ScopeGuard;
 use serde::Serialize;
-
-use crate::scope::CONTEXT;
 
 /// Shared string fields that related events inherit. A field added here can also travel to other
 /// services through installed middleware.
 ///
 /// ```rust
 /// # use monotelemetry_core::Context;
-/// let project = Context::new().with("project_id", "P7");
-/// let file = project.clone().with("file_id", "F42");
+/// let mut project = Context::default();
+/// project.insert("project_id".into(), "P7".into());
+/// let mut file = project.clone();
+/// file.insert("file_id".into(), "F42".into());
 /// assert_eq!(file.get("project_id"), Some("P7"));
 /// assert_eq!(project.get("file_id"), None);
 /// ```
 #[derive(Clone, Default, Serialize)]
 #[serde(transparent)]
-#[must_use = "Bind the returned context to a scope."]
 pub struct Context(Baggage);
 
 impl Context {
-    /// Creates an empty context, independent of the active scope.
-    ///
-    /// ```rust
-    /// # use monotelemetry_core::Context;
-    /// let ids = Context::new();
-    /// assert!(ids.is_empty());
-    /// ```
-    pub const fn new() -> Self {
-        Self(Baggage::new())
-    }
-
-    /// Replaces only the current context until the guard drops. Start from
-    /// `Scope::current().context()` to retain inherited IDs. Drop the guard before `.await`.
-    ///
-    /// ```rust
-    /// # use monotelemetry_core::Scope;
-    /// let ids = Scope::current().context().with("file_id", "F42");
-    /// {
-    ///     let _file = ids.bind();
-    ///     assert_eq!(Scope::current().context(), ids);
-    /// }
-    /// assert!(Scope::current().context().is_empty());
-    /// ```
-    pub fn bind(&self) -> ScopeGuard {
-        CONTEXT.bind(self.clone())
-    }
-
-    /// Adds or replaces a field using the displayed value. An empty key is ignored.
-    ///
-    /// ```rust
-    /// # use monotelemetry_core::Context;
-    /// let ids = Context::new().with("attempt", 1).with("attempt", 2);
-    /// assert_eq!(ids.get("attempt"), Some("2"));
-    /// ```
-    pub fn with(self, key: impl AsRef<str>, value: impl fmt::Display) -> Self {
+    pub(crate) fn with(self, key: impl AsRef<str>, value: impl fmt::Display) -> Self {
         if key.as_ref().is_empty() {
             return self;
         }
         Self(self.0.with(key, value))
     }
 
-    pub(crate) fn overlay(mut self, fields: &Self) -> Self {
-        self.0.extend_from(&fields.0);
-        self
-    }
-
     /// Looks up a case-sensitive key. An empty value is distinct from a missing key.
     ///
     /// ```rust
     /// # use monotelemetry_core::Context;
-    /// let ids = Context::new().with("region", "");
+    /// let mut ids = Context::default();
+    /// ids.insert("region".into(), "".into());
     /// assert_eq!(ids.get("region"), Some(""));
     /// assert_eq!(ids.get("Region"), None);
     /// ```
@@ -99,7 +59,9 @@ impl Context {
     ///
     /// ```rust
     /// # use monotelemetry_core::Context;
-    /// assert!(Context::new().with("region", "").contains_key("region"));
+    /// let mut ids = Context::default();
+    /// ids.insert("region".into(), "".into());
+    /// assert!(ids.contains_key("region"));
     /// ```
     pub fn contains_key(&self, key: &str) -> bool {
         self.get(key).is_some()
@@ -110,7 +72,8 @@ impl Context {
     ///
     /// ```rust
     /// # use monotelemetry_core::Context;
-    /// let mut ids = Context::new().with("file_id", "F42");
+    /// let mut ids = Context::default();
+    /// ids.insert("file_id".into(), "F42".into());
     /// let old = ids.insert("file_id".into(), "F43".into());
     /// assert_eq!(old.as_deref(), Some("F42"));
     /// assert_eq!(ids.get("file_id"), Some("F43"));
@@ -130,7 +93,8 @@ impl Context {
     ///
     /// ```rust
     /// # use monotelemetry_core::Context;
-    /// let mut ids = Context::new().with("user_id", "U7");
+    /// let mut ids = Context::default();
+    /// ids.insert("user_id".into(), "U7".into());
     /// assert_eq!(ids.remove("user_id").as_deref(), Some("U7"));
     /// assert!(ids.is_empty());
     /// ```
@@ -142,7 +106,9 @@ impl Context {
     ///
     /// ```rust
     /// # use monotelemetry_core::Context;
-    /// let ids = Context::new().with("file_id", "F42").with("file_id", "F43");
+    /// let mut ids = Context::default();
+    /// ids.insert("file_id".into(), "F42".into());
+    /// ids.insert("file_id".into(), "F43".into());
     /// assert_eq!(ids.len(), 1);
     /// ```
     pub fn len(&self) -> usize {
@@ -153,7 +119,7 @@ impl Context {
     ///
     /// ```rust
     /// # use monotelemetry_core::Context;
-    /// assert!(!Context::new().with("file_id", "F42").is_empty());
+    /// assert!(Context::default().is_empty());
     /// ```
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
@@ -163,7 +129,8 @@ impl Context {
     ///
     /// ```rust
     /// # use monotelemetry_core::Context;
-    /// let ids = Context::new().with("file_id", "F42");
+    /// let mut ids = Context::default();
+    /// ids.insert("file_id".into(), "F42".into());
     /// assert_eq!(ids.iter().next(), Some(("file_id", "F42")));
     /// ```
     pub fn iter(&self) -> impl ExactSizeIterator<Item = (&str, &str)> {

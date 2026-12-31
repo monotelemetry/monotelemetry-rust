@@ -39,6 +39,7 @@ Declare workspace and external crate dependencies in root `Cargo.toml` with thre
 
 ## Crate boundaries
 
+- Treat every interface used across crates as a compatibility commitment. For ordinary callers, document and support the public API or move the implementation behind an existing boundary. Reserve `#[doc(hidden)]` for implementation details that macro expansions must access from downstream crates.
 - Keep shared types, scope keys and process defaults in a compatible version of `monotelemetry-core` across crates. When changing a cross-crate interface, including a hidden re-export, check the consumer’s `cargo tree -d` for multiple versions that could split type identity or bindings.
 - Choose one public path per type within the facade. Keep common entry points at the root and group related APIs in public modules. Use re-exports to expose the chosen path without also publishing the implementation module.
 - Run `cargo tree -e normal` in each affected crate. Check that optional integrations bring in only the dependencies they use.
@@ -54,11 +55,11 @@ Declare workspace and external crate dependencies in root `Cargo.toml` with thre
 - Order **modules and imports** with inner attributes first, then `//!` crate or public module docs, `use` imports, `mod` declarations and items. Use `#![cfg_attr(docsrs, feature(doc_cfg))]` on feature-gated crates. Follow `group_imports = "StdExternalCrate"` and `imports_granularity = "Item"`. Separate public modules, private modules with immediate `pub use self::...;` re-exports and implementation-only modules with blank lines. Sort each group alphabetically. Import intra-crate items at the top via `use crate::...;`. Keep `crate::...`, `super::...` and `self::...` out of expressions and type signatures.
 - Keep **visibility** private by default. Use plain `pub` inside private module trees and `pub(crate)` for crate-internal items reachable across modules. Avoid `pub(super)` and `pub(in ...)`.
 - **Types, traits, and errors**: Name types and methods by concrete role (`new`, `Default` when parameterless, `with_*` for immutable derivations or alternative inputs, `*Builder` for multi-step setup). Reserve `#[must_use = "..."]` for immutable context/scope values (`Baggage`, `Scope`), RAII guards (`ScopeGuard`), background task handles, and middleware constructors whose omission breaks propagation. Return `Result<_, Error>` or `io::Result<_>` for setup failures. Avoid panics on external I/O errors or malformed wire inputs.
-- **Re-entrancy suppression**: Sinks, bridges, and background export workers that invoke external I/O clients or formatters which might themselves emit `log`, `tracing`, or MonoTelemetry records must wrap those sections in `Scope::suppress(|| ...)` to prevent recursive telemetry loops.
+- **Re-entrancy suppression**: Sinks, bridges, and background export workers that invoke external I/O clients or formatters which might themselves emit `log`, `tracing`, or MonoTelemetry records must wrap those sections in `monotelemetry::sink::suppress(|| ...)` to prevent recursive telemetry loops.
 
 ## Delivery Diagnostics
 
-Never use `catch_unwind` in the Rust SDK. Let panics propagate, including panics in filters, sinks and drain futures. Handle expected I/O and encoding failures as errors and report them with `warn` or `warn_with_detail` from `monotelemetry::__private`.
+Never use `catch_unwind` in the Rust SDK. Let panics propagate, including panics in filters, sinks and drain futures. Handle expected I/O and encoding failures as errors and report them to stderr through the SDK’s rate-limited diagnostics.
 
 ## Documentation
 

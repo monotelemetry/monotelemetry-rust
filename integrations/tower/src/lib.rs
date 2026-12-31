@@ -33,6 +33,7 @@ use http_body::Body;
 use monotelemetry_core::Scope;
 use monotelemetry_core::Scoped;
 use monotelemetry_core::ScopedExt;
+use monotelemetry_core::propagation;
 use tower_layer::Layer;
 use tower_service::Service;
 use tracecontext::TRACEPARENT;
@@ -89,8 +90,7 @@ fn inject(scope: &Scope, headers: &mut HeaderMap) {
             .into_iter()
             .map(|value| value.as_bytes()),
     );
-    let trace = scope
-        .trace_context()
+    let trace = propagation::trace_context(scope)
         .filter(|_| !headers.contains_key(TRACEPARENT) && !headers.contains_key(TRACESTATE));
     for (name, raw, sensitive) in [
         (BAGGAGE, baggage.as_deref(), true),
@@ -190,17 +190,7 @@ where
                 let values = |name: &'static str| {
                     headers.get_all(name).into_iter().map(HeaderValue::as_bytes)
                 };
-                let trace = TraceContext::extract(values(TRACEPARENT), values(TRACESTATE));
-                let mut scope = base.with_trace_context(trace);
-                if let Ok(mut incoming) = Baggage::from_headers(values(BAGGAGE)) {
-                    let mut local = Baggage::from(scope.context());
-                    incoming.retain(|key, _| local.get(key).is_none());
-                    if !incoming.is_empty() {
-                        local.extend_from(&incoming);
-                        scope = scope.with_context(local.into());
-                    }
-                }
-                scope
+                propagation::receive(base, values)
             }
             None => {
                 let scope = Scope::current();

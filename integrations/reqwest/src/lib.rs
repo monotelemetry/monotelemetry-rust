@@ -22,6 +22,7 @@ use baggage::HEADER_NAME as BAGGAGE;
 use http::Extensions;
 use http::HeaderValue;
 use monotelemetry_core::Scope;
+use monotelemetry_core::propagation;
 pub use reqwest_middleware::ClientWithMiddleware;
 use reqwest_middleware::Middleware;
 use reqwest_middleware::Next;
@@ -87,7 +88,7 @@ impl Middleware for Inject {
                     .into_iter()
                     .map(|value| value.as_bytes()),
             );
-            let trace = scope.trace_context().filter(|_| {
+            let trace = propagation::trace_context(&scope).filter(|_| {
                 !headers.contains_key(TRACEPARENT) && !headers.contains_key(TRACESTATE)
             });
             for (name, raw, sensitive) in [

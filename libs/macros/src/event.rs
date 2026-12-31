@@ -77,8 +77,14 @@ pub fn parse(input: ParseStream) -> Result<TokenStream> {
             use #sdk::__private::Input as _;
             match (#(#args,)*) {
                 #inputs => #pending.emit_static(
-                    ::core::module_path!(),
-                    ::core::concat!(::core::file!(), ":", ::core::line!()),
+                    {
+                        static SITE: ::std::sync::LazyLock<[#sdk::event::Value; 2]> =
+                            ::std::sync::LazyLock::new(|| [
+                                ::core::module_path!().into(),
+                                ::core::concat!(::core::file!(), ":", ::core::line!()).into(),
+                            ]);
+                        &SITE
+                    },
                     || [#(#body),*],
                 ),
             }

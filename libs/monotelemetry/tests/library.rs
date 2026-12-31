@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use monotelemetry::Context;
 use monotelemetry::Emitter;
+use monotelemetry::Scope;
 use monotelemetry_test::Recorder;
 
 mod library {
@@ -25,10 +25,7 @@ mod library {
     }
 
     pub fn call(f: impl FnOnce()) {
-        let _guard = Scope::current()
-            .context()
-            .with("operation", "lookup")
-            .bind();
+        let _guard = Scope::current().with("operation", "lookup").enter();
         record();
         f();
     }
@@ -38,7 +35,7 @@ mod library {
 fn library_and_application_share_late_installation_and_nested_context() {
     library::record();
     let sink = Recorder::default();
-    let _guard = Context::new().with("request_id", "R7").bind();
+    let _guard = Scope::current().with("request_id", "R7").enter();
     Emitter::builder()
         .sink(sink.clone())
         .build()

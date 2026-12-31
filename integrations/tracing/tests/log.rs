@@ -52,13 +52,13 @@ fn log_records_have_the_same_name_and_fields_through_either_route() {
     let events = memory.take();
     assert_eq!(events.len(), 3);
     assert_eq!(events[2].source.get("component").unwrap(), "http");
-    assert_eq!(events[2].body["level"], "trace");
+    assert_eq!(events[2].body.get("level").unwrap(), "trace");
     assert_eq!(events[0].name, "log");
     assert_eq!(events[0].source.get("component").unwrap(), "sqlx::pool");
     assert_eq!(events[1].name, events[0].name);
     assert_eq!(events[1].context.get("request"), Some("req-1"));
     assert_eq!(events[1].body, events[0].body);
-    assert_eq!(events[1].body["message"], "connection lost");
+    assert_eq!(events[1].body.get("message").unwrap(), "connection lost");
     assert_eq!(events[1].source, events[0].source);
     assert_eq!(events[1].source.get("code_location").unwrap(), "pool.rs:27");
 }
@@ -107,8 +107,8 @@ fn source_and_body_fields_are_independent_across_translators() {
     });
     let events = memory.take();
     assert_eq!(events.len(), 2);
-    assert_eq!(events[0].body["code.file.path"], "shadowed.rs");
-    assert_eq!(events[0].body["code.line.number"], 0);
+    assert_eq!(events[0].body.get("code.file.path").unwrap(), "shadowed.rs");
+    assert_eq!(events[0].body.get("code.line.number").unwrap(), 0);
     assert!(
         events[0]
             .source
@@ -120,12 +120,12 @@ fn source_and_body_fields_are_independent_across_translators() {
     for event in events {
         assert_eq!(event.name, "log");
         assert_eq!(event.source.get("component").unwrap(), "db::pool");
-        assert_eq!(event.body["target"], "orders");
-        assert_eq!(event.body["source"], "customer");
-        assert_eq!(event.body["component"], "cart");
-        assert_eq!(event.body["code_location"], "east");
-        assert_eq!(event.body["level"], 42);
-        assert_eq!(event.body["message"], "shadowed");
+        assert_eq!(event.body.get("target").unwrap(), "orders");
+        assert_eq!(event.body.get("source").unwrap(), "customer");
+        assert_eq!(event.body.get("component").unwrap(), "cart");
+        assert_eq!(event.body.get("code_location").unwrap(), "east");
+        assert_eq!(event.body.get("level").unwrap(), 42);
+        assert_eq!(event.body.get("message").unwrap(), "shadowed");
         assert!(event.body.get("extra").is_none());
     }
 }

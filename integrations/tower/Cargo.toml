@@ -37,7 +37,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 baggage = { workspace = true }
 http = { workspace = true }
 http-body = { workspace = true }
-monotelemetry-core = { workspace = true }
+monotelemetry-core = { workspace = true, features = ["propagation"] }
 pin-project-lite = { workspace = true }
 tower-layer = { workspace = true }
 tower-service = { workspace = true }

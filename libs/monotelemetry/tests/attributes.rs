@@ -56,7 +56,7 @@ fn scope_borrows_display_values_and_restores_the_parent_on_error() {
     assert_eq!(events.len(), 2);
     assert_eq!(events[0].context.get("project_id"), Some("P7"));
     assert_eq!(events[0].context.get("file.id"), Some("F42"));
-    assert_eq!(events[0].body["project_id"], "P7");
+    assert_eq!(events[0].body.get("project_id").unwrap(), "P7");
     assert_eq!(events[1].context.get("project_id"), Some("outer"));
     assert_eq!(events[1].context.get("file.id"), None);
 }

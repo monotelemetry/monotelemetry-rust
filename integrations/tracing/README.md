@@ -1,6 +1,6 @@
 # monotelemetry-tracing
 
-Capture `tracing` events and completed spans using the active MonoTelemetry emitter. When a span closes, its `span` event carries the creation time, final fields and elapsed seconds in `body.duration_s`.
+Capture `tracing` events and completed spans using the active MonoTelemetry emitter. The `span` event uses the scope saved at creation, the closing timestamp, final fields and elapsed seconds in `body.duration_s`. Entering a span leaves the current MonoTelemetry scope unchanged.
 
 ```sh
 cargo add monotelemetry monotelemetry-tracing tracing
@@ -21,6 +21,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 For an existing `tracing_subscriber` registry, attach `monotelemetry_tracing::layer()` to it. Installing a second global subscriber fails.
 
-If you export spans with `tracing-opentelemetry`, call `.with(monotelemetry_tracing::layer()).with(otel)` in that order. You can also use `.with(monotelemetry_opentelemetry::tracing_layer(otel))` to register both layers in that order.
+The plain layer captures spans without adding trace or span IDs. If you already export spans with `tracing-opentelemetry`, replace `.with(otel)` with `.with(monotelemetry_opentelemetry::tracing_layer(otel))` to include each closing span’s OpenTelemetry IDs. The combination includes the translator.
 
 Check for [overlapping capture paths](https://monotelemetry.io/docs/log-and-span-capture#avoiding-duplicate-delivery) before enabling another bridge.

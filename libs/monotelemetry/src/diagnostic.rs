@@ -19,12 +19,7 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 #[doc(hidden)]
-pub fn warn(sink: &str, message: impl Display) {
-    warn_with_detail(sink, message, "");
-}
-
-#[doc(hidden)]
-pub fn warn_with_detail(sink: &str, message: impl Display, detail: impl Display) {
+pub fn warn(sink: &str, message: impl Display, detail: impl Display) {
     static RECENT: Mutex<Vec<(String, Instant)>> = Mutex::new(Vec::new());
     let line = format!("MonoTelemetry: {sink} {message}");
     let Ok(mut recent) = RECENT.lock() else {

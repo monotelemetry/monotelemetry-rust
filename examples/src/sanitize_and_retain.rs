@@ -54,6 +54,6 @@ async fn main() {
     emitter.shutdown().await;
     let events = all.take();
     assert_eq!(events.len(), 2);
-    assert_eq!(events[1].body["authorization"], "[REDACTED]");
+    assert_eq!(events[1].body.get("authorization").unwrap(), "[REDACTED]");
     assert_eq!(audit.take(), events[1..]);
 }

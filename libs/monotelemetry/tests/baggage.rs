@@ -16,7 +16,8 @@ use baggage::Baggage;
 use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::Scope;
-use monotelemetry::scope::TraceContext;
+use monotelemetry::propagation;
+use monotelemetry::propagation::TraceContext;
 use monotelemetry_test::Recorder;
 use scopes::Key;
 
@@ -26,7 +27,7 @@ fn global_emitter_does_not_capture_the_installing_threads_context() {
     let app = Emitter::builder().sink(log.clone()).build();
     let request = Context::from(Baggage::from_header("user_id=U7;origin=edge;flag").unwrap());
     {
-        let _guard = request.bind();
+        let _guard = Scope::current().with_context(request.clone()).enter();
         app.install().unwrap();
         assert_eq!(Scope::current().context(), request);
         monotelemetry::event!("inside");
@@ -56,8 +57,10 @@ fn external_keys_of_the_same_types_do_not_affect_mtel_bindings() {
     let emitter = Emitter::builder().sink(output.clone()).build();
     let incoming = Baggage::from_header("user_id=U7;origin=edge;flag").unwrap();
     let _emitter = emitter.bind();
-    let _context = Context::from(incoming.clone()).bind();
-    let _other = OTHER_CONTEXT.bind(Context::new().with("user_id", "external"));
+    let _context = Scope::current()
+        .with_context(incoming.clone().into())
+        .enter();
+    let _other = OTHER_CONTEXT.bind(Scope::default().with("user_id", "external").context());
     let _disabled = OTHER_EMITTER.bind(Emitter::default());
     let _trace = OTHER_TRACE.bind(
         TraceContext::from_headers(
@@ -68,7 +71,7 @@ fn external_keys_of_the_same_types_do_not_affect_mtel_bindings() {
     );
     {
         let _guard = Scope::current().with("post_id", "P42").enter();
-        assert!(Scope::current().trace_context().is_none());
+        assert!(propagation::trace_context(&Scope::current()).is_none());
         assert_eq!(
             OTHER_CONTEXT.get().unwrap().get("user_id"),
             Some("external")

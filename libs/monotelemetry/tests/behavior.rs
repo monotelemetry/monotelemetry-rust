@@ -28,12 +28,12 @@ use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
 use monotelemetry::Sink;
 use monotelemetry::event::Body;
-use monotelemetry::event::ValueRef;
 use monotelemetry::sink::Drain;
 use monotelemetry::sink::FilterSink;
 use monotelemetry::sink::JsonSink;
 use monotelemetry::sink::MapSink;
 use monotelemetry::sink::TerminalSink;
+use monotelemetry::sink::suppress;
 use monotelemetry_test::Recorder;
 use serde::Serialize;
 use serde::ser::SerializeSeq as _;
@@ -72,12 +72,12 @@ fn typed_domain_fields_serialize_without_a_severity() {
     }
     let events = memory.take();
     assert_eq!(events.len(), 5);
-    assert_eq!(events[0].body["stage"], 42);
-    assert_eq!(events[1].body["attempt"], 2);
-    assert_eq!(events[2].body["tier"], "enterprise");
+    assert_eq!(events[0].body.get("stage").unwrap(), 42);
+    assert_eq!(events[1].body.get("attempt").unwrap(), 2);
+    assert_eq!(events[2].body.get("tier").unwrap(), "enterprise");
     assert_eq!(
-        events[3].body["tier"],
-        serde_json::json!({"old":2, "new":3})
+        events[3].body.get("tier").unwrap(),
+        &serde_json::json!({"old":2, "new":3})
     );
     assert!(events[4].body.is_empty());
 
@@ -115,7 +115,7 @@ fn emitter_binding_tracks_live_context_while_a_snapshot_keeps_its_own() {
         .build();
 
     let base = app.bind();
-    let request = Context::new().with("user_id", "U7").bind();
+    let request = Scope::current().with("user_id", "U7").enter();
     let saved = Scope::current();
     let local = audit.bind();
     monotelemetry::event!("bound");
@@ -250,8 +250,8 @@ fn both_filters_apply_to_direct_emissions() {
     let acme_request = |event: &Event| event.context.get("tenant") == Some("acme");
     let a = FilterSink::by_name(FilterSink::by_event(left.clone(), acme_request), included);
     let b = FilterSink::by_event(FilterSink::by_name(right.clone(), included), acme_request);
-    let baggage = Context::new();
-    let acme = baggage.clone().with("tenant", "acme");
+    let baggage = Context::default();
+    let acme = Scope::default().with("tenant", "acme").context();
     for (name, context) in [
         ("ignored", &acme),
         ("included", &baggage),
@@ -314,7 +314,7 @@ fn sink_combinators_preserve_early_filtering_and_independent_routes() {
     assert_eq!(right.len(), 1);
     assert_eq!(left[0].name, "left");
     assert_eq!(right[0].name, "right");
-    assert_eq!(right[0].body["value"], 2);
+    assert_eq!(right[0].body.get("value").unwrap(), 2);
     assert!(never.take().is_empty());
 }
 
@@ -363,8 +363,8 @@ fn grouped_sinks_receive_all_matching_events() {
     let events = left.take();
     assert_eq!(events, right.take());
     assert_eq!(events.len(), 2);
-    assert_eq!(events[0].body["id"], 1);
-    assert_eq!(events[1].body["id"], 3);
+    assert_eq!(events[0].body.get("id").unwrap(), 1);
+    assert_eq!(events[1].body.get("id").unwrap(), 3);
 }
 
 #[test]
@@ -374,9 +374,9 @@ fn suppression_keeps_context_and_restores_emission_after_nested_calls() {
     let request = emitter.scope().with("tenant", "acme");
     {
         let _scope = request.enter();
-        Scope::suppress(|| {
+        suppress(|| {
             assert_eq!(Scope::current().get("tenant"), Some("acme"));
-            Scope::suppress(|| monotelemetry::event!("nested"));
+            suppress(|| monotelemetry::event!("nested"));
             monotelemetry::event!(emitter, "explicit");
             request.emit("direct", Body::default);
             let mut evaluated = false;
@@ -450,10 +450,14 @@ fn source_json_and_context_are_independent() {
         "code_location":format!("{}:{line}", file!()),
         "runtime":{"pid":42, "options":[true,null,"v1"]}
     });
-    let context = Context::new()
+    let context = Scope::default()
         .with("request_id", "abc")
-        .with("cloud_region", "eu");
-    assert_eq!(event.body["data"], serde_json::json!([{"count":42}]));
+        .with("cloud_region", "eu")
+        .context();
+    assert_eq!(
+        event.body.get("data").unwrap(),
+        &serde_json::json!([{"count":42}])
+    );
     assert_eq!(serde_json::to_value(event.source).unwrap(), source);
     assert_eq!(event.context, context);
     assert_eq!(request.get("cloud_region"), None);
@@ -479,12 +483,12 @@ fn source_keys_include_automatic_fields_and_respect_redaction() {
         Some(module_path!().into())
     );
     assert_eq!(edited.remove("code_location"), Some(location.into()));
-    assert_eq!(edited.get("component"), Some(ValueRef::Null));
+    assert_eq!(edited.get("component"), Some(&Value::Null));
     assert_eq!(edited.get("component").unwrap().as_str(), None);
     assert!(!edited.contains_key("code_location"));
     assert_eq!(
         edited.iter().collect::<Vec<_>>(),
-        [("component", ValueRef::Null)]
+        [("component", &Value::Null)]
     );
     assert_eq!(
         serde_json::to_value(edited).unwrap(),
@@ -521,9 +525,9 @@ fn configured_source_fields_take_precedence_over_the_callsite() {
     let events = memory.take();
     let first = &events[0].source;
     assert_eq!(first.get("component").unwrap(), "later");
-    assert_eq!(events[0].body["source"], "user");
-    assert_eq!(events[0].body["component"], "cart");
-    assert_eq!(events[0].body["code_location"], "east");
+    assert_eq!(events[0].body.get("source").unwrap(), "user");
+    assert_eq!(events[0].body.get("component").unwrap(), "cart");
+    assert_eq!(events[0].body.get("code_location").unwrap(), "east");
     assert_eq!(first, &events[1].source);
     assert_eq!(first, &events[2].source);
     assert_eq!(
@@ -543,7 +547,7 @@ fn configured_source_fields_take_precedence_over_the_callsite() {
         .build();
     monotelemetry::event!(app, "query");
     let source = memory.take().pop().unwrap().source;
-    assert_eq!(source.get("component"), Some(ValueRef::Null));
+    assert_eq!(source.get("component"), Some(&Value::Null));
     assert_eq!(source.get("code_location").unwrap(), "");
     assert_eq!(source.iter().count(), 2);
 }
@@ -655,8 +659,8 @@ fn explicit_emitter_routes_one_event_and_preserves_the_current_context() {
         upload.source.get("code_location").unwrap(),
         format!("{}:{line}", file!()).as_str()
     );
-    assert_eq!(upload.body["size_bytes"], 4096);
-    assert_eq!(upload.body["emitter"], "client");
+    assert_eq!(upload.body.get("size_bytes").unwrap(), 4096);
+    assert_eq!(upload.body.get("emitter").unwrap(), "client");
     let events = local.take();
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].name, "file.indexed");
@@ -721,7 +725,7 @@ fn replacing_context_keeps_the_emitter_and_restores_request_fields() {
     {
         let _scope = worker.scope().with("request_id", "R1").enter();
         {
-            let _scope = worker.scope().with_context(Context::new()).enter();
+            let _scope = worker.scope().with_context(Context::default()).enter();
             monotelemetry::event!("tick");
         }
         monotelemetry::event!("request.finished");
@@ -1012,19 +1016,19 @@ fn serialized_and_owned_events_preserve_the_same_types() {
     assert_eq!(record.source.get("service").unwrap(), "local");
     assert_eq!(record.source.get("component").unwrap(), module_path!());
     assert_eq!(record.context.get("service"), Some("peer"));
-    assert_eq!(record.body["service"], "body");
-    assert_eq!(record.body["stats"]["rows"], u64::MAX);
-    assert_eq!(record.body["stats"]["buckets"][2], 5);
+    assert_eq!(record.body.get("service").unwrap(), "body");
+    assert_eq!(record.body.get("stats").unwrap()["rows"], u64::MAX);
+    assert_eq!(record.body.get("stats").unwrap()["buckets"][2], 5);
     assert_eq!(
-        record.body["numbers"],
-        serde_json::json!([7, -2, 0.125, u64::MAX])
+        record.body.get("numbers").unwrap(),
+        &serde_json::json!([7, -2, 0.125, u64::MAX])
     );
-    assert_eq!(record.body["type"], "read");
-    assert_eq!(record.body["label"], "abc\n");
+    assert_eq!(record.body.get("type").unwrap(), "read");
+    assert_eq!(record.body.get("label").unwrap(), "abc\n");
     assert_eq!(records[1].name, "query.diagnostic");
     assert_eq!(records[1].context, record.context);
-    assert_eq!(records[1].body["stats"], Value::Null);
-    assert_eq!(records[1].body["outcome"], "failed");
+    assert_eq!(records[1].body.get("stats").unwrap(), &Value::Null);
+    assert_eq!(records[1].body.get("outcome").unwrap(), "failed");
 }
 
 #[test]
@@ -1033,22 +1037,22 @@ fn owned_fields_preserve_types_and_source_order() {
 
     impl Sink for Inspect {
         fn emit(&self, event: Event) {
-            let Some(ValueRef::Object(http)) = event.body.get("http") else {
+            let Some(Value::Object(http)) = event.body.get("http") else {
                 panic!("missing HTTP fields")
             };
             assert_eq!(http.get("status").unwrap().as_u64(), Some(201));
             assert_eq!(http.get("method").unwrap().as_str(), Some("GET"));
-            assert_eq!(event.body["message"], "read orders");
-            assert_eq!(event.body["stats"]["rows"], 42);
-            let Some(ValueRef::Array(items)) = event.body.get("items") else {
+            assert_eq!(event.body.get("message").unwrap(), "read orders");
+            assert_eq!(event.body.get("stats").unwrap()["rows"], 42);
+            let Some(Value::Array(items)) = event.body.get("items") else {
                 panic!("missing items")
             };
-            let Some(ValueRef::Object(item)) = items.get(0) else {
+            let Some(Value::Object(item)) = items.first() else {
                 panic!("missing item")
             };
             assert_eq!(item.get("id").unwrap().as_u64(), Some(3));
             assert_eq!(items.get(1).unwrap().as_bool(), Some(false));
-            assert_eq!(items.get(2), Some(ValueRef::Null));
+            assert_eq!(items.get(2), Some(&Value::Null));
         }
     }
 
@@ -1091,16 +1095,16 @@ fn owned_fields_preserve_types_and_source_order() {
     let events = mem.take();
     let body = &events[0].body;
     assert_eq!(
-        body["http"],
-        serde_json::json!({"method": "GET", "status": 201})
+        body.get("http").unwrap(),
+        &serde_json::json!({"method": "GET", "status": 201})
     );
-    assert_eq!(body["items"][0]["label"], name);
-    assert_eq!(body["extra"]["type"], "table");
-    assert_eq!(body["extra"]["id"], 2);
-    assert_eq!(body["extra"]["stats"]["rows"], 42);
-    assert_eq!(body["message"], "read orders");
-    assert_eq!(body["literal.key"], "\"orders\"");
-    assert_eq!(body["route"], "/users/{id}");
+    assert_eq!(body.get("items").unwrap()[0]["label"], name);
+    assert_eq!(body.get("extra").unwrap()["type"], "table");
+    assert_eq!(body.get("extra").unwrap()["id"], 2);
+    assert_eq!(body.get("extra").unwrap()["stats"]["rows"], 42);
+    assert_eq!(body.get("message").unwrap(), "read orders");
+    assert_eq!(body.get("literal.key").unwrap(), "\"orders\"");
+    assert_eq!(body.get("route").unwrap(), "/users/{id}");
 }
 
 #[tokio::test]
@@ -1135,18 +1139,21 @@ async fn nested_fields_keep_rust_expressions_and_send_futures() {
     .unwrap();
     let events = mem.take();
     assert_eq!(
-        events[0].body["data"],
-        serde_json::json!({"ready":true,"value":3})
+        events[0].body.get("data").unwrap(),
+        &serde_json::json!({"ready":true,"value":3})
     );
-    assert_eq!(events[0].body["b"], 42);
+    assert_eq!(events[0].body.get("b").unwrap(), 42);
     assert_eq!(
-        events[0].body["path"],
-        serde_json::json!({"id":4,"label":"ok"})
+        events[0].body.get("path").unwrap(),
+        &serde_json::json!({"id":4,"label":"ok"})
     );
-    assert_eq!(events[0].body["id"], 9);
-    assert_eq!(events[0].body["block"], 6);
-    assert_eq!(events[0].body["many"], serde_json::json!([7, 7, 7]));
-    assert_eq!(events[0].body["empty"], serde_json::json!([]));
+    assert_eq!(events[0].body.get("id").unwrap(), 9);
+    assert_eq!(events[0].body.get("block").unwrap(), 6);
+    assert_eq!(
+        events[0].body.get("many").unwrap(),
+        &serde_json::json!([7, 7, 7])
+    );
+    assert_eq!(events[0].body.get("empty").unwrap(), &serde_json::json!([]));
 }
 
 #[test]
@@ -1171,10 +1178,10 @@ fn nested_and_duplicate_fields_have_one_json_representation() {
         serde_json::to_value(&record).unwrap()
     );
     assert_eq!(
-        record.body["detail"],
-        serde_json::json!({"x":null,"y":"last"})
+        record.body.get("detail").unwrap(),
+        &serde_json::json!({"x":null,"y":"last"})
     );
-    assert_eq!(record.body["a"], false);
+    assert_eq!(record.body.get("a").unwrap(), false);
     let line = std::str::from_utf8(&bytes).unwrap();
     assert_eq!(line.matches("\"a\":").count(), 1);
     assert_eq!(line.matches("\"x\":").count(), 1);
@@ -1217,8 +1224,8 @@ fn owned_and_serialized_fields_preserve_large_nested_values() {
         owned = payload.clone()
     );
     let event = memory.take().pop().unwrap();
-    assert_eq!(event.body["borrowed"], payload);
-    assert_eq!(event.body["owned"], payload);
+    assert_eq!(event.body.get("borrowed").unwrap(), &payload);
+    assert_eq!(event.body.get("owned").unwrap(), &payload);
 }
 
 #[test]
@@ -1302,7 +1309,10 @@ fn event_sampling_runs_once_per_delivery_through_wrapped_sinks() {
     assert_eq!(evaluated.get(), 6);
     let events = memory.take();
     assert_eq!(
-        events.iter().map(|e| &e.body["index"]).collect::<Vec<_>>(),
+        events
+            .iter()
+            .map(|e| e.body.get("index").unwrap())
+            .collect::<Vec<_>>(),
         [&0, &2, &4]
     );
 }
@@ -1345,7 +1355,7 @@ fn a_map_can_rewrite_all_fields_without_affecting_siblings() {
     assert!(rejected.take().is_empty());
     let original = untouched.take().pop().unwrap();
     assert_eq!(original.name, "internal");
-    assert_eq!(original.body["secret"], true);
+    assert_eq!(original.body.get("secret").unwrap(), true);
     assert_eq!(original.source.get("service").unwrap(), "internal");
     assert_eq!(original.context.get("user_id"), Some("U7"));
     assert_eq!(original.context.get("redacted"), None);
@@ -1353,7 +1363,10 @@ fn a_map_can_rewrite_all_fields_without_affecting_siblings() {
     assert_eq!(event.time, 0);
     assert_eq!(event.name, "public");
     assert!(!event.body.contains_key("secret"));
-    assert_eq!(event.body["data"], original.body["data"]);
+    assert_eq!(
+        event.body.get("data").unwrap(),
+        original.body.get("data").unwrap()
+    );
     assert_eq!(event.source.get("service").unwrap(), "external");
     assert_eq!(event.context.get("user_id"), None);
     assert_eq!(event.context.get("redacted"), Some("yes"));
@@ -1376,8 +1389,8 @@ fn field_names_and_callsite_survive_mapping_and_fanout() {
             event.source.get("code_location").unwrap(),
             format!("{}:{line}", file!()).as_str()
         );
-        assert_eq!(event.body["user_id"], 1);
-        assert_eq!(event.body["post.id"], 2);
+        assert_eq!(event.body.get("user_id").unwrap(), 1);
+        assert_eq!(event.body.get("post.id").unwrap(), 2);
     }
 }
 
@@ -1451,8 +1464,8 @@ struct Buffered(Drain);
 impl Sink for Buffered {
     fn emit(&self, _: Event) {}
 
-    fn drains(&self, register: &mut dyn FnMut(&Drain)) {
-        register(&self.0);
+    fn drains(&self) -> Vec<Drain> {
+        vec![self.0.clone()]
     }
 }
 
@@ -1460,9 +1473,15 @@ impl Sink for Buffered {
 async fn only_active_emitters_count_toward_shared_writer_shutdown() {
     let log = Arc::new(Mutex::new(vec![]));
     let observer = Arc::downgrade(&log);
-    let output = Buffered(Drain::new(log.clone(), |log, closing| async move {
-        log.lock().unwrap().push(closing);
-    }));
+    let output = Buffered(Drain::new(
+        log.clone(),
+        |log| async move {
+            log.lock().unwrap().push(false);
+        },
+        |log| async move {
+            log.lock().unwrap().push(true);
+        },
+    ));
     let first = Emitter::builder()
         .sink(output.clone())
         .sink(FilterSink::by_name(output.clone(), |_| false))
@@ -1486,11 +1505,13 @@ fn concurrent_emitters_close_the_writer_once() {
     use std::sync::Barrier;
 
     let closes = Arc::new(AtomicUsize::new(0));
-    let output = Buffered(Drain::new(closes.clone(), |closes, closing| async move {
-        if closing {
+    let output = Buffered(Drain::new(
+        closes.clone(),
+        |_| async {},
+        |closes| async move {
             closes.fetch_add(1, Ordering::Relaxed);
-        }
-    }));
+        },
+    ));
     let barrier = Barrier::new(16);
     let emitters: Vec<_> = (0..16)
         .map(|_| Emitter::builder().sink(output.clone()).build())
@@ -1514,8 +1535,8 @@ async fn clones_resume_cancelled_shutdown_and_share_completion() {
     let attempts = Arc::new(AtomicUsize::new(0));
     let output = Buffered(Drain::new(
         attempts.clone(),
-        |attempts, closing| async move {
-            assert!(closing);
+        |_| async {},
+        |attempts| async move {
             attempts.fetch_add(1, Ordering::Relaxed);
             tokio::task::yield_now().await;
         },

@@ -21,6 +21,7 @@ use awc::ConnectRequest;
 use baggage::Baggage;
 use baggage::HEADER_NAME as BAGGAGE;
 use monotelemetry_core::Scope;
+use monotelemetry_core::propagation;
 use tracecontext::TRACEPARENT;
 use tracecontext::TRACESTATE;
 use tracecontext::TraceContext;
@@ -71,7 +72,7 @@ impl<S: Service<ConnectRequest>> Service<ConnectRequest> for Inject<S> {
             Baggage::from(scope.context()),
             existing(BAGGAGE).map(|value| value.as_bytes()),
         );
-        let trace = scope.trace_context().filter(|_| {
+        let trace = propagation::trace_context(&scope).filter(|_| {
             existing(TRACEPARENT).next().is_none() && existing(TRACESTATE).next().is_none()
         });
         for (name, raw, sensitive) in [
