@@ -22,6 +22,7 @@ use monotelemetry::Context;
 use monotelemetry::Event;
 use monotelemetry::Scope;
 use monotelemetry::Sink;
+use monotelemetry::emitter::EmitterBuilder;
 use monotelemetry::event::ValueRef;
 use monotelemetry::sink::Drain;
 pub use opentelemetry;
@@ -37,6 +38,7 @@ use opentelemetry::trace::SpanContext;
 use opentelemetry::trace::TraceContextExt as _;
 pub use opentelemetry_sdk;
 use opentelemetry_sdk::Resource;
+use opentelemetry_sdk::logs::LoggerProviderBuilder;
 use opentelemetry_sdk::logs::SdkLogger;
 use opentelemetry_sdk::logs::SdkLoggerProvider;
 use serde_json::Map;
@@ -161,6 +163,7 @@ impl<S: Sink> Sink for SpanContextSink<S> {
 #[derive(Clone, Debug)]
 pub struct OpenTelemetrySink {
     logger: SdkLogger,
+    provider: SdkLoggerProvider,
     use_component: bool,
     resource: Option<Resource>,
 }
@@ -179,6 +182,7 @@ impl OpenTelemetrySink {
     pub fn new(provider: SdkLoggerProvider) -> Self {
         Self {
             logger: provider.logger("monotelemetry"),
+            provider,
             use_component: true,
             resource: None,
         }
@@ -193,38 +197,37 @@ impl OpenTelemetrySink {
     ///
     /// let provider = SdkLoggerProvider::builder().build();
     /// let scope = InstrumentationScope::builder("uploads").build();
-    /// let sink = OpenTelemetrySink::with_scope(scope, provider.clone());
+    /// let sink = OpenTelemetrySink::new(provider.clone()).with_scope(scope);
     /// provider.shutdown().unwrap();
     /// ```
-    pub fn with_scope(scope: InstrumentationScope, provider: SdkLoggerProvider) -> Self {
-        Self {
-            logger: provider.logger_with_scope(scope),
-            use_component: false,
-            resource: None,
-        }
+    pub fn with_scope(mut self, scope: InstrumentationScope) -> Self {
+        self.logger = self.provider.logger_with_scope(scope);
+        self.use_component = false;
+        self
     }
 
-    /// Omits source attributes already represented by the same value on the provider’s resource.
-    /// Supply the resource used to build the provider.
+    /// Builds a provider with resource attributes from the emitter's source. Only matching
+    /// values are omitted from individual log records. Shut down the returned provider last.
     ///
     /// ```rust
     /// use monotelemetry_opentelemetry::OpenTelemetrySink;
     /// use monotelemetry_opentelemetry::opentelemetry_sdk::logs::SdkLoggerProvider;
-    /// use monotelemetry_opentelemetry::resource;
     ///
     /// let builder = monotelemetry::Emitter::builder().source("service", "uploads");
-    /// let origin = resource(builder.source_fields());
-    /// let provider = SdkLoggerProvider::builder()
-    ///     .with_resource(origin.clone())
-    ///     .build();
-    /// let sink = OpenTelemetrySink::new(provider.clone()).with_resource(origin);
+    /// let (sink, provider) = OpenTelemetrySink::from_source(&builder, SdkLoggerProvider::builder());
     /// let app = builder.sink(sink).build();
     /// monotelemetry::event!(app, "file.uploaded");
     /// provider.shutdown().unwrap();
     /// ```
-    pub fn with_resource(mut self, resource: Resource) -> Self {
-        self.resource = Some(resource);
-        self
+    pub fn from_source(
+        emitter: &EmitterBuilder,
+        builder: LoggerProviderBuilder,
+    ) -> (Self, SdkLoggerProvider) {
+        let resource = resource(emitter.source_fields());
+        let provider = builder.with_resource(resource.clone()).build();
+        let mut sink = Self::new(provider.clone());
+        sink.resource = Some(resource);
+        (sink, provider)
     }
 }
 
@@ -262,17 +265,7 @@ fn resource_value(key: &str, value: ValueRef<'_>) -> Option<opentelemetry::Value
     }
 }
 
-/// Maps recognized source fields such as `service` to resource attributes such as `service.name`. A
-/// valid OpenTelemetry name takes precedence over its short form.
-///
-/// ```rust
-/// use monotelemetry_opentelemetry::resource;
-///
-/// let app = monotelemetry::Emitter::builder().source("service", "uploads");
-/// let origin = resource(app.source_fields());
-/// assert_eq!(origin.len(), 1);
-/// ```
-pub fn resource(source: &Map<String, Value>) -> Resource {
+fn resource(source: &Map<String, Value>) -> Resource {
     let mut attributes = Vec::new();
     for &(key, name) in RESOURCE_KEYS {
         for field in [name, key] {

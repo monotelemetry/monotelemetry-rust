@@ -36,6 +36,7 @@ pub use self::server::ScopedBody;
 #[cfg(feature = "awc")]
 mod client;
 
+#[cfg(feature = "actix-web")]
 /// Returns a configuration that propagates W3C Baggage and Trace Context.
 ///
 /// ```rust
@@ -45,7 +46,8 @@ pub fn propagate() -> Propagator {
     Propagator::default()
 }
 
-/// Actix middleware for trusted routes and, with the `awc` feature, a client factory.
+#[cfg(feature = "actix-web")]
+/// Actix middleware for trusted routes.
 ///
 /// ```rust
 /// use monotelemetry_actix::Propagator;
@@ -55,10 +57,10 @@ pub fn propagate() -> Propagator {
 /// ```
 #[derive(Clone, Default)]
 pub struct Propagator {
-    #[cfg(feature = "actix-web")]
     local: Scope,
 }
 
+#[cfg(feature = "actix-web")]
 impl Propagator {
     /// Sets the base scope for inbound requests. The default is empty. Its local context values
     /// take precedence over incoming fields.
@@ -69,23 +71,22 @@ impl Propagator {
     /// let base = Scope::default().with("region", "eu");
     /// let middleware = monotelemetry_actix::propagate().with_scope(base);
     /// ```
-    #[cfg(feature = "actix-web")]
     pub fn with_scope(mut self, scope: Scope) -> Self {
         self.local = scope;
         self
     }
+}
 
-    /// Builds an awc client with automatic redirects disabled. Call this inside the Actix worker
-    /// that will use the client.
-    ///
-    /// ```rust
-    /// async fn fetch() {
-    ///     let client = monotelemetry_actix::propagate().client();
-    ///     let request = client.get("https://files.internal/uploads");
-    /// }
-    /// ```
-    #[cfg(feature = "awc")]
-    pub fn client(&self) -> awc::Client {
-        client::build()
-    }
+/// Builds an awc client with automatic redirects disabled. Call this inside the Actix worker
+/// that will use the client.
+///
+/// ```rust
+/// async fn fetch() {
+///     let client = monotelemetry_actix::client();
+///     let request = client.get("https://files.internal/uploads");
+/// }
+/// ```
+#[cfg(feature = "awc")]
+pub fn client() -> awc::Client {
+    client::build()
 }

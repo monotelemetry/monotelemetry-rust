@@ -54,6 +54,7 @@ use tokio::runtime::Builder;
 pub struct ScopeDBSink(Arc<Writer>);
 
 struct Writer {
+    owners: Arc<()>,
     stream: AppendStream,
     stop: tokio::sync::mpsc::Sender<()>,
 }
@@ -140,14 +141,18 @@ impl ScopeDBSink {
                 })
             })?;
         let stream = started.recv().map_err(io::Error::other)??;
-        Ok(Self(Arc::new(Writer { stream, stop })))
+        Ok(Self(Arc::new(Writer {
+            stream,
+            stop,
+            owners: Arc::new(()),
+        })))
     }
 }
 
 impl Sink for ScopeDBSink {
     fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
         let writer = self.0.as_ref();
-        drain.add(writer, |shutdown| async move {
+        drain.add_shared(&writer.owners, |shutdown| async move {
             if shutdown {
                 let _ = writer.stop.try_send(());
                 writer.stop.closed().await;

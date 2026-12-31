@@ -49,9 +49,8 @@ pub use monotelemetry_macros::scope;
 
 /// Building and installing an [`Emitter`].
 pub mod emitter {
-    pub use monotelemetry_core::SetGlobalEmitterError;
-
     pub use crate::pipeline::EmitterBuilder;
+    pub use crate::pipeline::SetGlobalEmitterError;
 }
 
 /// The fields that make up an [`Event`].

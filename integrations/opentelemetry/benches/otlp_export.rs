@@ -131,15 +131,12 @@ fn main() {
     let emitter = Emitter::builder()
         .source("service", "bench")
         .source("service_instance_id", "bench-0");
-    let resource = monotelemetry_opentelemetry::resource(emitter.source_fields());
-    let provider = SdkLoggerProvider::builder()
-        .with_resource(resource.clone())
-        .with_log_processor(processor)
-        .build();
+    let (sink, provider) = OpenTelemetrySink::from_source(
+        &emitter,
+        SdkLoggerProvider::builder().with_log_processor(processor),
+    );
     let scope = InstrumentationScope::builder("bench").build();
-    let emitter = emitter
-        .sink(OpenTelemetrySink::with_scope(scope, provider.clone()).with_resource(resource))
-        .build();
+    let emitter = emitter.sink(sink.with_scope(scope)).build();
     let ctx = emitter
         .scope()
         .with("tenant_id", "acme")

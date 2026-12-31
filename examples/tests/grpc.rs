@@ -99,9 +99,7 @@ async fn grpc_isolates_concurrent_calls_and_reuses_the_channel() {
         .build()
         .scope()
         .with("tenant_id", "local");
-    let server_layer = monotelemetry_tower::propagate()
-        .with_scope(local)
-        .server_layer();
+    let server_layer = monotelemetry_tower::server_layer(local);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint =
         Endpoint::from_shared(format!("http://{}", listener.local_addr().unwrap())).unwrap();
@@ -113,7 +111,7 @@ async fn grpc_isolates_concurrent_calls_and_reuses_the_channel() {
             .serve_with_incoming(TcpListenerStream::new(listener)),
     );
     let channel = endpoint.connect().await.unwrap();
-    let client_layer = monotelemetry_tower::propagate().client_layer();
+    let client_layer = monotelemetry_tower::client_layer();
     let client = HealthClient::new(client_layer.layer(channel));
     let check = |service: &'static str| {
         let mut client = client.clone();

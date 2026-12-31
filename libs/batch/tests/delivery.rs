@@ -300,6 +300,14 @@ async fn wrapped_outputs_share_a_writer_and_suppress_recursive_events() {
     ];
     let outputs: Arc<dyn Sink> = Arc::new(routes);
     let app = Emitter::builder().sink(outputs.clone()).build();
+    let other = Emitter::builder().sink(outputs.clone()).build();
+    let temporary = Emitter::builder().sink(outputs.clone()).build();
+    drop(temporary);
+    monotelemetry::event!(other, "file.saved");
+    let copy = other.clone();
+    tokio::join!(copy.shutdown(), other.shutdown());
+    assert_eq!(received.try_recv().unwrap(), "file.saved");
+    monotelemetry::event!(other, "file.indexed");
     monotelemetry::event!(app, "file.saved");
     outputs.as_ref().flush().await;
     assert_eq!(received.try_recv().unwrap(), "file.saved");

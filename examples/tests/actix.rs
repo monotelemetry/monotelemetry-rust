@@ -45,13 +45,12 @@ async fn concurrent_actix_requests_reach_the_otlp_receiver() {
     .await
     .unwrap();
     let emitter = builder.sink(sink).build();
-    let policy = monotelemetry_actix::propagate();
-    let client = policy.client();
+    let client = monotelemetry_actix::client();
     let server = HttpServer::new(move || {
         let tx = tx.clone();
         App::new()
             .wrap(
-                policy.clone().with_scope(
+                monotelemetry_actix::propagate().with_scope(
                     emitter
                         .scope()
                         .with("tenant_id", "verified")

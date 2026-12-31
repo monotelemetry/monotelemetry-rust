@@ -48,7 +48,7 @@ fn client_scope() -> Scope {
 fn tower_merges_baggage_and_preserves_explicit_trace_headers() {
     let _guard = client_scope().enter();
     let mut request = Request::new(());
-    monotelemetry_tower::propagate().inject_request(&mut request);
+    monotelemetry_tower::inject_request(&mut request);
     let headers = request.headers();
     assert_eq!(headers.len(), 3);
     assert!(headers["baggage"].is_sensitive());
@@ -57,7 +57,6 @@ fn tower_merges_baggage_and_preserves_explicit_trace_headers() {
     assert_eq!(headers["tracestate"], "example=1");
     assert!(headers["tracestate"].is_sensitive());
 
-    let both = monotelemetry_tower::propagate();
     for (explicit, missing) in [("traceparent", "tracestate"), ("tracestate", "traceparent")] {
         let mut request = Request::builder()
             .header("baggage", "user=bob;priority")
@@ -65,8 +64,8 @@ fn tower_merges_baggage_and_preserves_explicit_trace_headers() {
             .header(explicit, "explicit")
             .body(())
             .unwrap();
-        both.inject_request(&mut request);
-        both.inject_request(&mut request);
+        monotelemetry_tower::inject_request(&mut request);
+        monotelemetry_tower::inject_request(&mut request);
         let headers = request.headers();
         assert_eq!(headers[explicit], "explicit");
         assert!(!headers.contains_key(missing));
@@ -84,9 +83,8 @@ fn tower_combines_existing_fields_without_local_additions() {
         .header("baggage", "note=a%3db;flag")
         .body(())
         .unwrap();
-    let adapter = monotelemetry_tower::propagate();
-    adapter.inject_request(&mut request);
-    adapter.inject_request(&mut request);
+    monotelemetry_tower::inject_request(&mut request);
+    monotelemetry_tower::inject_request(&mut request);
     let fields = request.headers().get_all("baggage");
     assert_eq!(fields.iter().count(), 1);
     assert_eq!(
@@ -130,7 +128,6 @@ impl Drop for CheckBody {
 #[tokio::test]
 async fn tower_scopes_service_dispatch_and_response_body_even_on_cancellation() {
     let local = Scope::default().with("tenant", "verified");
-    let propagation = monotelemetry_tower::propagate().with_scope(local);
     let handler = tower::service_fn(|_: Request<()>| {
         check_request_scope();
         async {
@@ -139,9 +136,8 @@ async fn tower_scopes_service_dispatch_and_response_body_even_on_cancellation() 
             Ok::<_, Infallible>(Response::new(CheckBody))
         }
     });
-    let mut service = propagation
-        .client_layer()
-        .layer(propagation.server_layer().layer(handler));
+    let mut service = monotelemetry_tower::client_layer()
+        .layer(monotelemetry_tower::server_layer(local).layer(handler));
     for consume in [true, false] {
         let request = Request::builder()
             .header("baggage", "tenant=unverified")
@@ -260,7 +256,7 @@ fn reqwest_and_awc_forward_to_actix_with_redirect_and_header_boundaries() {
                 format!("alice domain {PARENT}")
             );
 
-            let client = monotelemetry_actix::propagate().client();
+            let client = monotelemetry_actix::client();
             let frozen = client
                 .get(&url)
                 .insert_header(("baggage", "user=bob"))

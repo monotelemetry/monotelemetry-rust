@@ -15,11 +15,19 @@
 use std::future::poll_fn;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::Weak;
 
 use crate::Event;
 use crate::Scope;
 
 type Delivery<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
+
+pub enum Operation {
+    Register,
+    Flush,
+    Release,
+    Shutdown,
+}
 
 /// A flush or shutdown operation. Sink wrappers pass the same operation to each inner sink.
 ///
@@ -32,12 +40,13 @@ type Delivery<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
 /// }
 /// ```
 pub struct Drain<'a> {
-    shutdown: bool,
+    operation: Operation,
+    writers: Vec<Weak<()>>,
     pending: Vec<((std::any::TypeId, usize), Delivery<'a>)>,
 }
 
 impl<'a> Drain<'a> {
-    /// Registers work once for a shared writer. The task receives whether to close it.
+    /// Runs one task per writer per operation. The task receives whether to close the writer.
     ///
     /// ```rust
     /// # use monotelemetry::sink::Drain;
@@ -53,18 +62,67 @@ impl<'a> Drain<'a> {
     where
         F: Future<Output = ()> + Send + 'a,
     {
+        if matches!(self.operation, Operation::Register) {
+            return;
+        }
         let id = (std::any::TypeId::of::<T>(), std::ptr::from_ref(key).addr());
         if !self.pending.iter().any(|(other, _)| *other == id) {
-            self.pending.push((id, Box::pin(task(self.shutdown))));
+            let shutdown = matches!(self.operation, Operation::Release | Operation::Shutdown);
+            self.pending.push((id, Box::pin(task(shutdown))));
         }
     }
 
-    pub(crate) async fn run(sink: &'a (impl Sink + ?Sized), shutdown: bool) {
+    /// Registers a shared writer. Keep one token in the writer, shared by all its sink handles.
+    /// Only the last emitter requests closure. Direct sink shutdown always requests closure.
+    ///
+    /// ```rust
+    /// # use monotelemetry::sink::Drain;
+    /// # use std::sync::Arc;
+    /// fn register<'a>(op: &mut Drain<'a>, token: &'a Arc<()>) {
+    ///     op.add_shared(token, |closing| async move {
+    ///         if closing {
+    ///             println!("closing writer");
+    ///         }
+    ///     });
+    /// }
+    /// ```
+    pub fn add_shared<F>(&mut self, token: &'a Arc<()>, task: impl FnOnce(bool) -> F)
+    where
+        F: Future<Output = ()> + Send + 'a,
+    {
+        if matches!(self.operation, Operation::Register) {
+            let writer = Arc::downgrade(token);
+            if !self
+                .writers
+                .iter()
+                .any(|other| Weak::ptr_eq(&writer, other))
+            {
+                self.writers.push(writer);
+            }
+            return;
+        }
+        let release = matches!(self.operation, Operation::Release);
+        self.add(token.as_ref(), |shutdown| {
+            task(shutdown && (!release || Arc::weak_count(token) == 0))
+        });
+    }
+
+    pub(crate) fn writers(sink: &'a dyn Sink) -> Vec<Weak<()>> {
+        Self::collect(sink, Operation::Register).writers
+    }
+
+    fn collect(sink: &'a (impl Sink + ?Sized), operation: Operation) -> Self {
         let mut drain = Self {
-            shutdown,
+            operation,
+            writers: Vec::new(),
             pending: Vec::new(),
         };
         Scope::suppress(|| sink.drain(&mut drain));
+        drain
+    }
+
+    pub(crate) async fn run(sink: &'a (impl Sink + ?Sized), operation: Operation) {
+        let drain = Self::collect(sink, operation);
         for (_, mut task) in drain.pending {
             poll_fn(|cx| Scope::suppress(|| task.as_mut().poll(cx))).await;
         }
@@ -120,8 +178,8 @@ pub trait Sink: Send + Sync + 'static {
     /// ```
     fn emit(&self, event: Event);
 
-    /// Participates in flushing and shutdown. Synchronous sinks have nothing to drain by default.
-    /// Wrappers should forward the operation.
+    /// Registers writers at emitter construction and on each flush and shutdown. Wrappers should
+    /// forward the operation. Perform I/O only in the registered task.
     ///
     /// ```rust
     /// # use monotelemetry::{sink::Drain, Event, Sink};
@@ -151,7 +209,7 @@ pub trait Sink: Send + Sync + 'static {
     /// }
     /// ```
     fn flush(&self) -> Delivery<'_> {
-        Box::pin(Drain::run(self, false))
+        Box::pin(Drain::run(self, Operation::Flush))
     }
 
     /// Waits for pending writes and closes participating sinks, including shared clones. Finish
@@ -164,7 +222,7 @@ pub trait Sink: Send + Sync + 'static {
     /// }
     /// ```
     fn shutdown(&self) -> Delivery<'_> {
-        Box::pin(Drain::run(self, true))
+        Box::pin(Drain::run(self, Operation::Shutdown))
     }
 }
 

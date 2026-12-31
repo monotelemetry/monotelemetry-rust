@@ -34,7 +34,6 @@ mod context;
 pub use self::context::Context;
 
 mod emitter;
-pub use self::emitter::SetGlobalEmitterError;
 
 mod event;
 pub use self::event::Body;

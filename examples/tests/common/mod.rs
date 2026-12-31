@@ -19,16 +19,13 @@ use opentelemetry_otlp::LogExporter;
 use opentelemetry_otlp::WithExportConfig as _;
 
 pub fn collector(app: &EmitterBuilder, endpoint: &str) -> (OpenTelemetrySink, SdkLoggerProvider) {
-    let resource = monotelemetry_opentelemetry::resource(app.source_fields());
     let exporter = LogExporter::builder()
         .with_http()
         .with_endpoint(endpoint)
         .build()
         .unwrap();
-    let provider = SdkLoggerProvider::builder()
-        .with_resource(resource.clone())
-        .with_batch_exporter(exporter)
-        .build();
-    let sink = OpenTelemetrySink::new(provider.clone()).with_resource(resource);
-    (sink, provider)
+    OpenTelemetrySink::from_source(
+        app,
+        SdkLoggerProvider::builder().with_batch_exporter(exporter),
+    )
 }

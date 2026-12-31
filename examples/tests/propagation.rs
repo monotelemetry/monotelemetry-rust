@@ -28,7 +28,6 @@ use monotelemetry::event::Body;
 use monotelemetry::scope::TraceContext;
 use monotelemetry::sink::TraceIdSink;
 use monotelemetry_test::Recorder;
-use monotelemetry_tower::propagate;
 use tower::Layer;
 use tower::ServiceExt;
 
@@ -40,7 +39,7 @@ async fn receive(local: Scope, baggage: &[&[u8]]) -> Scope {
         response.extensions_mut().insert(Scope::current());
         Ok::<_, Infallible>(response)
     });
-    let service = propagate().with_scope(local).server_layer().layer(handler);
+    let service = monotelemetry_tower::server_layer(local).layer(handler);
     let mut request = Request::builder()
         .header("traceparent", PARENT)
         .header("tracestate", "vendor=x");
@@ -65,7 +64,7 @@ async fn extraction_preserves_local_properties_and_treats_trace_names_as_ordinar
     .await;
     let _guard = scope.enter();
     let mut request = Request::new(());
-    propagate().inject_request(&mut request);
+    monotelemetry_tower::inject_request(&mut request);
     assert_eq!(
         request.headers()["baggage"],
         "tenant=verified;local,region=west;preferred,traceparent=a,tracestate=b,trace_id=c,span_id=d,trace_flags=e,traceId=f,spanId=g,traceFlags=h"
@@ -90,7 +89,7 @@ async fn oversized_baggage_leaves_local_fields_and_trace_propagation_independent
             .header("baggage", &existing)
             .body(())
             .unwrap();
-        propagate().inject_request(&mut request);
+        monotelemetry_tower::inject_request(&mut request);
         assert_eq!(request.headers()["baggage"], existing);
         assert_eq!(request.headers()["traceparent"], PARENT);
         assert_eq!(request.headers()["tracestate"], "vendor=x");
@@ -125,7 +124,7 @@ async fn request_scope_carries_baggage_properties_and_trace_separately() {
             monotelemetry::event!("comment.posted");
             let scope = Scope::current();
             let mut request = Request::new(());
-            propagate().inject_request(&mut request);
+            monotelemetry_tower::inject_request(&mut request);
             let headers = request.headers();
             assert_eq!(
                 headers["baggage"],

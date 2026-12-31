@@ -13,7 +13,6 @@
 // limitations under the License.
 
 use std::borrow::Cow;
-use std::fmt;
 use std::sync::Arc;
 use std::sync::OnceLock;
 use std::time::SystemTime;
@@ -30,18 +29,6 @@ use crate::scope::EMITTER;
 use crate::scope::Emitting;
 
 pub(crate) static GLOBAL: OnceLock<EmitterHandle> = OnceLock::new();
-
-/// An emitter has already been installed for this process.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SetGlobalEmitterError;
-
-impl fmt::Display for SetGlobalEmitterError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("a global MonoTelemetry emitter is already installed")
-    }
-}
-
-impl std::error::Error for SetGlobalEmitterError {}
 
 #[doc(hidden)]
 pub trait Dispatch: Send + Sync + 'static {
@@ -69,8 +56,8 @@ impl EmitterHandle {
         EMITTER.bind(self.clone())
     }
 
-    pub fn install(&self) -> Result<(), SetGlobalEmitterError> {
-        GLOBAL.set(self.clone()).map_err(|_| SetGlobalEmitterError)
+    pub fn try_install(&self) -> bool {
+        GLOBAL.set(self.clone()).is_ok()
     }
 
     pub(crate) fn has_dispatch(&self) -> bool {

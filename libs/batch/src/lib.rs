@@ -106,6 +106,7 @@ struct Queue {
 }
 
 struct State {
+    owners: Arc<()>,
     queue: Mutex<Queue>,
     max_buffered_bytes: usize,
     name: &'static str,
@@ -172,6 +173,7 @@ impl Batch {
         let (tx, rx) = flume::bounded(config.max_queue_size);
         let (done, finished) = flume::bounded(0);
         let state = Arc::new(State {
+            owners: Arc::new(()),
             queue: Mutex::new(Queue {
                 sender: Some(tx),
                 buffered_bytes: 0,
@@ -194,14 +196,17 @@ impl Batch {
 impl Sink for Batch {
     fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
         let state = self.0.as_ref();
-        drain.add(state, |shutdown| async move {
+        drain.add_shared(&state.owners, |shutdown| async move {
             if shutdown {
                 state.queue.lock().unwrap().sender.take();
                 let _ = state.finished.recv_async().await;
                 return;
             }
             let queue = state.queue.lock().unwrap().sender.clone();
-            let Some(queue) = queue else { return };
+            let Some(queue) = queue else {
+                let _ = state.finished.recv_async().await;
+                return;
+            };
             let (reply, result) = flume::bounded(1);
             if queue.into_send_async(Message::Flush(reply)).await.is_err()
                 || result.recv_async().await.is_err()

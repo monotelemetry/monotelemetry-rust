@@ -13,13 +13,17 @@
 // limitations under the License.
 
 use std::borrow::Cow;
+use std::fmt;
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::Weak;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 
 use monotelemetry_core::__private::Dispatch;
 use monotelemetry_core::__private::EmitterHandle;
 use monotelemetry_core::__private::PendingEvent;
 use monotelemetry_core::ScopeGuard;
-use monotelemetry_core::SetGlobalEmitterError;
 use serde::Serialize;
 use serde_json::Map;
 use serde_json::Value as Json;
@@ -28,16 +32,31 @@ use crate::Event;
 use crate::Scope;
 use crate::Sink;
 use crate::delivery::Drain;
+use crate::delivery::Operation;
 use crate::input::to_json;
+
+/// An emitter has already been installed for this process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SetGlobalEmitterError;
+
+impl fmt::Display for SetGlobalEmitterError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a global MonoTelemetry emitter is already installed")
+    }
+}
+
+impl std::error::Error for SetGlobalEmitterError {}
 
 #[derive(Default)]
 struct Outputs {
+    closed: AtomicBool,
+    writers: Mutex<Vec<Weak<()>>>,
     sinks: Vec<Box<dyn Sink>>,
 }
 
 impl Dispatch for Outputs {
     fn enabled(&self, name: &str) -> bool {
-        self.sinks.enabled(name)
+        !self.closed.load(Ordering::Acquire) && self.sinks.enabled(name)
     }
 
     fn emit(&self, event: Event) {
@@ -118,7 +137,11 @@ impl Emitter {
     /// }
     /// ```
     pub fn install(&self) -> Result<(), SetGlobalEmitterError> {
-        self.handle.install()
+        if self.handle.try_install() {
+            Ok(())
+        } else {
+            Err(SetGlobalEmitterError)
+        }
     }
 
     /// Waits for pending writes while keeping buffered sinks open. Completion does not guarantee
@@ -131,11 +154,11 @@ impl Emitter {
     /// }
     /// ```
     pub async fn flush(&self) {
-        Drain::run(&self.outputs.sinks, false).await
+        Drain::run(&self.outputs.sinks, Operation::Flush).await
     }
 
-    /// Waits for pending writes and closes participating sinks, including shared clones. Finish
-    /// producers first. A separate flush is unnecessary. Completion does not guarantee delivery.
+    /// Stops this emitter and its clones and waits for pending writes. A shared database writer
+    /// stays open until its last emitter shuts down. Finish producers first.
     ///
     /// ```rust
     /// # use monotelemetry::Emitter;
@@ -144,7 +167,9 @@ impl Emitter {
     /// }
     /// ```
     pub async fn shutdown(&self) {
-        Drain::run(&self.outputs.sinks, true).await
+        self.outputs.closed.store(true, Ordering::Release);
+        self.outputs.writers.lock().unwrap().clear();
+        Drain::run(&self.outputs.sinks, Operation::Release).await
     }
 
     /// Waits for pending writes while keeping buffered sinks open. Use this from synchronous code
@@ -254,7 +279,11 @@ impl EmitterBuilder {
         if self.sinks.is_empty() {
             return Emitter::default();
         }
-        let outputs = Arc::new(Outputs { sinks: self.sinks });
+        let outputs = Arc::new(Outputs {
+            closed: AtomicBool::new(false),
+            writers: Mutex::new(Drain::writers(&self.sinks)),
+            sinks: self.sinks,
+        });
         Emitter {
             handle: EmitterHandle::new(self.source, outputs.clone()),
             outputs,

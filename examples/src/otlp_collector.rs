@@ -151,13 +151,11 @@ async fn main() {
     .unwrap()
     .unwrap();
     let emitter = Emitter::builder().source("service", "ingest");
-    let resource = monotelemetry_opentelemetry::resource(emitter.source_fields());
-    let provider = SdkLoggerProvider::builder()
-        .with_resource(resource.clone())
-        .with_batch_exporter(exporter)
-        .build();
+    let (export, provider) = OpenTelemetrySink::from_source(
+        &emitter,
+        SdkLoggerProvider::builder().with_batch_exporter(exporter),
+    );
     let memory = Recorder::default();
-    let export = OpenTelemetrySink::new(provider.clone()).with_resource(resource);
     let outputs: Vec<Box<dyn Sink>> = vec![Box::new(export), Box::new(memory.clone())];
     let request = emitter.sink(TraceIdSink::new(outputs)).build().scope();
     monotelemetry_log::install().unwrap();

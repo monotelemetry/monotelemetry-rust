@@ -48,7 +48,7 @@ fn bench_concurrent_producers(threads: usize, iters: usize) {
         .build();
     let scope = InstrumentationScope::builder("bench").build();
     let emitter = Emitter::builder()
-        .sink(OpenTelemetrySink::with_scope(scope, provider.clone()))
+        .sink(OpenTelemetrySink::new(provider.clone()).with_scope(scope))
         .build();
     let request = emitter
         .scope()

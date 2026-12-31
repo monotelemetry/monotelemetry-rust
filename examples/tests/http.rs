@@ -54,11 +54,9 @@ async fn response_frames_and_cancellation_keep_the_request_scope() {
         .source("service", "comments")
         .sink(events.clone())
         .build();
-    let app = Router::new().route("/", get(watch)).layer(
-        monotelemetry_tower::propagate()
-            .with_scope(service.scope())
-            .server_layer(),
-    );
+    let app = Router::new()
+        .route("/", get(watch))
+        .layer(monotelemetry_tower::server_layer(service.scope()));
     let request = Request::get("/")
         .header("baggage", "comment_id=C9,other=shared")
         .body(Body::empty())
@@ -90,7 +88,6 @@ async fn response_frames_and_cancellation_keep_the_request_scope() {
 
 #[tokio::test]
 async fn client_injects_before_the_buffer_dispatches_to_a_worker() {
-    let propagation = monotelemetry_tower::propagate();
     let echo = service_fn(|request: Request<()>| async move {
         let stream = tokio_stream::once(()).map(|()| {
             Ok::<_, Infallible>(
@@ -105,7 +102,7 @@ async fn client_injects_before_the_buffer_dispatches_to_a_worker() {
         Ok::<_, Infallible>(response)
     });
     let client = ServiceBuilder::new()
-        .layer(propagation.client_layer())
+        .layer(monotelemetry_tower::client_layer())
         .buffer(2)
         .service(echo);
     let call = || client.clone().oneshot(Request::new(()));
@@ -127,12 +124,12 @@ async fn client_injects_before_the_buffer_dispatches_to_a_worker() {
 
     let buffered = ServiceBuilder::new()
         .buffer(2)
-        .layer(propagation.client_layer())
+        .layer(monotelemetry_tower::client_layer())
         .service(echo);
     let mut request = Request::new(());
     {
         let _scope = scope.with("comment_id", "C11").enter();
-        propagation.inject_request(&mut request);
+        monotelemetry_tower::inject_request(&mut request);
     }
     assert_eq!(
         buffered.oneshot(request).await.unwrap().headers()["baggage"],

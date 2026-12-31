@@ -44,21 +44,15 @@ async fn main() -> Result<(), tower::BoxError> {
         .sink(TerminalSink::new())
         .sink(sent.clone())
         .build();
-    let propagation = monotelemetry_tower::propagate();
     let app = Router::new()
         .route("/notify/{recipient_id}", post(notify))
-        .layer(
-            propagation
-                .clone()
-                .with_scope(notifications.scope())
-                .server_layer(),
-        );
+        .layer(monotelemetry_tower::server_layer(notifications.scope()));
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
     let server = tokio::spawn(async move { axum::serve(listener, app).await });
 
     let client = ServiceBuilder::new()
-        .layer(propagation.client_layer())
+        .layer(monotelemetry_tower::client_layer())
         .buffer(16)
         .service(Client::builder(TokioExecutor::new()).build_http::<Body>());
     let comment = Scope::current()
