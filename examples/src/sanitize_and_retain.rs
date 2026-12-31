@@ -13,43 +13,33 @@
 // limitations under the License.
 
 use monotelemetry::Emitter;
-use monotelemetry::Event;
 use monotelemetry::Scope;
 use monotelemetry::Sink;
-use monotelemetry::sink::Drain;
 use monotelemetry::sink::FilterSink;
 use monotelemetry::sink::JsonSink;
+use monotelemetry::sink::MapSink;
 use monotelemetry_test::Recorder;
 
-struct Redact<S>(S);
-
-impl<S: Sink> Sink for Redact<S> {
-    fn enabled(&self, name: &str) -> bool {
-        self.0.enabled(name)
-    }
-
-    fn emit(&self, mut event: Event) {
+#[tokio::main(flavor = "current_thread")]
+async fn main() {
+    let all = Recorder::default();
+    let audit = Recorder::default();
+    let outputs: Vec<Box<dyn Sink>> = vec![
+        Box::new(all.clone()),
+        Box::new(JsonSink::default()),
+        Box::new(FilterSink::by_name(audit.clone(), |name| {
+            name == "payment.finished"
+        })),
+    ];
+    let redacted = MapSink::new(outputs, |mut event| {
         if let Some(secret) = event.body.get_mut("authorization") {
             *secret = "[REDACTED]".into();
         }
-        self.0.emit(event);
-    }
-
-    fn drains(&self, register: &mut dyn FnMut(&Drain)) {
-        self.0.drains(register);
-    }
-}
-
-fn main() {
-    let all = Recorder::default();
-    let audit = Recorder::default();
+        event
+    });
     let emitter = Emitter::builder()
         .source("service", "billing")
-        .sink(Redact(all.clone()))
-        .sink(Redact(JsonSink::default()))
-        .sink(Redact(FilterSink::by_name(audit.clone(), |name| {
-            name == "payment.finished"
-        })))
+        .sink(redacted)
         .build();
     emitter.install().unwrap();
     {
@@ -61,6 +51,7 @@ fn main() {
             authorization = "private"
         );
     }
+    emitter.shutdown().await;
     let events = all.take();
     assert_eq!(events.len(), 2);
     assert_eq!(events[1].body["authorization"], "[REDACTED]");

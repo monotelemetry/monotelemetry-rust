@@ -237,31 +237,48 @@ async fn reports_rejections_and_write_errors_once_on_stderr() {
 }
 
 #[tokio::test]
-async fn mapped_batches_receive_renamed_rows_and_follow_emitter_lifecycle() {
-    let (sent, received) = mpsc::channel();
-    let batch = Batch::new("mapped", move |events| {
-        for event in events {
-            sent.send((event.name.clone(), event.body["seq"].as_u64().unwrap()))
-                .unwrap();
-        }
-        Ok(())
-    })
-    .unwrap();
-    let selected = FilterSink::by_name(batch, |name| name == "stored");
-    let with_sequence = FilterSink::by_event(selected, |event| event.body.get("seq").is_some());
-    let app = Emitter::builder()
-        .sink(MapSink::new(with_sequence, |mut event| {
-            event.name = "stored".into();
-            event
-        }))
-        .build();
-    monotelemetry::event!(app, "ignored");
-    monotelemetry::event!(app, "input", seq = 1);
-    app.flush().await;
-    assert_eq!(received.try_recv().unwrap(), ("stored".into(), 1));
-    monotelemetry::event!(app, "input", seq = 2);
-    app.shutdown().await;
-    assert_eq!(received.try_recv().unwrap(), ("stored".into(), 2));
+async fn mapped_and_direct_emitters_share_a_batch_until_both_shut_down() {
+    for mapped_first in [true, false] {
+        let (sent, received) = mpsc::channel();
+        let batch = Batch::new("mapped", move |events| {
+            for event in events {
+                sent.send((event.name.clone(), event.body["seq"].as_u64().unwrap()))
+                    .unwrap();
+            }
+            Ok(())
+        })
+        .unwrap();
+        let direct = Emitter::builder().sink(batch.clone()).build();
+        let selected = FilterSink::by_name(batch, |name| name == "stored");
+        let with_sequence = FilterSink::by_event(selected, |event| event.body.get("seq").is_some());
+        let mapped = Emitter::builder()
+            .sink(MapSink::new(with_sequence, |mut event| {
+                event.name = "stored".into();
+                event
+            }))
+            .build();
+
+        monotelemetry::event!(mapped, "ignored");
+        monotelemetry::event!(mapped, "input", seq = 1);
+        mapped.flush().await;
+        assert_eq!(received.try_recv().unwrap(), ("stored".into(), 1));
+
+        let (first, last, first_name, last_name) = if mapped_first {
+            (&mapped, &direct, "stored", "input")
+        } else {
+            (&direct, &mapped, "input", "stored")
+        };
+        monotelemetry::event!(first, "input", seq = 2);
+        first.shutdown().await;
+        assert_eq!(received.try_recv().unwrap(), (first_name.into(), 2));
+        monotelemetry::event!(last, "input", seq = 3);
+        last.shutdown().await;
+        assert_eq!(received.try_recv().unwrap(), (last_name.into(), 3));
+        assert!(matches!(
+            received.recv_timeout(Duration::from_secs(5)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        ));
+    }
 }
 
 #[tokio::test]
