@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#![cfg_attr(docsrs, feature(doc_cfg))]
 #![deny(missing_docs)]
 #![forbid(unsafe_code)]
 
@@ -36,14 +35,11 @@
 //! Use [`ScopedExt`] to carry a scope into a new task. For a buffered destination,
 //! keep the emitter returned by [`init`] and call [`Emitter::shutdown`] after the
 //! last producer finishes. The `blocking` feature also provides synchronous
-//! flush and shutdown methods. The `aggregate` feature provides `aggregate::Sharded`
-//! for local updates and `aggregate::Tracker` for cumulative snapshots.
+//! flush and shutdown methods.
 //!
 //! The [Rust guide](https://monotelemetry.io/docs/sdk/rust) covers middleware,
 //! database sinks and OpenTelemetry export.
 
-#[cfg(feature = "aggregate")]
-pub use monotelemetry_aggregate as aggregate;
 pub use monotelemetry_core::Context;
 pub use monotelemetry_core::Event;
 pub use monotelemetry_core::Scope;
