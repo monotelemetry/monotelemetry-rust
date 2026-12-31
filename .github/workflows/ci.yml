@@ -164,9 +164,10 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           cache-bin: "false"
-      - name: Run Miri on the core and facade
+      - name: Run Miri on the core, facade and aggregation
         run: |
           cargo miri test --locked -p monotelemetry --all-features
+          cargo miri test --locked -p monotelemetry-aggregate
           cargo miri test --locked -p monotelemetry-core --all-features
 
   integration:
@@ -214,8 +215,8 @@ jobs:
       - name: Run the README example with the packaged crates
         run: |
           consumer=$(mktemp -d)
-          cargo package --locked --target-dir "$consumer" -p monotelemetry-core -p monotelemetry-macros -p monotelemetry
-          for crate in monotelemetry monotelemetry-core monotelemetry-macros; do
+          cargo package --locked --target-dir "$consumer" -p monotelemetry-aggregate -p monotelemetry-core -p monotelemetry-macros -p monotelemetry
+          for crate in monotelemetry monotelemetry-aggregate monotelemetry-core monotelemetry-macros; do
             mv "$consumer/package/$crate"-[0-9]*/ "$consumer/$crate"
           done
           cargo new --quiet --vcs none "$consumer/uploads"
@@ -225,6 +226,7 @@ jobs:
           monotelemetry = { path = "../monotelemetry" }
 
           [patch.crates-io]
+          monotelemetry-aggregate = { path = "../monotelemetry-aggregate" }
           monotelemetry-core = { path = "../monotelemetry-core" }
           monotelemetry-macros = { path = "../monotelemetry-macros" }
           EOF

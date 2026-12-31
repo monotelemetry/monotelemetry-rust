@@ -2414,6 +2414,7 @@ dependencies = [
  "baggage",
  "futures-executor",
  "jiff",
+ "monotelemetry-aggregate",
  "monotelemetry-core",
  "monotelemetry-macros",
  "monotelemetry-test",
@@ -2437,6 +2438,14 @@ dependencies = [
  "monotelemetry-core",
  "pin-project-lite",
  "tracecontext",
+]
+
+[[package]]
+name = "monotelemetry-aggregate"
+version = "0.0.3"
+dependencies = [
+ "thread_local",
+ "try-lock",
 ]
 
 [[package]]

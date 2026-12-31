@@ -28,6 +28,7 @@ rust-version = "1.91.0"
 [workspace.dependencies]
 monotelemetry = { version = "0.0.3", path = "libs/monotelemetry" }
 monotelemetry-actix = { version = "0.0.3", path = "integrations/actix" }
+monotelemetry-aggregate = { version = "0.0.3", path = "libs/aggregate" }
 monotelemetry-batch = { version = "0.0.3", path = "libs/batch" }
 monotelemetry-core = { version = "0.0.3", path = "libs/core" }
 monotelemetry-log = { path = "integrations/log" }
@@ -99,6 +100,7 @@ sqlx = { version = "0.9.1", default-features = false, features = [
   "runtime-tokio",
 ] }
 syn = { version = "3.0.10", features = ["full", "visit-mut"] }
+thread_local = { version = "1.1.10" }
 tokio = { version = "1.53.3", default-features = false }
 tokio-stream = { version = "0.1.19", default-features = false }
 tonic = { version = "0.14.6", default-features = false }
@@ -117,6 +119,7 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
   "registry",
   "std",
 ] }
+try-lock = { version = "0.2.5" }
 ureq = { version = "3.6.0", default-features = false, features = ["rustls"] }
 which = { version = "8.0.0" }
 zstd = { version = "0.14.0" }
