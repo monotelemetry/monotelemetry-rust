@@ -15,116 +15,112 @@
 use std::future::poll_fn;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::Weak;
+use std::sync::OnceLock;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
+
+use futures_util::future::FutureExt;
+use futures_util::future::Shared;
 
 use crate::Event;
 use crate::Scope;
 
-type Delivery<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
+type Delivery = Pin<Box<dyn Future<Output = ()> + Send>>;
 
-pub enum Operation {
-    Register,
-    Flush,
-    Release,
-    Shutdown,
+struct Writer {
+    owners: AtomicUsize,
+    run: Box<dyn Fn(bool) -> Delivery + Send + Sync>,
 }
 
-/// A flush or shutdown operation. Sink wrappers pass the same operation to each inner sink.
-///
-/// ```rust
-/// # use monotelemetry::{sink::Drain, Sink};
-/// fn forward<'a>(outputs: &'a [Box<dyn Sink>], op: &mut Drain<'a>) {
-///     for output in outputs {
-///         output.drain(op);
-///     }
-/// }
-/// ```
-pub struct Drain<'a> {
-    operation: Operation,
-    writers: Vec<Weak<()>>,
-    pending: Vec<((std::any::TypeId, usize), Delivery<'a>)>,
-}
+/// A buffered writer shared by one or more sinks. Clone the same handle for every
+/// path to that writer. An emitter visits each handle once per flush or shutdown.
+#[derive(Clone)]
+pub struct Drain(Arc<Writer>);
 
-impl<'a> Drain<'a> {
-    /// Runs one task per writer per operation. The task receives whether to close the writer.
+impl Drain {
+    /// Creates one handle per writer. The callback flushes pending work. When
+    /// `closing` is true, the last emitter is shutting down and the writer can stop.
     ///
     /// ```rust
-    /// # use monotelemetry::sink::Drain;
-    /// fn register<'a>(op: &mut Drain<'a>, writer: &'a std::sync::Mutex<Vec<u8>>) {
-    ///     op.add(writer, |closing| async move {
+    /// use std::sync::Arc;
+    ///
+    /// use monotelemetry::sink::Drain;
+    ///
+    /// # struct Writer;
+    /// # impl Writer {
+    /// #     async fn flush(&self) {}
+    /// #     async fn close(&self) {}
+    /// # }
+    /// fn drain(writer: Arc<Writer>) -> Drain {
+    ///     Drain::new(writer, |writer, closing| async move {
+    ///         writer.flush().await;
     ///         if closing {
-    ///             writer.lock().unwrap().clear();
+    ///             writer.close().await;
     ///         }
-    ///     });
+    ///     })
     /// }
     /// ```
-    pub fn add<T: 'static, F>(&mut self, key: &'a T, task: impl FnOnce(bool) -> F)
+    pub fn new<T, F, Fut>(writer: Arc<T>, run: F) -> Self
     where
-        F: Future<Output = ()> + Send + 'a,
+        T: Send + Sync + 'static,
+        F: Fn(Arc<T>, bool) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
     {
-        if matches!(self.operation, Operation::Register) {
-            return;
-        }
-        let id = (std::any::TypeId::of::<T>(), std::ptr::from_ref(key).addr());
-        if !self.pending.iter().any(|(other, _)| *other == id) {
-            let shutdown = matches!(self.operation, Operation::Release | Operation::Shutdown);
-            self.pending.push((id, Box::pin(task(shutdown))));
-        }
+        Self(Arc::new(Writer {
+            owners: AtomicUsize::new(0),
+            run: Box::new(move |closing| Box::pin(run(writer.clone(), closing))),
+        }))
     }
+}
 
-    /// Registers a shared writer. Keep one token in the writer, shared by all its sink handles.
-    /// Only the last emitter requests closure. Direct sink shutdown always requests closure.
-    ///
-    /// ```rust
-    /// # use monotelemetry::sink::Drain;
-    /// # use std::sync::Arc;
-    /// fn register<'a>(op: &mut Drain<'a>, token: &'a Arc<()>) {
-    ///     op.add_shared(token, |closing| async move {
-    ///         if closing {
-    ///             println!("closing writer");
-    ///         }
-    ///     });
-    /// }
-    /// ```
-    pub fn add_shared<F>(&mut self, token: &'a Arc<()>, task: impl FnOnce(bool) -> F)
-    where
-        F: Future<Output = ()> + Send + 'a,
-    {
-        if matches!(self.operation, Operation::Register) {
-            let writer = Arc::downgrade(token);
-            if !self
-                .writers
-                .iter()
-                .any(|other| Weak::ptr_eq(&writer, other))
-            {
-                self.writers.push(writer);
-            }
-            return;
-        }
-        let release = matches!(self.operation, Operation::Release);
-        self.add(token.as_ref(), |shutdown| {
-            task(shutdown && (!release || Arc::weak_count(token) == 0))
+pub struct Registration {
+    writer: Arc<Writer>,
+    shutdown: OnceLock<Shared<Delivery>>,
+}
+
+impl Registration {
+    pub fn collect(sink: &dyn Sink) -> Vec<Self> {
+        let mut writers: Vec<Self> = vec![];
+        Scope::suppress(|| {
+            sink.drains(&mut |drain| {
+                if writers
+                    .iter()
+                    .any(|other| Arc::ptr_eq(&other.writer, &drain.0))
+                {
+                    return;
+                }
+                drain.0.owners.fetch_add(1, Ordering::Relaxed);
+                writers.push(Self {
+                    writer: drain.0.clone(),
+                    shutdown: OnceLock::new(),
+                });
+            })
         });
+        writers
     }
 
-    pub(crate) fn writers(sink: &'a dyn Sink) -> Vec<Weak<()>> {
-        Self::collect(sink, Operation::Register).writers
+    pub async fn run(&self, shutdown: bool) {
+        if shutdown {
+            let mut task = self
+                .shutdown
+                .get_or_init(|| {
+                    let writer = self.writer.clone();
+                    let last = writer.owners.fetch_sub(1, Ordering::AcqRel) == 1;
+                    async move { (writer.run)(last).await }.boxed().shared()
+                })
+                .clone();
+            poll_fn(|cx| Scope::suppress(|| Pin::new(&mut task).poll(cx))).await;
+            return;
+        }
+        let mut task = Scope::suppress(|| (self.writer.run)(false));
+        poll_fn(|cx| Scope::suppress(|| task.as_mut().poll(cx))).await
     }
+}
 
-    fn collect(sink: &'a (impl Sink + ?Sized), operation: Operation) -> Self {
-        let mut drain = Self {
-            operation,
-            writers: Vec::new(),
-            pending: Vec::new(),
-        };
-        Scope::suppress(|| sink.drain(&mut drain));
-        drain
-    }
-
-    pub(crate) async fn run(sink: &'a (impl Sink + ?Sized), operation: Operation) {
-        let drain = Self::collect(sink, operation);
-        for (_, mut task) in drain.pending {
-            poll_fn(|cx| Scope::suppress(|| task.as_mut().poll(cx))).await;
+impl Drop for Registration {
+    fn drop(&mut self) {
+        if self.shutdown.get().is_none() {
+            self.writer.owners.fetch_sub(1, Ordering::AcqRel);
         }
     }
 }
@@ -178,52 +174,23 @@ pub trait Sink: Send + Sync + 'static {
     /// ```
     fn emit(&self, event: Event);
 
-    /// Registers writers at emitter construction and on each flush and shutdown. Wrappers should
-    /// forward the operation. Perform I/O only in the registered task.
+    /// Registers buffered writers when an emitter is built. Wrappers forward the
+    /// visitor to their children. Unbuffered sinks can use the default implementation.
     ///
     /// ```rust
-    /// # use monotelemetry::{sink::Drain, Event, Sink};
-    /// struct Uploads<S>(S);
+    /// use monotelemetry::Event;
+    /// use monotelemetry::Sink;
+    /// use monotelemetry::sink::Drain;
     ///
-    /// impl<S: Sink> Sink for Uploads<S> {
-    ///     fn emit(&self, event: Event) {
-    ///         if event.name == "file.uploaded" {
-    ///             self.0.emit(event);
-    ///         }
-    ///     }
-    ///
-    ///     fn drain<'a>(&'a self, op: &mut Drain<'a>) {
-    ///         self.0.drain(op);
+    /// struct Output(Drain);
+    /// impl Sink for Output {
+    ///     # fn emit(&self, event: Event) {}
+    ///     fn drains(&self, register: &mut dyn FnMut(&Drain)) {
+    ///         register(&self.0);
     ///     }
     /// }
     /// ```
-    fn drain<'a>(&'a self, _drain: &mut Drain<'a>) {}
-
-    /// Waits for pending writes while keeping buffered sinks open. Completion does not guarantee
-    /// delivery.
-    ///
-    /// ```rust
-    /// # use monotelemetry::Sink;
-    /// async fn checkpoint(output: &dyn Sink) {
-    ///     output.flush().await;
-    /// }
-    /// ```
-    fn flush(&self) -> Delivery<'_> {
-        Box::pin(Drain::run(self, Operation::Flush))
-    }
-
-    /// Waits for pending writes and closes participating sinks, including shared clones. Finish
-    /// producers first. A separate flush is unnecessary. Completion does not guarantee delivery.
-    ///
-    /// ```rust
-    /// # use monotelemetry::Sink;
-    /// async fn finish(output: &dyn Sink) {
-    ///     output.shutdown().await;
-    /// }
-    /// ```
-    fn shutdown(&self) -> Delivery<'_> {
-        Box::pin(Drain::run(self, Operation::Shutdown))
-    }
+    fn drains(&self, _register: &mut dyn FnMut(&Drain)) {}
 }
 
 macro_rules! forward_sink {
@@ -237,8 +204,8 @@ macro_rules! forward_sink {
                 (**self).emit(event);
             }
 
-            fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
-                (**self).drain(drain);
+            fn drains(&self, register: &mut dyn FnMut(&Drain)) {
+                (**self).drains(register);
             }
         }
     };
@@ -267,9 +234,9 @@ impl Sink for Vec<Box<dyn Sink>> {
         }
     }
 
-    fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
+    fn drains(&self, register: &mut dyn FnMut(&Drain)) {
         for sink in self {
-            sink.drain(drain);
+            sink.drains(register);
         }
     }
 }

@@ -26,3 +26,30 @@ fn context_ignores_empty_keys_and_preserves_empty_values_and_properties() {
     assert_eq!(serde_json::to_string(&context).unwrap(), r#"{"region":""}"#);
     assert_eq!(Baggage::from(context), baggage);
 }
+
+#[test]
+fn editing_context_only_clears_properties_of_the_affected_members() {
+    let input =
+        Baggage::from_header("region=;local,user_id=U7;private,project_id=P7;origin=edge;flag")
+            .unwrap();
+    let original = Context::from(input.clone());
+    let mut edited = original.clone();
+    assert_eq!(edited.insert("".into(), "ignored".into()), None);
+    assert_eq!(
+        edited.insert("region".into(), "us".into()).as_deref(),
+        Some("")
+    );
+    assert_eq!(edited.remove("user_id").as_deref(), Some("U7"));
+    assert_eq!(edited.remove("user_id"), None);
+    assert_eq!(edited.insert("file_id".into(), "".into()), None);
+    assert_eq!(edited.get("file_id"), Some(""));
+    assert!(!edited.contains_key(""));
+    let fields = Baggage::from(edited);
+    assert_eq!(fields.properties("region"), Some([].as_slice()));
+    assert_eq!(
+        fields.properties("project_id"),
+        input.properties("project_id")
+    );
+    assert_eq!(fields.properties("user_id"), None);
+    assert_eq!(Baggage::from(original), input);
+}

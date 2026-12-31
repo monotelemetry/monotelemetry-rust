@@ -50,7 +50,7 @@ async fn concurrent_actix_requests_reach_the_otlp_receiver() {
         let tx = tx.clone();
         App::new()
             .wrap(
-                monotelemetry_actix::propagate().with_scope(
+                monotelemetry_actix::server().with_scope(
                     emitter
                         .scope()
                         .with("tenant_id", "verified")
@@ -192,7 +192,7 @@ async fn streaming_and_cancelled_responses_keep_the_request_scope() {
         .build();
     let app = test::init_service(
         App::new()
-            .wrap(monotelemetry_actix::propagate().with_scope(emitter.scope()))
+            .wrap(monotelemetry_actix::server().with_scope(emitter.scope()))
             .route(
                 "/",
                 web::get().to(|| async {

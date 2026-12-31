@@ -22,7 +22,7 @@ use baggage::HEADER_NAME as BAGGAGE;
 use http::Extensions;
 use http::HeaderValue;
 use monotelemetry_core::Scope;
-use reqwest_middleware::ClientWithMiddleware;
+pub use reqwest_middleware::ClientWithMiddleware;
 use reqwest_middleware::Middleware;
 use reqwest_middleware::Next;
 use reqwest_middleware::Result;
@@ -34,60 +34,36 @@ use tracecontext::TRACEPARENT;
 use tracecontext::TRACESTATE;
 use tracecontext::TraceContext;
 
-/// Configures a reqwest client to propagate W3C Baggage and Trace Context.
+/// Builds a client that propagates Baggage and Trace Context and replaces the builder’s
+/// redirect policy to follow only same-origin redirects.
+///
+/// # Errors
+///
+/// Returns the reqwest error if client initialization fails.
 ///
 /// ```rust
-/// use monotelemetry_reqwest::propagate;
-///
 /// let builder = reqwest::Client::builder().timeout(std::time::Duration::from_secs(5));
-/// let client = propagate(builder).build()?;
+/// let client = monotelemetry_reqwest::client(builder)?;
 /// # Ok::<(), reqwest::Error>(())
 /// ```
-pub fn propagate(builder: reqwest::ClientBuilder) -> ClientBuilder {
-    ClientBuilder { builder }
-}
-
-/// A reqwest client builder with scope propagation.
-///
-/// ```rust
-/// let builder = monotelemetry_reqwest::propagate(reqwest::Client::builder());
-/// let client = builder.build()?;
-/// # Ok::<(), reqwest::Error>(())
-/// ```
-pub struct ClientBuilder {
+pub fn client(
     builder: reqwest::ClientBuilder,
-}
-
-impl ClientBuilder {
-    /// Builds a client that only follows same-origin redirects. This replaces the builder’s
-    /// redirect policy.
-    ///
-    /// # Errors
-    ///
-    /// Returns the reqwest error if client initialization fails.
-    ///
-    /// ```rust
-    /// let client = monotelemetry_reqwest::propagate(reqwest::Client::builder()).build()?;
-    /// let request = client.get("https://files.internal/uploads");
-    /// # Ok::<(), reqwest::Error>(())
-    /// ```
-    pub fn build(self) -> std::result::Result<ClientWithMiddleware, reqwest::Error> {
-        let policy = Policy::custom(|attempt| {
-            if attempt
-                .previous()
-                .first()
-                .is_some_and(|url| url.origin() == attempt.url().origin())
-            {
-                Policy::default().redirect(attempt)
-            } else {
-                attempt.stop()
-            }
-        });
-        let client = self.builder.redirect(policy).build()?;
-        Ok(reqwest_middleware::ClientBuilder::new(client)
-            .with(Inject)
-            .build())
-    }
+) -> std::result::Result<ClientWithMiddleware, reqwest::Error> {
+    let policy = Policy::custom(|attempt| {
+        if attempt
+            .previous()
+            .first()
+            .is_some_and(|url| url.origin() == attempt.url().origin())
+        {
+            Policy::default().redirect(attempt)
+        } else {
+            attempt.stop()
+        }
+    });
+    let client = builder.redirect(policy).build()?;
+    Ok(reqwest_middleware::ClientBuilder::new(client)
+        .with(Inject)
+        .build())
 }
 
 struct Inject;

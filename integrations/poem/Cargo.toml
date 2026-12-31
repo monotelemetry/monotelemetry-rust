@@ -42,5 +42,8 @@ pin-project-lite = { workspace = true }
 poem = { workspace = true }
 tracecontext = { workspace = true }
 
+[dev-dependencies]
+monotelemetry = { workspace = true }
+
 [lints]
 workspace = true

@@ -311,6 +311,27 @@ impl Source {
         }
     }
 
+    /// Borrows a configured or automatic field for editing without creating a missing key.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::Source;
+    /// let mut source = Source::default();
+    /// source.insert("node".into(), "worker-1".into());
+    /// if let Some(node) = source.get_mut("node") {
+    ///     *node = "redacted".into();
+    /// }
+    /// assert_eq!(source.get("node").unwrap(), "redacted");
+    /// ```
+    pub fn get_mut(&mut self, key: &str) -> Option<&mut Json> {
+        if let Some(value) = self.take_automatic(key) {
+            return Some(Arc::make_mut(&mut self.fields).entry(key).or_insert(value));
+        }
+        if !self.fields.contains_key(key) {
+            return None;
+        }
+        Arc::make_mut(&mut self.fields).get_mut(key)
+    }
+
     /// Checks both configured and automatic fields.
     ///
     /// ```rust
@@ -347,6 +368,28 @@ impl Source {
             )
     }
 
+    /// Borrows each source value for editing, including automatic fields.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::Source;
+    /// let mut source = Source::default();
+    /// source.insert("region".into(), "EU".into());
+    /// for value in source.values_mut() {
+    ///     if let serde_json::Value::String(text) = value {
+    ///         text.make_ascii_lowercase();
+    ///     }
+    /// }
+    /// assert_eq!(source.get("region").unwrap(), "eu");
+    /// ```
+    pub fn values_mut(&mut self) -> impl Iterator<Item = &mut Json> {
+        for key in ["component", "code_location"] {
+            if let Some(value) = self.take_automatic(key) {
+                Arc::make_mut(&mut self.fields).insert(key.to_owned(), value);
+            }
+        }
+        Arc::make_mut(&mut self.fields).values_mut()
+    }
+
     /// Replaces a configured or automatic value and returns the old value. The new field counts as
     /// configured.
     ///
@@ -357,10 +400,11 @@ impl Source {
     /// let old = source.insert("service".into(), "indexer".into());
     /// assert_eq!(old, Some("uploads".into()));
     /// ```
-    pub fn insert(&mut self, key: String, value: Json) -> Option<Json> {
-        let old = self.remove(&key);
-        Arc::make_mut(&mut self.fields).insert(key, value);
-        old
+    pub fn insert(&mut self, key: Cow<'static, str>, value: Json) -> Option<Json> {
+        let automatic = self.take_automatic(&key);
+        Arc::make_mut(&mut self.fields)
+            .insert(key.into_owned(), value)
+            .or(automatic)
     }
 
     /// Removes a field, including one supplied by the call site.
@@ -373,15 +417,22 @@ impl Source {
     /// assert!(!source.contains_key("service"));
     /// ```
     pub fn remove(&mut self, key: &str) -> Option<Json> {
-        let automatic = match key {
+        if let Some(value) = self.take_automatic(key) {
+            return Some(value);
+        }
+        if !self.fields.contains_key(key) {
+            return None;
+        }
+        Arc::make_mut(&mut self.fields).remove(key)
+    }
+
+    fn take_automatic(&mut self, key: &str) -> Option<Json> {
+        let value = match key {
             "component" => self.component.take(),
             "code_location" => self.location.take(),
             _ => None,
-        };
-        if let Some(value) = automatic {
-            return Some(Json::String(value.into_owned()));
-        }
-        Arc::make_mut(&mut self.fields).remove(key)
+        }?;
+        Some(Json::String(value.into_owned()))
     }
 
     /// Counts configured and automatic fields.

@@ -164,6 +164,38 @@ fn filters_and_queued_outputs_share_the_same_field_model() {
 }
 
 #[test]
+fn source_edits_cover_configured_and_automatic_fields_once_per_event() {
+    let records = Recorder::default();
+    let app = Emitter::builder()
+        .source("service", "uploads")
+        .sink(records.clone())
+        .build();
+    event!(app, "file.uploaded");
+    let original = records.take().pop().unwrap().source;
+    let mut source = original.clone();
+    assert!(source.get_mut("missing").is_none());
+    *source.get_mut("component").unwrap() = 0.into();
+    *source.get_mut("service").unwrap() = 1.into();
+    for value in source.values_mut() {
+        *value = json!([value]);
+    }
+    let location = original.get("code_location").unwrap().as_str().unwrap();
+    assert_eq!(source.len(), 3);
+    assert_eq!(
+        json!(source),
+        json!({
+            "component": [0], "service": [1], "code_location": [location]
+        })
+    );
+    assert_eq!(source.remove("component"), Some(json!([0])));
+    assert!(!source.contains_key("component"));
+    assert_eq!(original.get("component").unwrap(), module_path!());
+    assert_eq!(original.get("service").unwrap(), "uploads");
+    event!(app, "file.indexed");
+    assert_eq!(records.take()[0].source.get("service").unwrap(), "uploads");
+}
+
+#[test]
 fn name_filter_uses_the_event_name_before_evaluating_body_fields() {
     let records = Recorder::default();
     let app = Emitter::builder()

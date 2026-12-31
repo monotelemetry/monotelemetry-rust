@@ -7,10 +7,10 @@ cargo add monotelemetry-reqwest reqwest@0.13
 ```
 
 ```rust
-use monotelemetry_reqwest::propagate;
+use monotelemetry_reqwest::client;
 
 async fn upload_status() -> Result<reqwest::StatusCode, Box<dyn std::error::Error>> {
-    let client = propagate(reqwest::Client::builder()).build()?;
+    let client = client(reqwest::Client::builder())?;
     let response = client.get("https://files.internal/uploads").send().await?;
     Ok(response.status())
 }

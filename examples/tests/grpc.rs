@@ -99,7 +99,7 @@ async fn grpc_isolates_concurrent_calls_and_reuses_the_channel() {
         .build()
         .scope()
         .with("tenant_id", "local");
-    let server_layer = monotelemetry_tower::server_layer(local);
+    let server_layer = monotelemetry_tower::server_layer().with_scope(local);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint =
         Endpoint::from_shared(format!("http://{}", listener.local_addr().unwrap())).unwrap();

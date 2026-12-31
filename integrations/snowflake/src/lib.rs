@@ -168,8 +168,8 @@ impl SnowflakeSink {
 }
 
 impl Sink for SnowflakeSink {
-    fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
-        self.batch.drain(drain);
+    fn drains(&self, register: &mut dyn FnMut(&Drain)) {
+        self.batch.drains(register);
     }
 
     fn emit(&self, event: Event) {

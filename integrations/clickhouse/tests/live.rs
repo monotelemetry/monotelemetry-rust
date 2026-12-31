@@ -17,7 +17,6 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use monotelemetry::Emitter;
-use monotelemetry::Sink as _;
 use monotelemetry_clickhouse::ClickHouseSink;
 use monotelemetry_clickhouse::clickhouse::Client;
 use monotelemetry_test::Recorder;
@@ -34,7 +33,7 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
     let sink = ClickHouseSink::new(client.clone(), "events")?;
     let memory = Recorder::default();
     let run_id = Timestamp::now().as_nanosecond().to_string();
-    let scope = Emitter::builder()
+    let emitter = Emitter::builder()
         .source("service", "comments")
         .source("service_version", "1.2.3")
         .source(
@@ -42,8 +41,9 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
             json!({"id":3, "primary":true, "tags":["writer","db"]}),
         )
         .sink(memory.clone())
-        .sink(sink.clone())
-        .build()
+        .sink(sink)
+        .build();
+    let scope = emitter
         .scope()
         .with("run_id", &run_id)
         .with("user_id", "U7");
@@ -66,7 +66,7 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
             missing = None::<u32>
         );
     }
-    sink.flush().await;
+    emitter.flush().await;
     let query = client
         .query(
             "SELECT assumeNotNull(sum(body.mentions.:Int64)), assumeNotNull(any(body.day.:String)) FROM events
@@ -81,7 +81,7 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
         let _scope = scope.enter();
         monotelemetry::event!("notification.sent", recipient_id = "U8");
     }
-    sink.shutdown().await;
+    emitter.shutdown().await;
     let bytes = client
         .query(
             "SELECT time, name, body, source, context FROM events

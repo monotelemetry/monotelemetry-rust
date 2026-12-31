@@ -51,10 +51,12 @@ use tokio::runtime::Builder;
 /// }
 /// ```
 #[derive(Clone)]
-pub struct ScopeDBSink(Arc<Writer>);
+pub struct ScopeDBSink {
+    writer: Arc<Writer>,
+    drain: Drain,
+}
 
 struct Writer {
-    owners: Arc<()>,
     stream: AppendStream,
     stop: tokio::sync::mpsc::Sender<()>,
 }
@@ -141,18 +143,8 @@ impl ScopeDBSink {
                 })
             })?;
         let stream = started.recv().map_err(io::Error::other)??;
-        Ok(Self(Arc::new(Writer {
-            stream,
-            stop,
-            owners: Arc::new(()),
-        })))
-    }
-}
-
-impl Sink for ScopeDBSink {
-    fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
-        let writer = self.0.as_ref();
-        drain.add_shared(&writer.owners, |shutdown| async move {
+        let writer = Arc::new(Writer { stream, stop });
+        let drain = Drain::new(writer.clone(), |writer, shutdown| async move {
             if shutdown {
                 let _ = writer.stop.try_send(());
                 writer.stop.closed().await;
@@ -160,24 +152,25 @@ impl Sink for ScopeDBSink {
                 warn("ScopeDB", "flush failed");
             }
         });
+        Ok(Self { writer, drain })
+    }
+}
+
+impl Sink for ScopeDBSink {
+    fn drains(&self, register: &mut dyn FnMut(&Drain)) {
+        register(&self.drain);
     }
 
     fn emit(&self, mut row: Event) {
         for value in row.body.values_mut() {
             encode_integers(value);
         }
-        let mut changes = Vec::new();
-        for (key, value) in row.source.iter() {
-            if needs_encoding(value) {
-                let mut value = Json::from(value);
-                encode_integers(&mut value);
-                changes.push((key.to_owned(), value));
+        if row.source.iter().any(|(_, value)| needs_encoding(value)) {
+            for value in row.source.values_mut() {
+                encode_integers(value);
             }
         }
-        for (key, value) in changes {
-            row.source.insert(key, value);
-        }
-        if let Err(error) = self.0.stream.try_send(&row) {
+        if let Err(error) = self.writer.stream.try_send(&row) {
             report_rejection(error);
         }
     }

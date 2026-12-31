@@ -52,8 +52,9 @@ async fn preserves_typed_events_and_supports_field_queries() {
             .with("post_id", "P42"),
         body: Body::from([("mentions", 2.into()), ("stats", stats.clone())]),
     };
+    let emitter = Emitter::builder().sink(sink.clone()).build();
     sink.emit(event.clone());
-    sink.flush().await;
+    emitter.flush().await;
     let stored: String = db
         .query_row(
             "SELECT to_json(e) FROM (
@@ -80,9 +81,9 @@ async fn preserves_typed_events_and_supports_field_queries() {
         )
         .unwrap();
     assert_eq!(mentions, 2);
-    sink.shutdown().await;
+    emitter.shutdown().await;
     sink.emit(event);
-    sink.flush().await;
+    emitter.flush().await;
 }
 
 #[tokio::test]
@@ -92,16 +93,16 @@ async fn rolls_back_the_whole_batch_and_accepts_later_events() {
     db.execute_batch("CREATE UNIQUE INDEX names ON events (name)")
         .unwrap();
     let sink = DuckDBSink::new(db.try_clone().unwrap(), "events").unwrap();
-    let emitter = Emitter::builder().sink(sink.clone()).build();
+    let emitter = Emitter::builder().sink(sink).build();
     {
         let _emitter = emitter.bind();
         monotelemetry::event!("first");
         monotelemetry::event!("duplicate");
         monotelemetry::event!("duplicate");
     }
-    sink.flush().await;
+    emitter.flush().await;
     monotelemetry::event!(emitter, "last");
-    sink.shutdown().await;
+    emitter.shutdown().await;
     let names: String = db
         .query_row("SELECT string_agg(name) FROM events", [], |row| row.get(0))
         .unwrap();
@@ -112,9 +113,9 @@ async fn rolls_back_the_whole_batch_and_accepts_later_events() {
 async fn reports_a_missing_table_without_creating_it() {
     let db = Connection::open_in_memory().unwrap();
     let sink = DuckDBSink::new(db.try_clone().unwrap(), "events").unwrap();
-    let emitter = Emitter::builder().sink(sink.clone()).build();
+    let emitter = Emitter::builder().sink(sink).build();
     monotelemetry::event!(emitter, "comment.posted");
-    sink.shutdown().await;
+    emitter.shutdown().await;
     db.execute_batch(SCHEMA).unwrap();
 }
 

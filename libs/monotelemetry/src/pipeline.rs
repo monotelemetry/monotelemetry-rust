@@ -15,8 +15,6 @@
 use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::Weak;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
@@ -31,8 +29,8 @@ use serde_json::Value as Json;
 use crate::Event;
 use crate::Scope;
 use crate::Sink;
-use crate::delivery::Drain;
-use crate::delivery::Operation;
+use crate::delivery::Registration;
+use crate::event::ValueRef;
 use crate::input::to_json;
 
 /// An emitter has already been installed for this process.
@@ -50,7 +48,7 @@ impl std::error::Error for SetGlobalEmitterError {}
 #[derive(Default)]
 struct Outputs {
     closed: AtomicBool,
-    writers: Mutex<Vec<Weak<()>>>,
+    writers: Vec<Registration>,
     sinks: Vec<Box<dyn Sink>>,
 }
 
@@ -87,7 +85,7 @@ impl Emitter {
     /// ```rust
     /// # use monotelemetry::Emitter;
     /// let builder = Emitter::builder().source("service", "uploads");
-    /// assert_eq!(builder.source_fields()["service"], "uploads");
+    /// assert_eq!(builder.source_fields().len(), 1);
     /// ```
     pub fn builder() -> EmitterBuilder {
         EmitterBuilder::default()
@@ -154,11 +152,15 @@ impl Emitter {
     /// }
     /// ```
     pub async fn flush(&self) {
-        Drain::run(&self.outputs.sinks, Operation::Flush).await
+        let closed = self.outputs.closed.load(Ordering::Acquire);
+        for writer in &self.outputs.writers {
+            writer.run(closed).await;
+        }
     }
 
     /// Stops this emitter and its clones and waits for pending writes. A shared database writer
     /// stays open until its last emitter shuts down. Finish producers first.
+    /// If waiting is cancelled, call `shutdown` again on any clone to resume it.
     ///
     /// ```rust
     /// # use monotelemetry::Emitter;
@@ -168,8 +170,9 @@ impl Emitter {
     /// ```
     pub async fn shutdown(&self) {
         self.outputs.closed.store(true, Ordering::Release);
-        self.outputs.writers.lock().unwrap().clear();
-        Drain::run(&self.outputs.sinks, Operation::Release).await
+        for writer in &self.outputs.writers {
+            writer.run(true).await;
+        }
     }
 
     /// Waits for pending writes while keeping buffered sinks open. Use this from synchronous code
@@ -186,9 +189,8 @@ impl Emitter {
         futures_executor::block_on(self.flush())
     }
 
-    /// Waits for pending writes and closes participating sinks, including shared clones. Finish
-    /// producers first. A separate flush is unnecessary. Use this from synchronous code with the
-    /// `blocking` feature. Completion does not guarantee delivery.
+    /// Runs [`Self::shutdown`] synchronously with the `blocking` feature. A shared database
+    /// writer stays open until its last emitter shuts down.
     ///
     /// ```rust
     /// # use monotelemetry::Emitter;
@@ -233,10 +235,15 @@ impl EmitterBuilder {
     /// ```rust
     /// # use monotelemetry::Emitter;
     /// let builder = Emitter::builder().source("service", "uploads");
-    /// assert_eq!(builder.source_fields()["service"], "uploads");
+    /// assert_eq!(
+    ///     builder.source_fields().next().unwrap().1.as_str(),
+    ///     Some("uploads")
+    /// );
     /// ```
-    pub fn source_fields(&self) -> &Map<String, Json> {
-        &self.source
+    pub fn source_fields(&self) -> impl ExactSizeIterator<Item = (&str, ValueRef<'_>)> {
+        self.source
+            .iter()
+            .map(|(key, value)| (key.as_str(), ValueRef::from(value)))
     }
 
     /// Adds a JSON source field. Reusing a key replaces its value. Serialization errors produce a
@@ -247,7 +254,10 @@ impl EmitterBuilder {
     /// let builder = Emitter::builder()
     ///     .source("region", "eu")
     ///     .source("region", "us");
-    /// assert_eq!(builder.source_fields()["region"], "us");
+    /// assert_eq!(
+    ///     builder.source_fields().next().unwrap().1.as_str(),
+    ///     Some("us")
+    /// );
     /// ```
     pub fn source(mut self, key: impl Into<String>, value: impl Serialize) -> Self {
         self.source.insert(key.into(), to_json(&value));
@@ -281,7 +291,7 @@ impl EmitterBuilder {
         }
         let outputs = Arc::new(Outputs {
             closed: AtomicBool::new(false),
-            writers: Mutex::new(Drain::writers(&self.sinks)),
+            writers: Registration::collect(&self.sinks),
             sinks: self.sinks,
         });
         Emitter {

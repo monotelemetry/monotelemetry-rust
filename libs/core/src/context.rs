@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::borrow::Cow;
 use std::fmt;
 
 use baggage::Baggage;
@@ -102,6 +103,39 @@ impl Context {
     /// ```
     pub fn contains_key(&self, key: &str) -> bool {
         self.get(key).is_some()
+    }
+
+    /// Sets a string field and returns its previous value. Replacing a field clears its
+    /// Baggage properties. An empty key is ignored.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::Context;
+    /// let mut ids = Context::new().with("file_id", "F42");
+    /// let old = ids.insert("file_id".into(), "F43".into());
+    /// assert_eq!(old.as_deref(), Some("F42"));
+    /// assert_eq!(ids.get("file_id"), Some("F43"));
+    /// ```
+    pub fn insert(
+        &mut self,
+        key: Cow<'static, str>,
+        value: Cow<'static, str>,
+    ) -> Option<Cow<'static, str>> {
+        if key.is_empty() {
+            return None;
+        }
+        self.0.insert(key, value)
+    }
+
+    /// Removes a field and its Baggage properties, returning the previous value.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::Context;
+    /// let mut ids = Context::new().with("user_id", "U7");
+    /// assert_eq!(ids.remove("user_id").as_deref(), Some("U7"));
+    /// assert!(ids.is_empty());
+    /// ```
+    pub fn remove(&mut self, key: &str) -> Option<Cow<'static, str>> {
+        self.0.remove(key)
     }
 
     /// Counts distinct context keys.

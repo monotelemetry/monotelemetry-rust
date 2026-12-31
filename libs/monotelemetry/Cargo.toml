@@ -37,6 +37,7 @@ blocking = ["dep:futures-executor"]
 
 [dependencies]
 futures-executor = { workspace = true, optional = true }
+futures-util = { workspace = true }
 jiff = { workspace = true }
 monotelemetry-core = { workspace = true }
 monotelemetry-macros = { workspace = true }

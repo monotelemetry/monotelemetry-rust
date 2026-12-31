@@ -42,9 +42,9 @@ use crate::Propagator;
 ///
 /// ```rust
 /// use actix_web::App;
-/// use monotelemetry_actix::propagate;
+/// use monotelemetry_actix::server;
 ///
-/// let service = App::new().wrap(propagate());
+/// let service = App::new().wrap(server());
 /// ```
 #[derive(Clone)]
 pub struct Actix<S> {

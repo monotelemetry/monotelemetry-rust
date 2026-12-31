@@ -8,9 +8,9 @@ cargo add monotelemetry-actix actix-web
 
 ```rust
 use actix_web::App;
-use monotelemetry_actix::propagate;
+use monotelemetry_actix::server;
 
-let internal = App::new().wrap(propagate());
+let internal = App::new().wrap(server());
 ```
 
 Enable the `awc` feature for outgoing propagation. Build each client inside its worker with `monotelemetry_actix::client()`. Automatic redirects are disabled. See the [Rust guide](https://monotelemetry.io/docs/sdk/rust#actix-web-and-awc) for a complete integration.

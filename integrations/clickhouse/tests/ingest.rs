@@ -24,7 +24,6 @@ use axum::http::StatusCode;
 use axum::http::Uri;
 use axum::routing::post;
 use monotelemetry::Emitter;
-use monotelemetry::Sink as _;
 use monotelemetry_clickhouse::ClickHouseSink;
 use monotelemetry_clickhouse::clickhouse::Client;
 use monotelemetry_clickhouse::clickhouse::Compression;
@@ -73,13 +72,12 @@ async fn writes_typed_rows_with_credentials_only_in_headers() {
         .with_compression(Compression::None);
     let sink = ClickHouseSink::new(client.clone(), "events_2").unwrap();
     let memory = Recorder::default();
-    let scope = Emitter::builder()
+    let emitter = Emitter::builder()
         .source("service", "comments")
         .sink(memory.clone())
-        .sink(sink.clone())
-        .build()
-        .scope()
-        .with("user_id", "U7");
+        .sink(sink)
+        .build();
+    let scope = emitter.scope().with("user_id", "U7");
     {
         let _scope = scope.enter();
         monotelemetry::event!(
@@ -93,7 +91,7 @@ async fn writes_typed_rows_with_credentials_only_in_headers() {
             text = "第一行\n\"quoted\""
         );
     }
-    sink.flush().await;
+    emitter.flush().await;
     let (uri, headers, params, body) = requests.try_recv().unwrap();
     assert_eq!(headers["x-clickhouse-user"], "writer");
     assert_eq!(headers["x-clickhouse-key"], "test-key");
@@ -122,13 +120,13 @@ async fn writes_typed_rows_with_credentials_only_in_headers() {
         .unwrap();
     let (_, _, _, query) = requests.try_recv().unwrap();
     assert_eq!(query, "SELECT 1");
-    sink.shutdown().await;
+    emitter.shutdown().await;
     assert!(requests.try_recv().is_err());
     {
         let _scope = scope.enter();
         monotelemetry::event!("too.late");
     }
-    sink.flush().await;
+    emitter.flush().await;
 }
 
 #[tokio::test]
@@ -168,13 +166,13 @@ async fn reports_redacted_failures_without_ddl_or_retries() {
         .with_password("test-key")
         .with_compression(Compression::None);
     let sink = ClickHouseSink::new(client, "events").unwrap();
-    let emitter = Emitter::builder().sink(sink.clone()).build();
+    let emitter = Emitter::builder().sink(sink).build();
     monotelemetry::event!(emitter, "missing");
-    sink.flush().await;
+    emitter.flush().await;
     monotelemetry::event!(emitter, "unknown");
-    sink.flush().await;
+    emitter.flush().await;
     monotelemetry::event!(emitter, "ok");
-    sink.shutdown().await;
+    emitter.shutdown().await;
     for _ in 0..3 {
         assert!(requests.try_recv().unwrap().starts_with("INSERT INTO "));
     }

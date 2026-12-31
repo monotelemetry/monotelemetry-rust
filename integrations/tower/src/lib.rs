@@ -48,11 +48,10 @@ pub use self::body::ScopedBody;
 /// ```rust
 /// use tower::ServiceBuilder;
 ///
-/// let services =
-///     ServiceBuilder::new().layer(monotelemetry_tower::server_layer(Default::default()));
+/// let services = ServiceBuilder::new().layer(monotelemetry_tower::server_layer());
 /// ```
-pub fn server_layer(base: Scope) -> PropagationLayer {
-    PropagationLayer { base: Some(base) }
+pub fn server_layer() -> ServerLayer {
+    ServerLayer(Scope::default())
 }
 
 /// Injects missing headers from the calling scope. Install this layer before buffering or
@@ -63,15 +62,15 @@ pub fn server_layer(base: Scope) -> PropagationLayer {
 ///
 /// let services = ServiceBuilder::new().layer(monotelemetry_tower::client_layer());
 /// ```
-pub fn client_layer() -> PropagationLayer {
-    PropagationLayer { base: None }
+pub fn client_layer() -> ClientLayer {
+    ClientLayer
 }
 
 /// Merges missing Baggage fields into an outgoing request and preserves explicit trace headers.
 ///
 /// ```rust
 /// use http::Request;
-/// use monotelemetry_core::Scope;
+/// use monotelemetry::Scope;
 ///
 /// let _file = Scope::current().with("file_id", "F42").enter();
 /// let mut request = Request::new(());
@@ -106,30 +105,56 @@ fn inject(scope: &Scope, headers: &mut HeaderMap) {
     }
 }
 
-/// A server or client layer.
+/// Inbound context propagation for trusted services.
 ///
 /// ```rust
-/// use monotelemetry_tower::PropagationLayer;
-///
-/// let incoming: PropagationLayer = monotelemetry_tower::server_layer(Default::default());
+/// let inbound: monotelemetry_tower::ServerLayer = monotelemetry_tower::server_layer();
 /// ```
 #[derive(Clone)]
-pub struct PropagationLayer {
-    base: Option<Scope>,
+pub struct ServerLayer(Scope);
+
+impl ServerLayer {
+    /// Sets the local scope whose fields take precedence over incoming values.
+    ///
+    /// ```rust
+    /// use monotelemetry::Scope;
+    ///
+    /// let base = Scope::default().with("region", "eu");
+    /// let layer = monotelemetry_tower::server_layer().with_scope(base);
+    /// ```
+    pub fn with_scope(self, scope: Scope) -> Self {
+        Self(scope)
+    }
 }
 
-impl<S> Layer<S> for PropagationLayer {
+impl<S> Layer<S> for ServerLayer {
     type Service = PropagationService<S>;
 
     fn layer(&self, inner: S) -> Self::Service {
         PropagationService {
             inner,
-            base: self.base.clone(),
+            base: Some(self.0.clone()),
         }
     }
 }
 
-/// A Tower service wrapped by a [`PropagationLayer`].
+/// Outbound context propagation for trusted destinations.
+///
+/// ```rust
+/// let outbound: monotelemetry_tower::ClientLayer = monotelemetry_tower::client_layer();
+/// ```
+#[derive(Clone, Copy)]
+pub struct ClientLayer;
+
+impl<S> Layer<S> for ClientLayer {
+    type Service = PropagationService<S>;
+
+    fn layer(&self, inner: S) -> Self::Service {
+        PropagationService { inner, base: None }
+    }
+}
+
+/// A Tower service wrapped by [`server_layer`] or [`client_layer`].
 ///
 /// ```rust
 /// use monotelemetry_tower::PropagationService;

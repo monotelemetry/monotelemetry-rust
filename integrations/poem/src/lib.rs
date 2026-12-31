@@ -36,15 +36,15 @@ use crate::body::ScopedBody;
 
 mod body;
 
-/// Returns a configuration that propagates W3C Baggage and Trace Context.
+/// Extracts W3C Baggage and Trace Context for each inbound request.
 ///
 /// ```rust
 /// use poem::EndpointExt;
 /// use poem::Route;
 ///
-/// let internal = Route::new().with(monotelemetry_poem::propagate());
+/// let internal = Route::new().with(monotelemetry_poem::server());
 /// ```
-pub fn propagate() -> Propagator {
+pub fn server() -> Propagator {
     Propagator::default()
 }
 
@@ -52,8 +52,8 @@ pub fn propagate() -> Propagator {
 ///
 /// ```rust
 /// use monotelemetry_poem::Propagator;
-/// use monotelemetry_poem::propagate;
-/// let middleware: Propagator = propagate();
+/// use monotelemetry_poem::server;
+/// let middleware: Propagator = server();
 /// ```
 #[derive(Clone, Default)]
 pub struct Propagator {
@@ -65,10 +65,10 @@ impl Propagator {
     /// take precedence over incoming fields.
     ///
     /// ```rust
-    /// use monotelemetry_core::Scope;
+    /// use monotelemetry::Scope;
     ///
     /// let base = Scope::default().with("region", "eu");
-    /// let middleware = monotelemetry_poem::propagate().with_scope(base);
+    /// let middleware = monotelemetry_poem::server().with_scope(base);
     /// ```
     pub fn with_scope(mut self, scope: Scope) -> Self {
         self.local = scope;
@@ -80,11 +80,11 @@ impl Propagator {
 ///
 /// ```rust
 /// use monotelemetry_poem::ScopedEndpoint;
-/// use monotelemetry_poem::propagate;
+/// use monotelemetry_poem::server;
 /// use poem::Middleware;
 /// use poem::Route;
 ///
-/// let endpoint: ScopedEndpoint<_> = propagate().transform(Route::new());
+/// let endpoint: ScopedEndpoint<_> = server().transform(Route::new());
 /// ```
 #[derive(Clone)]
 pub struct ScopedEndpoint<E> {

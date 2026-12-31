@@ -46,7 +46,7 @@ async fn main() -> Result<(), tower::BoxError> {
         .build();
     let app = Router::new()
         .route("/notify/{recipient_id}", post(notify))
-        .layer(monotelemetry_tower::server_layer(notifications.scope()));
+        .layer(monotelemetry_tower::server_layer().with_scope(notifications.scope()));
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
     let server = tokio::spawn(async move { axum::serve(listener, app).await });

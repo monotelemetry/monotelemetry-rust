@@ -39,7 +39,9 @@ async fn receive(local: Scope, baggage: &[&[u8]]) -> Scope {
         response.extensions_mut().insert(Scope::current());
         Ok::<_, Infallible>(response)
     });
-    let service = monotelemetry_tower::server_layer(local).layer(handler);
+    let service = monotelemetry_tower::server_layer()
+        .with_scope(local)
+        .layer(handler);
     let mut request = Request::builder()
         .header("traceparent", PARENT)
         .header("tracestate", "vendor=x");

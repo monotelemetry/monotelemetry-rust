@@ -35,8 +35,8 @@ impl<S: Sink> Sink for Redact<S> {
         self.0.emit(event);
     }
 
-    fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
-        self.0.drain(drain);
+    fn drains(&self, register: &mut dyn FnMut(&Drain)) {
+        self.0.drains(register);
     }
 }
 

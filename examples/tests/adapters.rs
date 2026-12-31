@@ -136,8 +136,11 @@ async fn tower_scopes_service_dispatch_and_response_body_even_on_cancellation() 
             Ok::<_, Infallible>(Response::new(CheckBody))
         }
     });
-    let mut service = monotelemetry_tower::client_layer()
-        .layer(monotelemetry_tower::server_layer(local).layer(handler));
+    let mut service = monotelemetry_tower::client_layer().layer(
+        monotelemetry_tower::server_layer()
+            .with_scope(local)
+            .layer(handler),
+    );
     for consume in [true, false] {
         let request = Request::builder()
             .header("baggage", "tenant=unverified")
@@ -169,7 +172,7 @@ async fn poem_extracts_both_protocols_into_an_independent_request_scope() {
         );
         "ok"
     })
-    .with(monotelemetry_poem::propagate());
+    .with(monotelemetry_poem::server());
     let mut request = poem::Request::builder()
         .header("baggage", "user=bob")
         .header("traceparent", PARENT)
@@ -195,7 +198,7 @@ async fn poem_isolates_requests_and_rejects_multiple_parents() {
         assert_eq!(scope.get("trace_id"), None);
         "ok"
     })
-    .with(monotelemetry_poem::propagate().with_scope(
+    .with(monotelemetry_poem::server().with_scope(
         Scope::default().with_trace_context(TraceContext::from_headers(PARENT, None).unwrap()),
     ));
     let mut request = poem::Request::builder()
@@ -217,7 +220,7 @@ fn reqwest_and_awc_forward_to_actix_with_redirect_and_header_boundaries() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/", listener.local_addr().unwrap());
         let server = HttpServer::new(|| {
-            App::new().wrap(monotelemetry_actix::propagate()).route(
+            App::new().wrap(monotelemetry_actix::server()).route(
                 "/",
                 web::get().to(|| async {
                     let scope = Scope::current();
@@ -246,9 +249,8 @@ fn reqwest_and_awc_forward_to_actix_with_redirect_and_header_boundaries() {
             assert_eq!(response.status(), 302);
             assert_eq!(response.text().await.unwrap(), "- - -");
 
-            let client = monotelemetry_reqwest::propagate(reqwest::Client::builder().no_proxy())
-                .build()
-                .unwrap();
+            let client =
+                monotelemetry_reqwest::client(reqwest::Client::builder().no_proxy()).unwrap();
             let response = client.get(&url).send().await.unwrap();
             assert_eq!(response.status(), 302);
             assert_eq!(

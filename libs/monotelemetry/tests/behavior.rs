@@ -29,6 +29,7 @@ use monotelemetry::ScopedExt;
 use monotelemetry::Sink;
 use monotelemetry::event::Body;
 use monotelemetry::event::ValueRef;
+use monotelemetry::sink::Drain;
 use monotelemetry::sink::FilterSink;
 use monotelemetry::sink::JsonSink;
 use monotelemetry::sink::MapSink;
@@ -1325,7 +1326,8 @@ fn a_map_can_rewrite_all_fields_without_affecting_siblings() {
         event.name = "public".into();
         event.body.remove("secret");
         event.source.insert("service".into(), "external".into());
-        event.context = event.context.with("redacted", "yes");
+        event.context.remove("user_id");
+        event.context.insert("redacted".into(), "yes".into());
         event
     });
     let app = Emitter::builder()
@@ -1333,6 +1335,7 @@ fn a_map_can_rewrite_all_fields_without_affecting_siblings() {
         .sink(mapped)
         .sink(untouched.clone())
         .build();
+    let _guard = app.scope().with("user_id", "U7").enter();
     monotelemetry::event!(
         app,
         "internal",
@@ -1344,6 +1347,7 @@ fn a_map_can_rewrite_all_fields_without_affecting_siblings() {
     assert_eq!(original.name, "internal");
     assert_eq!(original.body["secret"], true);
     assert_eq!(original.source.get("service").unwrap(), "internal");
+    assert_eq!(original.context.get("user_id"), Some("U7"));
     assert_eq!(original.context.get("redacted"), None);
     let event = changed.take().pop().unwrap();
     assert_eq!(event.time, 0);
@@ -1351,7 +1355,9 @@ fn a_map_can_rewrite_all_fields_without_affecting_siblings() {
     assert!(!event.body.contains_key("secret"));
     assert_eq!(event.body["data"], original.body["data"]);
     assert_eq!(event.source.get("service").unwrap(), "external");
+    assert_eq!(event.context.get("user_id"), None);
     assert_eq!(event.context.get("redacted"), Some("yes"));
+    assert_eq!(Scope::current().get("user_id"), Some("U7"));
 }
 
 #[test]
@@ -1439,30 +1445,89 @@ fn event_json_round_trips_signed_unix_nanoseconds() {
     }
 }
 
-#[tokio::test]
-async fn custom_sinks_share_one_drain_for_each_writer() {
-    use monotelemetry::sink::Drain;
+#[derive(Clone)]
+struct Buffered(Drain);
 
-    #[derive(Clone, Default)]
-    struct Output(Arc<Mutex<Vec<bool>>>);
+impl Sink for Buffered {
+    fn emit(&self, _: Event) {}
 
-    impl Sink for Output {
-        fn emit(&self, _: Event) {}
-
-        fn drain<'a>(&'a self, op: &mut Drain<'a>) {
-            op.add(self.0.as_ref(), |closing| async move {
-                self.0.lock().unwrap().push(closing);
-            });
-        }
+    fn drains(&self, register: &mut dyn FnMut(&Drain)) {
+        register(&self.0);
     }
+}
 
-    let output = Output::default();
-    let app = Emitter::builder()
+#[tokio::test]
+async fn only_active_emitters_count_toward_shared_writer_shutdown() {
+    let log = Arc::new(Mutex::new(vec![]));
+    let observer = Arc::downgrade(&log);
+    let output = Buffered(Drain::new(log.clone(), |log, closing| async move {
+        log.lock().unwrap().push(closing);
+    }));
+    let first = Emitter::builder()
         .sink(output.clone())
         .sink(FilterSink::by_name(output.clone(), |_| false))
         .build();
-    output.flush().await;
-    app.flush().await;
+    let last = Emitter::builder().sink(output.clone()).build();
+    let temporary = Emitter::builder().sink(output.clone()).build();
+    drop(temporary);
+    first.flush().await;
+    first.shutdown().await;
+    last.shutdown().await;
+    first.shutdown().await;
+    last.flush().await;
+    assert_eq!(
+        *observer.upgrade().unwrap().lock().unwrap(),
+        [false, false, true]
+    );
+}
+
+#[test]
+fn concurrent_emitters_close_the_writer_once() {
+    use std::sync::Barrier;
+
+    let closes = Arc::new(AtomicUsize::new(0));
+    let output = Buffered(Drain::new(closes.clone(), |closes, closing| async move {
+        if closing {
+            closes.fetch_add(1, Ordering::Relaxed);
+        }
+    }));
+    let barrier = Barrier::new(16);
+    let emitters: Vec<_> = (0..16)
+        .map(|_| Emitter::builder().sink(output.clone()).build())
+        .collect();
+    std::thread::scope(|threads| {
+        for emitter in &emitters {
+            threads.spawn(|| {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .build()
+                    .unwrap();
+                barrier.wait();
+                runtime.block_on(emitter.shutdown());
+            });
+        }
+    });
+    assert_eq!(closes.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn clones_resume_cancelled_shutdown_and_share_completion() {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let output = Buffered(Drain::new(
+        attempts.clone(),
+        |attempts, closing| async move {
+            assert!(closing);
+            attempts.fetch_add(1, Ordering::Relaxed);
+            tokio::task::yield_now().await;
+        },
+    ));
+    let app = Emitter::builder().sink(output).build();
+    {
+        let mut op = std::pin::pin!(app.shutdown());
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(op.as_mut().poll(&mut cx).is_pending());
+    }
+    let copy = app.clone();
+    tokio::join!(app.shutdown(), copy.shutdown());
     app.shutdown().await;
-    assert_eq!(*output.0.lock().unwrap(), [false, false, true]);
+    assert_eq!(attempts.load(Ordering::Relaxed), 1);
 }

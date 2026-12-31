@@ -7,10 +7,10 @@ cargo add monotelemetry-poem poem
 ```
 
 ```rust
-use monotelemetry_poem::propagate;
+use monotelemetry_poem::server;
 use poem::{EndpointExt, Route};
 
-let internal = Route::new().with(propagate());
+let internal = Route::new().with(server());
 ```
 
 Apply the middleware only to routes whose callers may supply context. See the [Rust guide](https://monotelemetry.io/docs/sdk/rust#poem) for a complete integration.

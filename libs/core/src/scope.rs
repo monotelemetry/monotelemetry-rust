@@ -59,8 +59,8 @@ impl Drop for Emitting {
 /// [`ScopedExt`](crate::ScopedExt) for a future or stream. A new task needs an explicit binding.
 ///
 /// ```rust
-/// use monotelemetry_core::Scope;
-/// use monotelemetry_core::ScopedExt;
+/// # use monotelemetry_core::Scope;
+/// # use monotelemetry_core::ScopedExt;
 ///
 /// let file = Scope::current().with("file_id", "F42");
 /// let work = async { assert_eq!(Scope::current().get("file_id"), Some("F42")) };

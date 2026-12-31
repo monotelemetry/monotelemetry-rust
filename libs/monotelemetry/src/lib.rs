@@ -66,6 +66,7 @@ pub mod event {
 
 /// Scope guards, scoped futures and incoming trace context.
 pub mod scope {
+    #[doc(no_inline)]
     pub use monotelemetry_core::ScopeGuard;
     pub use monotelemetry_core::Scoped;
     pub use monotelemetry_core::TraceContext;

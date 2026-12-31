@@ -53,7 +53,7 @@ async fn reqwest_propagates_to_selected_poem_routes() {
             trace.and_then(TraceContext::tracestate).unwrap_or_default()
         )
     })
-    .with(monotelemetry_poem::propagate().with_scope(app.scope().with("workspace_id", "local")));
+    .with(monotelemetry_poem::server().with_scope(app.scope().with("workspace_id", "local")));
     let public = make(|_| async {
         let scope = Scope::current();
         let trace = scope.trace_context();
@@ -83,9 +83,7 @@ async fn reqwest_propagates_to_selected_poem_routes() {
     let server = tokio::spawn(async move { server.run(routes).await.unwrap() });
     let http = Client::new();
     let client =
-        monotelemetry_reqwest::propagate(Client::builder().timeout(Duration::from_secs(5)))
-            .build()
-            .unwrap();
+        monotelemetry_reqwest::client(Client::builder().timeout(Duration::from_secs(5))).unwrap();
     let upload = Scope::default()
         .with("workspace_id", "remote")
         .with("file_id", "F42")
@@ -178,7 +176,7 @@ async fn poem_scopes_stream_polling_and_cancellation() {
             Ok::<_, std::io::Error>(chunk)
         }))
     })
-    .with(monotelemetry_poem::propagate().with_scope(app.scope()));
+    .with(monotelemetry_poem::server().with_scope(app.scope()));
     let request = Request::builder()
         .header("baggage", "file_id=F42,other=shared")
         .finish();

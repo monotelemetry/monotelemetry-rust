@@ -48,5 +48,8 @@ monotelemetry-core = { workspace = true }
 pin-project-lite = { workspace = true, optional = true }
 tracecontext = { workspace = true }
 
+[dev-dependencies]
+monotelemetry = { workspace = true }
+
 [lints]
 workspace = true

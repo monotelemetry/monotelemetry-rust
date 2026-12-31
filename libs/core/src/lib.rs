@@ -16,6 +16,7 @@
 #![forbid(unsafe_code)]
 #![doc = include_str!("../README.md")]
 
+#[doc(no_inline)]
 pub use scopes::ScopeGuard;
 pub use scopes::Scoped;
 pub use scopes::ScopedExt;

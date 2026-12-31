@@ -17,7 +17,6 @@ use std::time::Duration;
 
 use monotelemetry::Emitter;
 use monotelemetry::Scope;
-use monotelemetry::Sink as _;
 use monotelemetry_scopedb::ScopeDBSink;
 use monotelemetry_scopedb::scopedb_client::Client;
 use tokio::net::TcpListener;
@@ -31,11 +30,8 @@ async fn global_translators_do_not_recapture_the_transport() {
     let sink = ScopeDBSink::new(client.table("events")).unwrap();
     monotelemetry_log::install().unwrap();
     monotelemetry_tracing::install().unwrap();
-    Emitter::builder()
-        .sink(sink.clone())
-        .build()
-        .install()
-        .unwrap();
+    let emitter = Emitter::builder().sink(sink).build();
+    emitter.install().unwrap();
     monotelemetry::event!("comment.posted");
     log::warn!("moderation pending");
     tracing::info!("indexing");
@@ -43,9 +39,9 @@ async fn global_translators_do_not_recapture_the_transport() {
         Scope::suppress(|| listener.poll_accept(cx).map(|result| drop(result.unwrap())))
     });
     tokio::time::timeout(Duration::from_secs(6), async {
-        tokio::join!(sink.flush(), reset)
+        tokio::join!(emitter.flush(), reset)
     })
     .await
     .unwrap();
-    sink.shutdown().await;
+    emitter.shutdown().await;
 }

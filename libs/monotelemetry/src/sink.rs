@@ -18,6 +18,7 @@ use std::cell::Cell;
 use std::io;
 use std::io::IsTerminal as _;
 use std::io::Write as _;
+use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::PoisonError;
 
@@ -88,8 +89,8 @@ impl<S: Sink> Sink for TraceIdSink<S> {
         self.0.emit(event);
     }
 
-    fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
-        self.0.drain(drain);
+    fn drains(&self, register: &mut dyn FnMut(&Drain)) {
+        self.0.drains(register);
     }
 }
 
@@ -136,8 +137,8 @@ impl<S: Sink, F: Fn(&str) -> bool + Send + Sync + 'static> Sink for FilterSink<S
         }
     }
 
-    fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
-        self.sink.drain(drain);
+    fn drains(&self, register: &mut dyn FnMut(&Drain)) {
+        self.sink.drains(register);
     }
 }
 
@@ -175,8 +176,8 @@ impl<S: Sink, F: Fn(&Event) -> bool + Send + Sync + 'static> Sink for FilterSink
         }
     }
 
-    fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
-        self.sink.drain(drain);
+    fn drains(&self, register: &mut dyn FnMut(&Drain)) {
+        self.sink.drains(register);
     }
 }
 
@@ -187,6 +188,8 @@ impl<S: Sink, F: Fn(&Event) -> bool + Send + Sync + 'static> Sink for FilterSink
 /// use monotelemetry::sink::TerminalSink;
 /// let sink = MapSink::new(TerminalSink::new(), |mut event| {
 ///     event.body.remove("path");
+///     event.source.remove("code_location");
+///     event.context.remove("user_id");
 ///     event
 /// });
 /// monotelemetry::init("uploads", sink).unwrap();
@@ -228,8 +231,8 @@ impl<S: Sink, F: Fn(Event) -> Event + Send + Sync + 'static> Sink for MapSink<S,
         }
     }
 
-    fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
-        self.sink.drain(drain);
+    fn drains(&self, register: &mut dyn FnMut(&Drain)) {
+        self.sink.drains(register);
     }
 }
 
@@ -241,7 +244,8 @@ impl<S: Sink, F: Fn(Event) -> Event + Send + Sync + 'static> Sink for MapSink<S,
 /// monotelemetry::event!("file.uploaded", size_bytes = 4096);
 /// ```
 pub struct JsonSink<W = io::Stdout> {
-    writer: Mutex<W>,
+    writer: Arc<Mutex<W>>,
+    drain: Drain,
 }
 
 impl Default for JsonSink {
@@ -261,9 +265,18 @@ impl<W: io::Write + Send + 'static> JsonSink<W> {
     /// monotelemetry::event!(app, "file.uploaded", size_bytes = 4096);
     /// ```
     pub fn new(writer: W) -> Self {
-        Self {
-            writer: Mutex::new(writer),
-        }
+        let writer = Arc::new(Mutex::new(writer));
+        let drain = Drain::new(writer.clone(), |writer, _| async move {
+            let mut writer = writer.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Err(error) = writer.flush() {
+                warn_with_detail(
+                    "JsonSink",
+                    "flush failed",
+                    format_args!(" ({})", error.kind()),
+                );
+            }
+        });
+        Self { writer, drain }
     }
 }
 
@@ -288,17 +301,8 @@ impl<W: io::Write + Send + 'static> Sink for JsonSink<W> {
         });
     }
 
-    fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
-        drain.add(self, |_| async {
-            let mut writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Err(error) = writer.flush() {
-                warn_with_detail(
-                    "JsonSink",
-                    "flush failed",
-                    format_args!(" ({})", error.kind()),
-                );
-            }
-        });
+    fn drains(&self, register: &mut dyn FnMut(&Drain)) {
+        register(&self.drain);
     }
 }
 

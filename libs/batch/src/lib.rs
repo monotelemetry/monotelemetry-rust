@@ -48,12 +48,15 @@ use monotelemetry::sink::Drain;
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone)]
-pub struct Batch(Arc<State>);
+pub struct Batch {
+    state: Arc<State>,
+    drain: Drain,
+}
 
 /// Limits a sink by event count and estimated bytes. Both limits must be positive.
 ///
 /// ```rust
-/// use monotelemetry_batch::QueueConfig;
+/// # use monotelemetry_batch::QueueConfig;
 /// let limits = QueueConfig {
 ///     max_queue_size: 1024,
 ///     ..QueueConfig::default()
@@ -106,7 +109,6 @@ struct Queue {
 }
 
 struct State {
-    owners: Arc<()>,
     queue: Mutex<Queue>,
     max_buffered_bytes: usize,
     name: &'static str,
@@ -148,7 +150,7 @@ impl Batch {
     ///
     /// ```rust
     /// use monotelemetry_batch::Batch;
-    /// use monotelemetry_batch::QueueConfig;
+    /// # use monotelemetry_batch::QueueConfig;
     /// let queue = QueueConfig {
     ///     max_queue_size: 512,
     ///     max_buffered_bytes: 1_048_576,
@@ -173,7 +175,6 @@ impl Batch {
         let (tx, rx) = flume::bounded(config.max_queue_size);
         let (done, finished) = flume::bounded(0);
         let state = Arc::new(State {
-            owners: Arc::new(()),
             queue: Mutex::new(Queue {
                 sender: Some(tx),
                 buffered_bytes: 0,
@@ -189,14 +190,7 @@ impl Batch {
                 drop(done);
             });
         })?;
-        Ok(Self(state))
-    }
-}
-
-impl Sink for Batch {
-    fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
-        let state = self.0.as_ref();
-        drain.add_shared(&state.owners, |shutdown| async move {
+        let drain = Drain::new(state.clone(), |state, shutdown| async move {
             if shutdown {
                 state.queue.lock().unwrap().sender.take();
                 let _ = state.finished.recv_async().await;
@@ -214,16 +208,23 @@ impl Sink for Batch {
                 warn(state.name, "writer stopped before finishing pending writes");
             }
         });
+        Ok(Self { state, drain })
+    }
+}
+
+impl Sink for Batch {
+    fn drains(&self, register: &mut dyn FnMut(&Drain)) {
+        register(&self.drain);
     }
 
     fn emit(&self, event: Event) {
         let bytes = estimated_size(&event);
-        let limit = self.0.max_buffered_bytes;
+        let limit = self.state.max_buffered_bytes;
         if bytes > limit {
-            warn(self.0.name, "dropped an oversized event (byte limit)");
+            warn(self.state.name, "dropped an oversized event (byte limit)");
             return;
         }
-        let mut queue = self.0.queue.lock().unwrap();
+        let mut queue = self.state.queue.lock().unwrap();
         let message = match &queue.sender {
             None => "dropped an event because the sink is closed",
             Some(_) if queue.buffered_bytes > limit - bytes => {
@@ -241,7 +242,7 @@ impl Sink for Batch {
             },
         };
         drop(queue);
-        warn(self.0.name, message);
+        warn(self.state.name, message);
     }
 }
 

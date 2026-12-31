@@ -37,12 +37,12 @@ pub use self::server::ScopedBody;
 mod client;
 
 #[cfg(feature = "actix-web")]
-/// Returns a configuration that propagates W3C Baggage and Trace Context.
+/// Extracts W3C Baggage and Trace Context for each inbound request.
 ///
 /// ```rust
-/// let middleware = monotelemetry_actix::propagate();
+/// let middleware = monotelemetry_actix::server();
 /// ```
-pub fn propagate() -> Propagator {
+pub fn server() -> Propagator {
     Propagator::default()
 }
 
@@ -51,9 +51,9 @@ pub fn propagate() -> Propagator {
 ///
 /// ```rust
 /// use monotelemetry_actix::Propagator;
-/// use monotelemetry_actix::propagate;
+/// use monotelemetry_actix::server;
 ///
-/// let middleware: Propagator = propagate();
+/// let middleware: Propagator = server();
 /// ```
 #[derive(Clone, Default)]
 pub struct Propagator {
@@ -66,10 +66,10 @@ impl Propagator {
     /// take precedence over incoming fields.
     ///
     /// ```rust
-    /// use monotelemetry_core::Scope;
+    /// use monotelemetry::Scope;
     ///
     /// let base = Scope::default().with("region", "eu");
-    /// let middleware = monotelemetry_actix::propagate().with_scope(base);
+    /// let middleware = monotelemetry_actix::server().with_scope(base);
     /// ```
     pub fn with_scope(mut self, scope: Scope) -> Self {
         self.local = scope;

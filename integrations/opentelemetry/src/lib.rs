@@ -41,7 +41,6 @@ use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::logs::LoggerProviderBuilder;
 use opentelemetry_sdk::logs::SdkLogger;
 use opentelemetry_sdk::logs::SdkLoggerProvider;
-use serde_json::Map;
 use serde_json::Value;
 use tracing::Subscriber;
 pub use tracing_opentelemetry;
@@ -143,8 +142,8 @@ impl<S: Sink> Sink for SpanContextSink<S> {
         self.0.emit(event);
     }
 
-    fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
-        self.0.drain(drain);
+    fn drains(&self, register: &mut dyn FnMut(&Drain)) {
+        self.0.drains(register);
     }
 }
 
@@ -223,7 +222,7 @@ impl OpenTelemetrySink {
         emitter: &EmitterBuilder,
         builder: LoggerProviderBuilder,
     ) -> (Self, SdkLoggerProvider) {
-        let resource = resource(emitter.source_fields());
+        let resource = resource(emitter);
         let provider = builder.with_resource(resource.clone()).build();
         let mut sink = Self::new(provider.clone());
         sink.resource = Some(resource);
@@ -265,12 +264,12 @@ fn resource_value(key: &str, value: ValueRef<'_>) -> Option<opentelemetry::Value
     }
 }
 
-fn resource(source: &Map<String, Value>) -> Resource {
+fn resource(emitter: &EmitterBuilder) -> Resource {
     let mut attributes = Vec::new();
     for &(key, name) in RESOURCE_KEYS {
         for field in [name, key] {
-            if let Some(value) = source.get(field)
-                && let Some(value) = resource_value(field, ValueRef::from(value))
+            if let Some((_, value)) = emitter.source_fields().find(|(key, _)| *key == field)
+                && let Some(value) = resource_value(field, value)
             {
                 attributes.push(KeyValue::new(name, value));
                 break;

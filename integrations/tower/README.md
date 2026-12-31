@@ -10,7 +10,7 @@ cargo add monotelemetry-tower tower
 use monotelemetry_tower::{client_layer, server_layer};
 use tower::ServiceBuilder;
 
-let inbound = ServiceBuilder::new().layer(server_layer(Default::default()));
+let inbound = ServiceBuilder::new().layer(server_layer());
 let outbound = ServiceBuilder::new().layer(client_layer());
 ```
 

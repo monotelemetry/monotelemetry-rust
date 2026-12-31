@@ -17,7 +17,6 @@ use std::env;
 use baggage::Baggage;
 use jiff::Timestamp;
 use monotelemetry::Emitter;
-use monotelemetry::Sink as _;
 use monotelemetry_scopedb::ScopeDBSink;
 use monotelemetry_scopedb::scopedb_client::Client;
 use monotelemetry_scopedb::scopedb_client::Value;
@@ -42,7 +41,9 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
     monotelemetry_log::install()?;
     monotelemetry_tracing::install()?;
     let run_id = Timestamp::now().as_nanosecond().to_string();
-    let comments = emitter("comments")
+    let producer = emitter("comments");
+    let indexer = emitter("indexer");
+    let comments = producer
         .scope()
         .with("run_id", &run_id)
         .with("post_id", "P42")
@@ -59,9 +60,9 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
         );
         log::warn!(target: "comments", "moderation pending");
     }
-    sink.flush().await;
+    producer.shutdown().await;
     let header = Baggage::from(comments.context()).to_header()?;
-    let incoming = emitter("indexer")
+    let incoming = indexer
         .scope()
         .with_context(Baggage::from_header(header)?.into());
     assert_eq!(incoming.get("session_id"), Some("S1"));
@@ -70,7 +71,7 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
         let _span = tracing::info_span!("index", shard = 7).entered();
         tracing::info!(name: "comment.indexed", tokens = 12);
     }
-    sink.shutdown().await;
+    indexer.shutdown().await;
     let rows = client
         .query(format!(
             "FROM {} WHERE context['run_id'] = '{run_id}' SELECT time, name, body, source, context",

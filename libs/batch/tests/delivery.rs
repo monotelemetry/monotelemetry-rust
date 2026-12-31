@@ -75,15 +75,15 @@ async fn reports_each_write_failure_and_keeps_accepting_events() {
         }
     })
     .unwrap();
-    let emitter = Emitter::builder().sink(batch.clone()).build();
+    let emitter = Emitter::builder().sink(batch).build();
     monotelemetry::event!(emitter, "comment.posted");
-    batch.flush().await;
+    emitter.flush().await;
     monotelemetry::event!(emitter, "comment.indexed");
-    batch.flush().await;
+    emitter.flush().await;
     monotelemetry::event!(emitter, "comment.deleted");
-    let other = batch.clone();
-    tokio::join!(batch.shutdown(), other.shutdown());
-    batch.flush().await;
+    let other = emitter.clone();
+    tokio::join!(emitter.shutdown(), other.shutdown());
+    emitter.flush().await;
     assert_eq!(received.try_recv().unwrap(), "comment.posted");
     assert_eq!(received.try_recv().unwrap(), "comment.indexed");
     assert_eq!(received.try_recv().unwrap(), "comment.deleted");
@@ -108,7 +108,7 @@ async fn size_budget_includes_the_active_batch_and_releases_it_after_failure() {
         Ok(())
     })
     .unwrap();
-    let emitter = Emitter::builder().sink(batch.clone()).build();
+    let emitter = Emitter::builder().sink(batch).build();
     let text = "a".repeat(2500);
     monotelemetry::event!(emitter, "first", text = &text);
     assert_eq!(
@@ -122,9 +122,9 @@ async fn size_budget_includes_the_active_batch_and_releases_it_after_failure() {
         value = std::collections::BTreeMap::from([("data", "b".repeat(4096))])
     );
     resume.send(()).unwrap();
-    batch.flush().await;
+    emitter.flush().await;
     monotelemetry::event!(emitter, "after_failure", text);
-    batch.shutdown().await;
+    emitter.shutdown().await;
     assert_eq!(received.try_recv().unwrap(), "after_failure");
     assert!(received.try_recv().is_err());
 }
@@ -143,7 +143,7 @@ async fn slow_writer_bounds_the_queue_and_drains_after_cancelled_shutdown() {
         Ok(())
     })
     .unwrap();
-    let emitter = Emitter::builder().sink(batch.clone()).build();
+    let emitter = Emitter::builder().sink(batch).build();
     monotelemetry::event!(emitter, "comment.posted");
     assert_eq!(received.recv_timeout(Duration::from_secs(5)).unwrap(), 1);
     {
@@ -153,10 +153,10 @@ async fn slow_writer_bounds_the_queue_and_drains_after_cancelled_shutdown() {
         }
     }
     let limit = Duration::from_millis(20);
-    assert!(timeout(limit, batch.flush()).await.is_err());
-    assert!(timeout(limit, batch.shutdown()).await.is_err());
+    assert!(timeout(limit, emitter.flush()).await.is_err());
+    assert!(timeout(limit, emitter.shutdown()).await.is_err());
     resume.send(()).unwrap();
-    timeout(Duration::from_secs(5), batch.shutdown())
+    timeout(Duration::from_secs(5), emitter.shutdown())
         .await
         .unwrap();
     assert_eq!(received.try_iter().sum::<usize>(), 8192);
@@ -220,10 +220,16 @@ async fn reports_rejections_and_write_errors_once_on_stderr() {
     }
     monotelemetry::event!(app, "valid");
     monotelemetry::event!(app, "valid");
-    batch.flush().await;
+    app.flush().await;
     monotelemetry::event!(app, "valid");
-    batch.shutdown().await;
-    monotelemetry::event!(app, "closed");
+    app.shutdown().await;
+    batch.emit(Event {
+        time: 0,
+        name: "closed".into(),
+        body: Default::default(),
+        source: Default::default(),
+        context: Default::default(),
+    });
     let custom = Batch::new("custom", |_| Err(io::Error::other("private data"))).unwrap();
     let app = Emitter::builder().sink(custom).build();
     monotelemetry::event!(app, "valid");
@@ -267,8 +273,8 @@ async fn wrapped_outputs_share_a_writer_and_suppress_recursive_events() {
             self.0.emit(event);
         }
 
-        fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
-            self.0.drain(drain);
+        fn drains(&self, register: &mut dyn FnMut(&Drain)) {
+            self.0.drains(register);
         }
     }
 
@@ -301,7 +307,7 @@ async fn wrapped_outputs_share_a_writer_and_suppress_recursive_events() {
     let outputs: Arc<dyn Sink> = Arc::new(routes);
     let app = Emitter::builder().sink(outputs.clone()).build();
     let other = Emitter::builder().sink(outputs.clone()).build();
-    let temporary = Emitter::builder().sink(outputs.clone()).build();
+    let temporary = Emitter::builder().sink(outputs).build();
     drop(temporary);
     monotelemetry::event!(other, "file.saved");
     let copy = other.clone();
@@ -309,7 +315,7 @@ async fn wrapped_outputs_share_a_writer_and_suppress_recursive_events() {
     assert_eq!(received.try_recv().unwrap(), "file.saved");
     monotelemetry::event!(other, "file.indexed");
     monotelemetry::event!(app, "file.saved");
-    outputs.as_ref().flush().await;
+    app.flush().await;
     assert_eq!(received.try_recv().unwrap(), "file.saved");
     monotelemetry::event!(app, "file.indexed");
     app.shutdown().await;

@@ -56,7 +56,7 @@ async fn response_frames_and_cancellation_keep_the_request_scope() {
         .build();
     let app = Router::new()
         .route("/", get(watch))
-        .layer(monotelemetry_tower::server_layer(service.scope()));
+        .layer(monotelemetry_tower::server_layer().with_scope(service.scope()));
     let request = Request::get("/")
         .header("baggage", "comment_id=C9,other=shared")
         .body(Body::empty())
