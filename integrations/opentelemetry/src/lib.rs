@@ -328,7 +328,6 @@ impl Sink for OpenTelemetrySink {
         };
         let target = self.use_component
             && (event.body.contains_key("level") || event.body.contains_key("message"));
-        let error_field = event.source.get("error_field").and_then(Value::as_str);
 
         let mut record = self.logger.create_log_record();
         let elapsed = std::time::Duration::from_nanos(event.time.unsigned_abs());
@@ -349,10 +348,7 @@ impl Sink for OpenTelemetrySink {
                 {
                     record.set_severity_text(text);
                     record.set_severity_number(number);
-                } else if Some(key) == error_field {
-                    if key == "message" {
-                        message = Some(text);
-                    }
+                } else if key == "error" {
                     record.add_attribute("exception.message", text.to_owned());
                 } else if key == "message" {
                     message = Some(text);
@@ -373,9 +369,6 @@ impl Sink for OpenTelemetrySink {
         }
 
         for (key, value) in event.source.iter() {
-            if key == "error_field" && error_field.is_some() {
-                continue;
-            }
             if let Some(resource) = &self.resource
                 && let Some(&(_, name)) = RESOURCE_KEYS
                     .iter()
@@ -455,28 +448,23 @@ fn severity(text: &str) -> Option<(&'static str, Severity)> {
 }
 
 fn any_value(value: &Value) -> AnyValue {
-    if let Some(text) = value.as_str() {
-        return text.to_owned().into();
+    match value {
+        Value::Null => "null".into(),
+        Value::Bool(b) => (*b).into(),
+        Value::String(s) => s.as_str().to_owned().into(),
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                i.into()
+            } else if let Some(u) = n.as_u64() {
+                u.to_string().into()
+            } else {
+                n.as_f64().into()
+            }
+        }
+        Value::Array(items) => items.iter().map(any_value).collect(),
+        Value::Object(fields) => fields
+            .iter()
+            .map(|(k, v)| (k.to_owned(), any_value(v)))
+            .collect(),
     }
-    if let Some(flag) = value.as_bool() {
-        return flag.into();
-    }
-    if let Some(n) = value.as_i64() {
-        return n.into();
-    }
-    if let Some(n) = value.as_u64() {
-        return n.to_string().into();
-    }
-    if let Some(n) = value.as_f64() {
-        return n.into();
-    }
-    if let Some(items) = value.as_array() {
-        return items.iter().map(any_value).collect();
-    }
-    if let Some(fields) = value.as_object() {
-        return fields
-            .map(|(key, v)| (key.to_owned(), any_value(v)))
-            .collect();
-    }
-    "null".into()
 }

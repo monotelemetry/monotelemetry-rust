@@ -187,7 +187,7 @@ async fn main() {
                 name: "retry",
                 target: "db::pool",
                 attempt = 1u64,
-                cause = &error as &dyn std::error::Error
+                error = &error as &dyn std::error::Error
             );
             tracing::warn!(target: "db::pool", "waiting for connection");
         };
@@ -229,7 +229,7 @@ async fn main() {
             assert!(
                 record.attributes.iter().all(|a| !matches!(
                     a.key.as_str(),
-                    "body.message" | "body.level" | "body.cause"
+                    "body.message" | "body.level" | "body.error"
                 ))
             );
         }
@@ -260,7 +260,7 @@ async fn main() {
     assert!(events[5].body.get("level").is_none());
     assert_eq!(events[1].body.get("rows").unwrap(), 1_000);
     assert_eq!(events[4].body.get("attributes").unwrap()["pool"], "ingest");
-    assert_eq!(events[2].body.get("cause").unwrap(), "offline");
+    assert_eq!(events[2].body.get("error").unwrap(), "offline");
     assert_eq!(
         attribute(&records[2].attributes, "exception.message"),
         &Value::StringValue("offline".into())

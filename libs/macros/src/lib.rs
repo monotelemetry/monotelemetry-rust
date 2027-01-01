@@ -74,8 +74,10 @@ fn parse_fields(input: ParseStream) -> Result<Punctuated<(LitStr, Expr), Token![
 ///
 /// Fields are borrowed during capture. Each event owns the resulting values.
 ///
-/// An explicit `Emitter` takes precedence over the local emitter and then
-/// the process default. If no emitter is available or every sink rejects
+/// Pass an `Emitter` or `&Emitter` before the name to route just this event.
+/// The call borrows the emitter and keeps the current IDs. Without an explicit
+/// emitter, the local emitter takes precedence over the process default.
+/// If no emitter is available or every sink rejects
 /// the name, body expressions are skipped. Keep side effects outside the macro.
 ///
 /// ```rust
@@ -91,6 +93,8 @@ fn parse_fields(input: ParseStream) -> Result<Punctuated<(LitStr, Expr), Token![
 ///
 /// let indexer = Emitter::builder().sink(TerminalSink::new()).build();
 /// event!(indexer, "file.indexed", "index.tags" = ["pdf", "public"]);
+/// let err = std::io::Error::other("disk full");
+/// event!(&indexer, "file.failed", error = format_args!("{err}"));
 /// # Ok::<(), monotelemetry::emitter::SetGlobalEmitterError>(())
 /// ```
 #[proc_macro]

@@ -150,8 +150,8 @@ pub fn scope(emitter: Arc<dyn Dispatch>) -> Scope {
 /// Suppresses recursive events while a synchronous callback runs.
 ///
 /// ```rust
-/// # use monotelemetry_core::dispatch;
-/// let text = dispatch::suppress(|| format!("size={}", 42));
+/// # use monotelemetry_core::dispatch::suppress;
+/// let text = suppress(|| format!("size={}", 42));
 /// ```
 pub fn suppress<R>(f: impl FnOnce() -> R) -> R {
     let _guard = Emitting::enter();
@@ -172,7 +172,7 @@ impl Scope {
     /// ```
     pub fn emit(&self, name: &'static str, body: impl FnOnce() -> Body) {
         if let Some(pending) = prepare(self, name) {
-            pending.emit(None, None, |_, _| body());
+            pending.emit(None, None, |_| body());
         }
     }
 }
@@ -184,7 +184,7 @@ impl Scope {
 /// # use monotelemetry_core::{Body, Scope, dispatch};
 /// let scope = Scope::current();
 /// if let Some(log) = dispatch::prepare(&scope, "log") {
-///     log.emit(Some("worker"), None, |_, _| {
+///     log.emit(Some("worker"), None, |_| {
 ///         Body::from([("message", "done".into())])
 ///     });
 /// }
@@ -202,7 +202,7 @@ pub fn prepare<'a>(scope: &'a Scope, name: &'static str) -> Option<PendingEvent<
 /// use monotelemetry_core::dispatch;
 ///
 /// if let Some(event) = dispatch::prepare(&Scope::current(), "file.uploaded") {
-///     event.emit(Some("uploads"), None, |_, _| Body::default());
+///     event.emit(Some("uploads"), None, |_| Body::default());
 /// }
 /// ```
 pub struct PendingEvent<'a> {
@@ -243,23 +243,24 @@ impl<'a> PendingEvent<'a> {
         self.deliver(
             Some(Value::from_static(component)),
             Some(Value::from_static(location)),
-            |_, _| Body::from_unique(fields()),
+            |_| Body::from_unique(fields()),
         );
     }
 
-    /// Supplies optional call site defaults and builds fields for this event only.
+    /// Supplies call site defaults and builds the body. Changes to the context
+    /// apply only to this event.
     ///
     /// ```rust
     /// # use monotelemetry_core::{Body, dispatch::PendingEvent};
     /// fn capture(event: PendingEvent<'_>, message: &str) {
-    ///     event.emit(None, None, |_, _| Body::from([("message", message.into())]));
+    ///     event.emit(None, None, |_| Body::from([("message", message.into())]));
     /// }
     /// ```
     pub fn emit(
         self,
         component: Option<&str>,
         location: Option<String>,
-        body: impl FnOnce(&mut Source, &mut Context) -> Body,
+        body: impl FnOnce(&mut Context) -> Body,
     ) {
         self.deliver(component.map(Value::from), location.map(Value::from), body);
     }
@@ -268,7 +269,7 @@ impl<'a> PendingEvent<'a> {
         self,
         component: Option<Value>,
         location: Option<Value>,
-        body: impl FnOnce(&mut Source, &mut Context) -> Body,
+        body: impl FnOnce(&mut Context) -> Body,
     ) {
         let Some(_guard) = Emitting::enter() else {
             return;
@@ -285,7 +286,7 @@ impl<'a> PendingEvent<'a> {
                 }
             },
             name: self.name.into(),
-            body: body(&mut source, &mut context),
+            body: body(&mut context),
             context,
             source,
         };

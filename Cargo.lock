@@ -2417,10 +2417,10 @@ dependencies = [
  "monotelemetry-core",
  "monotelemetry-macros",
  "monotelemetry-test",
+ "monotelemetry-value",
  "scopes",
  "serde",
  "serde_json",
- "smol_str",
  "tokio",
  "tokio-stream",
  "tracecontext",
@@ -2481,11 +2481,11 @@ name = "monotelemetry-core"
 version = "0.0.3"
 dependencies = [
  "baggage",
+ "monotelemetry-value",
  "scopes",
  "serde",
  "serde_json",
  "smallvec",
- "smol_str",
  "tracecontext",
 ]
 
@@ -2647,6 +2647,15 @@ dependencies = [
  "tracing-core",
  "tracing-log",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "monotelemetry-value"
+version = "0.0.3"
+dependencies = [
+ "serde",
+ "serde_json",
+ "smol_str",
 ]
 
 [[package]]

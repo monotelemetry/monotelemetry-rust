@@ -42,7 +42,9 @@ fn typed_records_respect_native_severity_name_and_context() {
             name == "log"
         }))
         .build();
+    let error = std::io::Error::other("offline");
     let entries = [
+        ("reason", kv::Value::from_dyn_error(&error)),
         ("n", kv::Value::from(7)),
         ("message", kv::Value::from("structured")),
         ("code.file.path", kv::Value::from("shadowed.rs")),
@@ -86,6 +88,8 @@ fn typed_records_respect_native_severity_name_and_context() {
     assert_eq!(event.context.get("request_id"), Some("req-42"));
     assert_eq!(event.source.get("service").unwrap(), "api");
     assert_eq!(event.body.get("n").unwrap(), 42);
+    assert_eq!(event.body.get("reason").unwrap(), "offline");
+    assert!(!event.source.contains_key("error_field"));
     assert_eq!(event.body.get("message").unwrap(), "structured");
     assert_eq!(event.body.get("ok").unwrap(), false);
     assert_eq!(event.body.get("details").unwrap()[1], 3);
@@ -251,7 +255,7 @@ fn explicit_empty_values_block_log_defaults() {
     assert_eq!(first.body.len(), 2);
     assert_eq!(
         first.body.get("level").unwrap(),
-        &monotelemetry::event::Value::NULL
+        &monotelemetry::event::Value::Null
     );
     assert_eq!(first.body.get("message").unwrap(), false);
     assert_eq!(second.body.len(), 2);

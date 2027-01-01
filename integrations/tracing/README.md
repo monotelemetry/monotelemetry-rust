@@ -1,6 +1,8 @@
 # monotelemetry-tracing
 
-Capture `tracing` events and completed spans using the active MonoTelemetry emitter. The `span` event uses the scope saved at creation, the closing timestamp, final fields and elapsed seconds in `body.duration_s`. Entering a span leaves the current MonoTelemetry scope unchanged.
+Capture `tracing` events and completed spans. When the last handle closes, the `span` event uses the current emitter and MonoTelemetry context. It records the closing timestamp, final fields and elapsed seconds in `body.duration_s`. Entering a span leaves the current MonoTelemetry scope unchanged.
+
+Use a `tracing` filter to control which spans the layer records. MonoTelemetry filters the `span` event only when the last handle closes.
 
 ```sh
 cargo add monotelemetry monotelemetry-tracing tracing

@@ -12,64 +12,81 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#![cfg_attr(docsrs, feature(doc_cfg))]
+#![deny(missing_docs)]
+#![forbid(unsafe_code)]
+#![doc = include_str!("../README.md")]
+
+use std::fmt;
 use std::ops::Index;
 
 use serde::Serialize;
-use serde::Serializer;
 use smol_str::SmolStr;
 
+mod collections;
+pub use self::collections::Array;
+pub use self::collections::Object;
+
+mod number;
+pub use self::number::Number;
+
+#[cfg(feature = "capture")]
+mod ser;
+#[cfg(feature = "capture")]
+pub use self::ser::to_value;
+
 /// An owned event field. Arrays and objects contain the same value type at every depth.
-#[derive(Clone, Debug, PartialEq, Serialize, Default)]
-#[serde(transparent)]
-pub struct Value(Repr);
-
-impl Eq for Value {}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Default)]
+///
+/// Indexing a missing key, an out-of-bounds element or a value of the wrong type
+/// returns [`Value::Null`]. Use [`Value::get`] to distinguish a missing key
+/// from an explicit null. Non-finite floats convert to null. Finite floats
+/// retain their type even when they represent whole numbers.
+///
+/// ```rust
+/// # use monotelemetry_value::Value;
+/// let file: Value = [("checksum", Value::Null)].into_iter().collect();
+/// assert_eq!(file.get("checksum"), Some(&Value::Null));
+/// assert_eq!(file.get("missing"), None);
+/// ```
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
-enum Repr {
+pub enum Value {
+    /// An explicit JSON null.
     #[default]
     Null,
+    /// A boolean.
     Bool(bool),
-    Negative(i64),
-    Unsigned(u64),
-    Float(f64),
-    String(SmolStr),
-    Array(Box<[Value]>),
-    Object(#[serde(serialize_with = "serialize_object")] Box<[(SmolStr, Value)]>),
-}
-
-fn serialize_object<S: Serializer>(
-    fields: &[(SmolStr, Value)],
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    serializer.collect_map(fields.iter().map(|(key, value)| (key, value)))
+    /// An integer or finite floating-point number.
+    Number(Number),
+    /// An owned or static string.
+    String(Text),
+    /// An ordered sequence of values.
+    Array(Array),
+    /// A collection of named values.
+    Object(Object),
 }
 
 impl Value {
-    /// JSON null, distinct from a missing field.
-    pub const NULL: Self = Self(Repr::Null);
-
     /// Keeps a static string without allocating.
     ///
     /// ```rust
-    /// # use monotelemetry_core::Value;
+    /// # use monotelemetry_value::Value;
     /// let method = Value::from_static("GET");
     /// assert_eq!(method.as_str(), Some("GET"));
     /// ```
     pub const fn from_static(text: &'static str) -> Self {
-        Self(Repr::String(SmolStr::new_static(text)))
+        Self::String(Text::from_static(text))
     }
 
     /// Borrows the text of a string.
     ///
     /// ```rust
-    /// # use monotelemetry_core::Value;
+    /// # use monotelemetry_value::Value;
     /// assert_eq!(Value::from("GET").as_str(), Some("GET"));
     /// ```
     pub fn as_str(&self) -> Option<&str> {
-        match &self.0 {
-            Repr::String(text) => Some(text),
+        match self {
+            Self::String(value) => Some(value.as_str()),
             _ => None,
         }
     }
@@ -77,12 +94,12 @@ impl Value {
     /// Reads a boolean.
     ///
     /// ```rust
-    /// # use monotelemetry_core::Value;
+    /// # use monotelemetry_value::Value;
     /// assert_eq!(Value::from(true).as_bool(), Some(true));
     /// ```
     pub fn as_bool(&self) -> Option<bool> {
-        match self.0 {
-            Repr::Bool(value) => Some(value),
+        match self {
+            Self::Bool(value) => Some(*value),
             _ => None,
         }
     }
@@ -90,13 +107,12 @@ impl Value {
     /// Reads an integer in the signed 64-bit range.
     ///
     /// ```rust
-    /// # use monotelemetry_core::Value;
+    /// # use monotelemetry_value::Value;
     /// assert_eq!(Value::from(-1).as_i64(), Some(-1));
     /// ```
     pub fn as_i64(&self) -> Option<i64> {
-        match self.0 {
-            Repr::Negative(n) => Some(n),
-            Repr::Unsigned(n) => i64::try_from(n).ok(),
+        match self {
+            Self::Number(value) => value.as_i64(),
             _ => None,
         }
     }
@@ -104,12 +120,12 @@ impl Value {
     /// Reads a nonnegative integer.
     ///
     /// ```rust
-    /// # use monotelemetry_core::Value;
+    /// # use monotelemetry_value::Value;
     /// assert_eq!(Value::from(u64::MAX).as_u64(), Some(u64::MAX));
     /// ```
     pub fn as_u64(&self) -> Option<u64> {
-        match self.0 {
-            Repr::Unsigned(n) => Some(n),
+        match self {
+            Self::Number(value) => value.as_u64(),
             _ => None,
         }
     }
@@ -117,14 +133,12 @@ impl Value {
     /// Reads a number as a float. Large integers can lose precision.
     ///
     /// ```rust
-    /// # use monotelemetry_core::Value;
+    /// # use monotelemetry_value::Value;
     /// assert_eq!(Value::from(0.25).as_f64(), Some(0.25));
     /// ```
     pub fn as_f64(&self) -> Option<f64> {
-        match self.0 {
-            Repr::Negative(n) => Some(n as f64),
-            Repr::Unsigned(n) => Some(n as f64),
-            Repr::Float(n) => Some(n),
+        match self {
+            Self::Number(value) => Some(value.as_f64()),
             _ => None,
         }
     }
@@ -132,13 +146,13 @@ impl Value {
     /// Borrows the elements of an array.
     ///
     /// ```rust
-    /// # use monotelemetry_core::Value;
+    /// # use monotelemetry_value::Value;
     /// let ids = Value::from(vec![Value::from(3)]);
     /// assert_eq!(ids.as_array().unwrap()[0], 3);
     /// ```
-    pub fn as_array(&self) -> Option<&[Self]> {
-        match &self.0 {
-            Repr::Array(items) => Some(items),
+    pub fn as_array(&self) -> Option<&Array> {
+        match self {
+            Self::Array(value) => Some(value),
             _ => None,
         }
     }
@@ -146,45 +160,45 @@ impl Value {
     /// Borrows the elements of an array for editing.
     ///
     /// ```rust
-    /// # use monotelemetry_core::Value;
+    /// # use monotelemetry_value::Value;
     /// let mut ids = Value::from(vec![Value::from(3)]);
     /// ids.as_array_mut().unwrap()[0] = 4.into();
     /// assert_eq!(ids[0], 4);
     /// ```
-    pub fn as_array_mut(&mut self) -> Option<&mut [Self]> {
-        match &mut self.0 {
-            Repr::Array(items) => Some(items),
+    pub fn as_array_mut(&mut self) -> Option<&mut Array> {
+        match self {
+            Self::Array(value) => Some(value),
             _ => None,
         }
     }
 
-    /// Iterates over the fields of an object.
+    /// Borrows an object.
     ///
     /// ```rust
-    /// # use monotelemetry_core::Value;
+    /// # use monotelemetry_value::Value;
     /// let data: Value = [("id", 3.into())].into_iter().collect();
     /// assert_eq!(data.as_object().unwrap().len(), 1);
     /// ```
-    pub fn as_object(&self) -> Option<impl ExactSizeIterator<Item = (&str, &Self)>> {
-        match &self.0 {
-            Repr::Object(fields) => Some(fields.iter().map(|(k, v)| (k.as_str(), v))),
+    pub fn as_object(&self) -> Option<&Object> {
+        match self {
+            Self::Object(value) => Some(value),
             _ => None,
         }
     }
 
-    /// Iterates over the fields of an object for editing.
+    /// Borrows an object for editing.
     ///
     /// ```rust
-    /// # use monotelemetry_core::Value;
+    /// # use monotelemetry_value::Value;
     /// let mut data: Value = [("token", "secret".into())].into_iter().collect();
-    /// for (_, v) in data.as_object_mut().unwrap() {
-    ///     *v = Value::NULL;
+    /// for (_, v) in data.as_object_mut().unwrap().iter_mut() {
+    ///     *v = Value::Null;
     /// }
-    /// assert_eq!(data["token"], Value::NULL);
+    /// assert_eq!(data["token"], Value::Null);
     /// ```
-    pub fn as_object_mut(&mut self) -> Option<impl ExactSizeIterator<Item = (&str, &mut Self)>> {
-        match &mut self.0 {
-            Repr::Object(fields) => Some(fields.iter_mut().map(|(k, v)| (k.as_str(), v))),
+    pub fn as_object_mut(&mut self) -> Option<&mut Object> {
+        match self {
+            Self::Object(value) => Some(value),
             _ => None,
         }
     }
@@ -192,101 +206,80 @@ impl Value {
     /// Borrows a named object field.
     ///
     /// ```rust
-    /// # use monotelemetry_core::Value;
+    /// # use monotelemetry_value::Value;
     /// let data: Value = [("id", 3.into())].into_iter().collect();
     /// assert_eq!(data.get("id").unwrap(), 3);
     /// ```
     pub fn get(&self, key: &str) -> Option<&Self> {
-        let Repr::Object(fields) = &self.0 else {
-            return None;
-        };
-        let i = fields.binary_search_by(|(k, _)| k.as_str().cmp(key)).ok()?;
-        Some(&fields[i].1)
+        self.as_object()?.get(key)
     }
 
     /// Edits an existing object field without creating a missing key.
     ///
     /// ```rust
-    /// # use monotelemetry_core::Value;
+    /// # use monotelemetry_value::Value;
     /// let mut data: Value = [("id", 3.into())].into_iter().collect();
     /// *data.get_mut("id").unwrap() = 4.into();
     /// assert_eq!(data["id"], 4);
     /// ```
     pub fn get_mut(&mut self, key: &str) -> Option<&mut Self> {
-        let Repr::Object(fields) = &mut self.0 else {
-            return None;
-        };
-        let i = fields.binary_search_by(|(k, _)| k.as_str().cmp(key)).ok()?;
-        Some(&mut fields[i].1)
+        self.as_object_mut()?.get_mut(key)
     }
 }
 
 impl Index<&str> for Value {
-    type Output = Self;
+    type Output = Value;
 
-    fn index(&self, key: &str) -> &Self {
-        self.get(key).unwrap_or(&Self::NULL)
+    fn index(&self, key: &str) -> &Value {
+        self.get(key).unwrap_or(&Value::Null)
     }
 }
 
 impl Index<usize> for Value {
-    type Output = Self;
+    type Output = Value;
 
-    fn index(&self, index: usize) -> &Self {
+    fn index(&self, index: usize) -> &Value {
         self.as_array()
             .and_then(|items| items.get(index))
-            .unwrap_or(&Self::NULL)
+            .unwrap_or(&Value::Null)
     }
 }
 
 impl From<Vec<Value>> for Value {
     fn from(items: Vec<Value>) -> Self {
-        Self(Repr::Array(items.into_boxed_slice()))
+        Self::Array(items.into())
     }
 }
 
 impl<K: AsRef<str>> FromIterator<(K, Value)> for Value {
-    fn from_iter<T: IntoIterator<Item = (K, Value)>>(iter: T) -> Self {
-        let mut fields: Vec<_> = iter
-            .into_iter()
-            .map(|(k, v)| (SmolStr::new(k), v))
-            .collect();
-        fields.sort_by(|a, b| a.0.cmp(&b.0));
-        fields.dedup_by(|later, earlier| {
-            if later.0 != earlier.0 {
-                return false;
-            }
-            std::mem::swap(later, earlier);
-            true
-        });
-        Self(Repr::Object(fields.into_boxed_slice()))
+    fn from_iter<I: IntoIterator<Item = (K, Value)>>(iter: I) -> Self {
+        Self::Object(iter.into_iter().collect())
     }
 }
 
 impl From<&str> for Value {
-    fn from(text: &str) -> Self {
-        Self(Repr::String(SmolStr::new(text)))
+    fn from(s: &str) -> Self {
+        Self::String(s.into())
     }
 }
 
 impl From<String> for Value {
-    fn from(text: String) -> Self {
-        Self::from(text.as_str())
+    fn from(s: String) -> Self {
+        Self::String(s.into())
     }
 }
 
 impl From<bool> for Value {
-    fn from(value: bool) -> Self {
-        Self(Repr::Bool(value))
+    fn from(b: bool) -> Self {
+        Self::Bool(b)
     }
 }
 
 impl From<f64> for Value {
     fn from(n: f64) -> Self {
-        if n.is_finite() {
-            Self(Repr::Float(n))
-        } else {
-            Self::NULL
+        match Number::from_f64(n) {
+            Some(n) => Self::Number(n),
+            None => Self::Null,
         }
     }
 }
@@ -315,34 +308,17 @@ impl PartialEq<String> for Value {
     }
 }
 
-impl From<i64> for Value {
-    fn from(n: i64) -> Self {
-        if n < 0 {
-            Self(Repr::Negative(n))
-        } else {
-            Self(Repr::Unsigned(n as u64))
-        }
-    }
-}
-
-impl From<u64> for Value {
-    fn from(n: u64) -> Self {
-        Self(Repr::Unsigned(n))
-    }
-}
-
 macro_rules! integers {
-    ($wide:ty, $($t:ty),*) => {$(
+    ($($t:ty),*) => {$(
         impl From<$t> for Value {
             fn from(n: $t) -> Self {
-                Self::from(n as $wide)
+                Self::Number(n.into())
             }
         }
     )*};
 }
 
-integers!(i64, i8, i16, i32, isize);
-integers!(u64, u8, u16, u32, usize);
+integers!(i8, i16, i32, i64, isize, u8, u16, u32, u64, usize);
 
 macro_rules! compare {
     ($getter:ident, $($t:ty),*) => {$(
@@ -364,3 +340,55 @@ compare!(as_bool, bool);
 compare!(as_i64, i8, i16, i32, i64, isize);
 compare!(as_u64, u8, u16, u32, u64, usize);
 compare!(as_f64, f32, f64);
+
+/// String contents of a [`Value::String`].
+///
+/// ```rust
+/// # use monotelemetry_value::{Text, Value};
+/// let method = Value::String(Text::from("GET"));
+/// assert_eq!(method.as_str(), Some("GET"));
+/// ```
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(transparent)]
+pub struct Text(SmolStr);
+
+impl Text {
+    const fn from_static(text: &'static str) -> Self {
+        Self(SmolStr::new_static(text))
+    }
+
+    /// Borrows the string without copying it.
+    ///
+    /// ```rust
+    /// # use monotelemetry_value::Text;
+    /// let text = Text::from("GET");
+    /// assert_eq!(text.as_str(), "GET");
+    /// ```
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl AsRef<str> for Text {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl fmt::Display for Text {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl From<&str> for Text {
+    fn from(s: &str) -> Self {
+        Self(SmolStr::new(s))
+    }
+}
+
+impl From<String> for Text {
+    fn from(s: String) -> Self {
+        Self(SmolStr::new(s))
+    }
+}

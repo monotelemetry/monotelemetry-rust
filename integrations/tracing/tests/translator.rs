@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
@@ -26,6 +25,7 @@ use monotelemetry_test::Recorder;
 use tracing::Subscriber;
 use tracing::subscriber::with_default;
 use tracing_subscriber::Layer;
+use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::layer;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::registry;
@@ -50,11 +50,14 @@ fn sinks_can_exclude_specific_levels_without_losing_unleveled_events() {
         tracing::debug!("debug");
         tracing::info!("info");
         tracing::warn!("warn");
-        tracing::error!("error");
+        let error = std::io::Error::other("offline");
+        tracing::error!(reason = &error as &dyn std::error::Error, "error");
         tracing::warn!(name: "failed", target: "game", level = 42, message = "no moves");
         monotelemetry::event!("order.paid");
     });
     let events = memory.take();
+    assert_eq!(events[4].body.get("reason").unwrap(), "offline");
+    assert!(!events[4].source.contains_key("error_field"));
     assert_eq!(events.len(), 7);
     for (event, level) in events
         .iter()
@@ -312,6 +315,11 @@ fn entering_a_span_does_not_restore_its_creation_scope() {
             assert_eq!(Scope::current().get("request_id"), None);
         }
         let _scope = emitter.scope().with("request_id", "R2").enter();
+        let filtered = tracing::info_span!("filtered");
+        {
+            let _disabled = Emitter::default().bind();
+            drop(filtered);
+        }
         request.in_scope(|| tracing::info!("local"));
         suppress(|| tracing::warn!("suppressed"));
         let before_close = now();
@@ -322,7 +330,7 @@ fn entering_a_span_does_not_restore_its_creation_scope() {
         assert_eq!(events[0].body.get("message").unwrap(), "local");
         assert_eq!(events[0].context.get("request_id"), Some("R2"));
         assert_eq!(events[1].name, "span");
-        assert_eq!(events[1].context.get("request_id"), Some("R1"));
+        assert_eq!(events[1].context.get("request_id"), Some("R2"));
         assert!((before_close..=after_close).contains(&events[1].time));
         assert_eq!(Scope::current().get("request_id"), Some("R2"));
     });
@@ -346,39 +354,30 @@ fn tracing_keeps_the_application_span_id() {
 }
 
 #[test]
-fn suppressed_span_updates_clear_stale_values_without_formatting() {
-    struct Suppressed;
-    impl fmt::Debug for Suppressed {
-        fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
-            panic!("a suppressed field was formatted");
-        }
-    }
+fn span_fields_survive_creation_and_updates_under_a_log_only_emitter() {
     let memory = Recorder::default();
+    let logs = Emitter::builder()
+        .sink(FilterSink::by_name(memory.clone(), |name| name == "log"))
+        .build();
     let emitter = Emitter::builder().sink(memory.clone()).build();
-    let subscriber = registry().with(monotelemetry_tracing::layer());
+    let subscriber = registry().with(monotelemetry_tracing::layer().with_filter(LevelFilter::INFO));
     with_default(subscriber, || {
+        let span = {
+            let _logs = logs.bind();
+            let span = tracing::info_span!("checkout", order = "A", keep = "yes");
+            span.record("order", "B");
+            span
+        };
         let _emitter = emitter.bind();
-        let span = tracing::info_span!("checkout", order = "A", keep = "yes");
-        let _enter = span.enter();
-        {
-            let _scope = Scope::default().enter();
-            let _disabled = Emitter::default().bind();
-            span.record("order", tracing::field::debug(Suppressed));
-        }
+        let _enter = span.entered();
+        drop(tracing::debug_span!("excluded"));
         tracing::info!(target: "shop::orders", "finished");
     });
     let events = memory.take();
     assert_eq!(events.len(), 2);
     assert_eq!(events[1].name, "span");
     assert_eq!(events[1].body.get("attributes").unwrap()["keep"], "yes");
-    assert!(
-        events[1]
-            .body
-            .get("attributes")
-            .unwrap()
-            .get("order")
-            .is_none()
-    );
+    assert_eq!(events[1].body.get("attributes").unwrap()["order"], "B");
     assert_eq!(events[0].name, "log");
     assert_eq!(events[0].source.get("component").unwrap(), "shop::orders");
     assert!(!events[0].body.contains_key("keep"));
@@ -386,7 +385,7 @@ fn suppressed_span_updates_clear_stale_values_without_formatting() {
 }
 
 #[test]
-fn logs_use_the_current_scope_and_their_own_fields_even_with_an_explicit_parent() {
+fn logs_and_span_summaries_use_the_scope_active_at_emission() {
     let memory = Recorder::default();
     let emitter = Emitter::builder().sink(memory.clone()).build();
     let worker = Recorder::default();
@@ -403,26 +402,27 @@ fn logs_use_the_current_scope_and_their_own_fields_even_with_an_explicit_parent(
         };
         let _worker = other.bind();
         tracing::info!(parent: &request, "explicit");
-        let _entered = request.enter();
         let _fields = Scope::current().with("step", "parse").enter();
+        let request = request.entered();
         request.record("count", 2);
         tracing::info!("inside");
     });
     let events = worker.take();
-    assert_eq!(events.len(), 2);
+    assert!(memory.take().is_empty());
+    assert_eq!(events.len(), 3);
     assert_eq!(events[0].body.get("message").unwrap(), "explicit");
     assert_eq!(events[1].context.get("request_id"), None);
     assert_eq!(events[1].context.get("step"), Some("parse"));
-    for event in &events {
+    for event in &events[..2] {
         assert!(!event.body.contains_key("count"));
         assert!(!event.body.contains_key("otel.kind"));
         assert!(!event.body.contains_key("otel.name"));
     }
-    let spans = memory.take();
-    assert_eq!(spans.len(), 1);
-    assert_eq!(spans[0].context.get("request_id"), Some("R1"));
-    assert_eq!(spans[0].context.get("step"), None);
-    assert_eq!(spans[0].body.get("span_name").unwrap(), "read");
-    assert_eq!(spans[0].body.get("kind").unwrap(), "server");
-    assert_eq!(spans[0].body.get("attributes").unwrap()["count"], 2);
+    let span = &events[2];
+    assert_eq!(span.name, "span");
+    assert_eq!(span.context.get("request_id"), None);
+    assert_eq!(span.context.get("step"), Some("parse"));
+    assert_eq!(span.body.get("span_name").unwrap(), "read");
+    assert_eq!(span.body.get("kind").unwrap(), "server");
+    assert_eq!(span.body.get("attributes").unwrap()["count"], 2);
 }

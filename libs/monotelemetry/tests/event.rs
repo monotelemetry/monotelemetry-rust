@@ -170,8 +170,63 @@ fn capture_preserves_enum_shapes_map_keys_and_numeric_limits() {
     assert_eq!(captured["3"]["Copy"][0], "redacted");
     assert_eq!(e.source.get("ops").unwrap()["3"]["Copy"][0], "a");
     assert_eq!(e.body.get("max").unwrap().as_u64(), Some(u64::MAX));
-    assert_eq!(e.body.get("invalid"), Some(&Value::NULL));
-    assert_eq!(e.body.get("nan"), Some(&Value::NULL));
+    assert_eq!(e.body.get("invalid"), Some(&Value::Null));
+    assert_eq!(e.body.get("nan"), Some(&Value::Null));
+}
+
+#[test]
+fn nested_object_edits_keep_other_fields_and_outputs_intact() {
+    let original = Recorder::default();
+    let edited = Recorder::default();
+    let app = Emitter::builder()
+        .sink(MapSink::new(edited.clone(), |mut event| {
+            let headers = event
+                .body
+                .get_mut("request")
+                .unwrap()
+                .get_mut("headers")
+                .unwrap()
+                .as_object_mut()
+                .unwrap();
+            assert_eq!(headers.remove("authorization"), Some("secret".into()));
+            assert_eq!(
+                headers.insert("region".into(), "eu".into()),
+                Some(Value::Null)
+            );
+            assert_eq!(
+                headers.insert(String::from("cached").into(), true.into()),
+                None
+            );
+            assert_eq!(headers.get("region").unwrap(), "eu");
+            assert_eq!(headers.remove("authorization"), None);
+            event
+        }))
+        .sink(original.clone())
+        .build();
+    let request =
+        json!({"headers": {"authorization": "secret", "region": null, "accept": ["text/plain"]}});
+    event!(app, "request", request);
+    assert_eq!(json!(original.take()[0].body.get("request")), request);
+    let output = edited.take();
+    let headers = &output[0].body.get("request").unwrap()["headers"];
+    assert_eq!(
+        json!(headers),
+        json!({"accept": ["text/plain"], "cached": true, "region": "eu"})
+    );
+}
+
+#[test]
+fn object_edits_preserve_the_value_kind() {
+    let mut value: Value = [("old", Value::Null)].into_iter().collect();
+    let object = value.as_object_mut().unwrap();
+    assert_eq!(object.remove("old"), Some(Value::Null));
+    assert_eq!(json!(object), json!({}));
+    assert_eq!(object.insert("new".into(), 1.into()), None);
+    assert_eq!(object.get("new"), Some(&1.into()));
+
+    for mut original in [Value::Null, "text".into(), vec![Value::Null].into()] {
+        assert!(original.as_object_mut().is_none());
+    }
 }
 
 #[test]
@@ -307,5 +362,66 @@ fn name_filter_uses_the_event_name_before_evaluating_body_fields() {
     for event in events {
         assert_eq!(event.name, "cache.miss");
         assert_eq!(event.context.get("file_id"), Some("F42"));
+    }
+}
+
+#[test]
+fn filtering_nested_items_is_local_to_one_sink_in_either_order() {
+    for sanitized_first in [true, false] {
+        let archive = Recorder::default();
+        let public = Recorder::default();
+        let scrub = MapSink::new(public.clone(), |mut event| {
+            if let Some(Value::Array(items)) = event.body.get_mut("items") {
+                items.retain_mut(|value| {
+                    let Value::Object(fields) = value else {
+                        return false;
+                    };
+                    if fields.get("visibility").and_then(Value::as_str) != Some("public") {
+                        return false;
+                    }
+                    fields.retain(|key, _| key == "id");
+                    true
+                });
+            } else {
+                event.body.remove("items");
+            }
+            event
+        });
+        let builder = Emitter::builder();
+        let app = if sanitized_first {
+            builder.sink(scrub).sink(archive.clone()).build()
+        } else {
+            builder.sink(archive.clone()).sink(scrub).build()
+        };
+        let items = json!([
+            {"visibility": "private", "id": 1},
+            {"visibility": "public", "id": 4, "token": "sensitive"},
+            {"id": 2},
+            null,
+            {"visibility": false, "id": 6},
+            {"visibility": "public", "id": 3},
+            {"visibility": "private", "id": 7}
+        ]);
+        event!(app, "listed", items);
+        event!(
+            app,
+            "listed",
+            items = [json!({"visibility": "private", "id": 1})]
+        );
+        event!(app, "listed", items = "invalid");
+        let events = public.take();
+        assert_eq!(
+            json!(events[0].body.get("items")),
+            json!([{"id": 4}, {"id": 3}])
+        );
+        assert_eq!(json!(events[1].body.get("items")), json!([]));
+        assert_eq!(events[2].body.get("items"), None);
+        let events = archive.take();
+        assert_eq!(json!(events[0].body.get("items")), items);
+        assert_eq!(
+            json!(events[1].body.get("items")),
+            json!([{"visibility": "private", "id": 1}])
+        );
+        assert_eq!(events[2].body.get("items").unwrap(), "invalid");
     }
 }

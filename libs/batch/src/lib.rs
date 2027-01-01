@@ -219,18 +219,15 @@ impl Batch {
 
 fn estimated_size(event: &Event) -> usize {
     fn heap(value: &Value) -> usize {
-        if let Some(text) = value.as_str() {
-            return text.len();
-        }
-        if let Some(items) = value.as_array() {
-            return size_of_val(items) + items.iter().map(heap).sum::<usize>();
-        }
-        if let Some(fields) = value.as_object() {
-            return fields
+        match value {
+            Value::String(s) => s.as_str().len(),
+            Value::Array(items) => size_of_val(&items[..]) + items.iter().map(heap).sum::<usize>(),
+            Value::Object(fields) => fields
+                .iter()
                 .map(|(k, v)| size_of::<(String, Value)>() + k.len() + heap(v))
-                .sum();
+                .sum(),
+            _ => 0,
         }
-        0
     }
 
     let mut bytes = size_of::<Event>() + event.name.len();

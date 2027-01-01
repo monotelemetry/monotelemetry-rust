@@ -54,8 +54,12 @@ pub mod emitter {
 
 /// The fields that make up an [`Event`].
 pub mod event {
+    pub use monotelemetry_core::Array;
     pub use monotelemetry_core::Body;
+    pub use monotelemetry_core::Number;
+    pub use monotelemetry_core::Object;
     pub use monotelemetry_core::Source;
+    pub use monotelemetry_core::Text;
     pub use monotelemetry_core::Value;
 
     pub use crate::input::capture;

@@ -81,10 +81,10 @@ impl Body {
     /// Checks whether the key exists, including fields set to JSON null.
     ///
     /// ```rust
-    /// # use monotelemetry_core::Body;
+    /// # use monotelemetry_core::{Body, Value};
     /// let mut body = Body::default();
     /// body.insert("size_bytes".into(), 4096.into());
-    /// body.insert("checksum".into(), monotelemetry_core::Value::NULL);
+    /// body.insert("checksum".into(), Value::Null);
     /// assert!(body.contains_key("checksum"));
     /// ```
     pub fn contains_key(&self, key: &str) -> bool {
@@ -131,23 +131,24 @@ impl Body {
     /// let keys: Vec<_> = body.iter().map(|(key, _)| key).collect();
     /// assert_eq!(keys, ["size_bytes"]);
     /// ```
-    pub fn iter(&self) -> impl ExactSizeIterator<Item = (&str, &Value)> {
+    #[expect(
+        clippy::implied_bounds_in_impls,
+        reason = "rustdoc omits the item type on re-exports without an explicit Iterator bound"
+    )]
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &Value)> + ExactSizeIterator {
         self.0.iter().map(|(k, v)| (k.as_ref(), v))
     }
 
     /// Borrows each value for editing while keeping the keys.
     ///
     /// ```rust
-    /// # use monotelemetry_core::Body;
+    /// # use monotelemetry_core::{Body, Value};
     /// let mut body = Body::default();
     /// body.insert("size_bytes".into(), 4096.into());
     /// for value in body.values_mut() {
-    ///     *value = monotelemetry_core::Value::NULL;
+    ///     *value = Value::Null;
     /// }
-    /// assert_eq!(
-    ///     body.get("size_bytes"),
-    ///     Some(&monotelemetry_core::Value::NULL)
-    /// );
+    /// assert_eq!(body.get("size_bytes"), Some(&Value::Null));
     /// ```
     pub fn values_mut(&mut self) -> impl Iterator<Item = &mut Value> {
         self.0.iter_mut().map(|(_, v)| v)

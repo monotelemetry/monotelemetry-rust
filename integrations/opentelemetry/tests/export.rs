@@ -563,26 +563,24 @@ fn unrecognized_log_fields_remain_attributes() {
 }
 
 #[test]
-fn log_errors_are_distinct_from_lookalike_fields() {
+fn direct_and_captured_errors_use_the_same_body_field() {
     let translator = monotelemetry_log::Translator;
     let records = capture(|scope| {
         let _scope = scope.enter();
         let error = std::io::Error::other("offline");
-        for value in [
-            log::kv::Value::from_dyn_error(&error),
-            log::kv::Value::from("offline"),
-        ] {
+        for key in ["error", "reason"] {
             translator.log(
                 &log::Record::builder()
                     .level(log::Level::Error)
                     .target("backend")
-                    .key_values(&[("err", value)])
+                    .key_values(&[(key, log::kv::Value::from_dyn_error(&error))])
                     .args(format_args!("retry"))
                     .build(),
             );
         }
         monotelemetry::event!(
             "exception",
+            error = format_args!("{error}"),
             "exception.type" = "Local",
             "error.type" = "domain"
         );
@@ -594,7 +592,14 @@ fn log_errors_are_distinct_from_lookalike_fields() {
         &AnyValue::from("offline")
     );
     assert!(group(&records[0], "body").is_empty());
-    assert_eq!(group(&records[1], "body")["err"], AnyValue::from("offline"));
+    assert_eq!(
+        attributes(&records[2])["exception.message"],
+        &AnyValue::from("offline")
+    );
+    assert_eq!(
+        group(&records[1], "body")["reason"],
+        AnyValue::from("offline")
+    );
     assert!(!attributes(&records[1]).contains_key("exception.message"));
     assert_eq!(
         group(&records[2], "body")["error.type"],
@@ -614,7 +619,7 @@ fn direct_emission_uses_the_native_name_and_preserves_invalid_ids_and_large_inte
             .with("span_id", "22".repeat(8))
             .with("trace_flags", "01")
             .emit("db.pool", || {
-                Body::from([("total", u64::MAX.into()), ("missing", Value::NULL)])
+                Body::from([("total", u64::MAX.into()), ("missing", Value::Null)])
             });
         {
             let _scope = ctx.enter();
@@ -669,7 +674,7 @@ fn rewritten_logs_only_export_the_remaining_error_field() {
         fn emit(&self, event: Event) {
             let fields = [
                 ("other", Value::from("unrelated")),
-                ("err", Value::from("filtered")),
+                ("error", Value::from("filtered")),
             ];
             for body in [&fields[..], &fields[..1]] {
                 self.0.emit(Event {
@@ -693,7 +698,7 @@ fn rewritten_logs_only_export_the_remaining_error_field() {
         monotelemetry_log::Translator.log(
             &log::Record::builder()
                 .level(log::Level::Error)
-                .key_values(&[("err", log::kv::Value::from_dyn_error(&error))])
+                .key_values(&[("error", log::kv::Value::from_dyn_error(&error))])
                 .args(format_args!("retry"))
                 .build(),
         );
@@ -852,4 +857,36 @@ fn a_runtime_thread_name_does_not_disable_application_events() {
         .unwrap()
         .join()
         .unwrap();
+}
+
+#[test]
+fn nested_values_and_large_integers_preserve_their_export_types() {
+    let records = capture(|ctx| {
+        ctx.emit("measure", || {
+            Body::from([
+                ("exact", ((1u64 << 53) + 1).into()),
+                ("max", i64::MAX.into()),
+                ("min", i64::MIN.into()),
+                ("overflow", (i64::MAX as u64 + 1).into()),
+                ("float", 2.5.into()),
+                ("invalid", f64::NAN.into()),
+                (
+                    "nested",
+                    Value::Array(vec![Value::Number(1.into()), Value::String("ok".into())].into()),
+                ),
+            ])
+        });
+    });
+    let body = group(&records[0], "body");
+    assert_eq!(body["exact"], AnyValue::Int((1 << 53) + 1));
+    assert_eq!(body["min"], AnyValue::Int(i64::MIN));
+    assert_eq!(body["max"], AnyValue::Int(i64::MAX));
+    assert_eq!(body["overflow"], AnyValue::from("9223372036854775808"));
+    assert_eq!(body["float"], AnyValue::Double(2.5));
+    assert_eq!(body["invalid"], AnyValue::from("null"));
+    let AnyValue::ListAny(xs) = &body["nested"] else {
+        panic!()
+    };
+    assert_eq!(xs[0], AnyValue::Int(1));
+    assert_eq!(xs[1], AnyValue::from("ok"));
 }

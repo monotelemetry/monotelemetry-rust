@@ -102,18 +102,12 @@ pub fn install() -> Result<(), SetGlobalDefaultError> {
 }
 
 fn enabled(meta: &Metadata<'_>) -> bool {
-    let name = if meta.is_span() {
-        "span"
-    } else {
-        event_name(meta)
-    };
-    prepare(&Scope::current(), name).is_some()
+    meta.is_span() || prepare(&Scope::current(), event_name(meta)).is_some()
 }
 
 #[derive(Default)]
 struct Recorded {
     values: BTreeMap<&'static str, Value>,
-    error: Option<&'static str>,
 }
 
 impl Recorded {
@@ -164,11 +158,7 @@ impl Recorded {
     }
 
     fn insert(&mut self, field: &Field, value: Value) {
-        let key = field.name();
-        if self.error == Some(key) {
-            self.error = None;
-        }
-        self.values.insert(key, value);
+        self.values.insert(field.name(), value);
     }
 }
 
@@ -203,9 +193,6 @@ impl Visit for Recorded {
 
     fn record_error(&mut self, field: &Field, value: &(dyn std::error::Error + 'static)) {
         self.insert(field, value.to_string().into());
-        if self.error.is_none() {
-            self.error = Some(field.name());
-        }
     }
 
     fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
@@ -231,7 +218,6 @@ fn source<'a>(meta: &'a Metadata<'_>) -> (Option<&'a str>, Option<String>) {
 }
 
 struct ActiveSpan {
-    scope: Scope,
     started: Instant,
     fields: Recorded,
 }
@@ -262,7 +248,6 @@ where
             return;
         }
         let mut active = ActiveSpan {
-            scope: Scope::current(),
             started: Instant::now(),
             fields: Recorded::default(),
         };
@@ -277,16 +262,17 @@ where
         let Some(active) = span.extensions_mut().remove::<ActiveSpan>() else {
             return;
         };
-        let Some(pending) = prepare(&active.scope, "span") else {
+        let scope = Scope::current();
+        let Some(pending) = prepare(&scope, "span") else {
             return;
         };
         let (component, location) = source(span.metadata());
         let body = active.fields.summary(span.metadata(), active.started);
-        pending.emit(component, location, |_, fields| {
+        pending.emit(component, location, |context| {
             if let Some(enrich) = &self.enrich
                 && let Some(dispatch) = self.dispatch.get().and_then(WeakDispatch::upgrade)
             {
-                enrich(&id, &dispatch, fields);
+                enrich(&id, &dispatch, context);
             }
             body
         });
@@ -296,16 +282,6 @@ where
         let Some(span) = ctx.span(id) else {
             return;
         };
-        if prepare(&Scope::current(), "span").is_none() {
-            let mut keys = Vec::new();
-            values.record(&mut |field: &Field, _: &dyn fmt::Debug| keys.push(field.name()));
-            if let Some(active) = span.extensions_mut().get_mut::<ActiveSpan>() {
-                for key in keys {
-                    active.fields.values.remove(key);
-                }
-            }
-            return;
-        }
         let mut delta = Recorded::default();
         suppress(|| values.record(&mut delta));
         if let Some(active) = span.extensions_mut().get_mut::<ActiveSpan>() {
@@ -329,16 +305,8 @@ where
             .values
             .entry("level")
             .or_insert_with(|| meta.level().as_str().to_ascii_lowercase().into());
-        let error = fields.error.filter(|key| fields.values.contains_key(key));
         let (component, location) = source(meta);
-        pending.emit(component, location, |source, _| {
-            if let Some(key) = error
-                && !source.contains_key("error_field")
-            {
-                source.insert("error_field".into(), key.into());
-            }
-            fields.values.into_iter().collect()
-        });
+        pending.emit(component, location, |_| fields.values.into_iter().collect());
     }
 }
 

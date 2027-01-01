@@ -189,27 +189,33 @@ fn report_rejection(error: AppendTrySendError) {
 }
 
 fn needs_encoding(value: &Value) -> bool {
-    if let Some(items) = value.as_array() {
-        return items.iter().any(needs_encoding);
+    match value {
+        Value::Array(items) => items.iter().any(needs_encoding),
+        Value::Object(fields) => fields.iter().any(|(_, v)| needs_encoding(v)),
+        Value::Number(n) => n.as_u64().is_some_and(|u| u > i64::MAX as u64),
+        _ => false,
     }
-    if let Some(mut fields) = value.as_object() {
-        return fields.any(|(_, v)| needs_encoding(v));
-    }
-    value.as_u64().is_some_and(|n| n > i64::MAX as u64)
 }
 
 fn encode_integers(value: &mut Value) {
-    if let Some(n) = value.as_u64()
-        && n > i64::MAX as u64
-    {
-        *value = n.to_string().into();
-    } else if let Some(items) = value.as_array_mut() {
-        for item in items {
-            encode_integers(item);
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                encode_integers(item);
+            }
         }
-    } else if let Some(fields) = value.as_object_mut() {
-        for (_, field) in fields {
-            encode_integers(field);
+        Value::Object(fields) => {
+            for (_, field) in fields.iter_mut() {
+                encode_integers(field);
+            }
         }
+        Value::Number(n) => {
+            if let Some(u) = n.as_u64()
+                && u > i64::MAX as u64
+            {
+                *value = u.to_string().into();
+            }
+        }
+        _ => {}
     }
 }

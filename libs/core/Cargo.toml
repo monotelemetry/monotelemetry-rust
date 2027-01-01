@@ -34,10 +34,10 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
 baggage = { workspace = true, features = ["serde"] }
+monotelemetry-value = { workspace = true }
 scopes = { workspace = true, features = ["stream"] }
 serde = { workspace = true, features = ["derive"] }
 smallvec = { workspace = true }
-smol_str = { workspace = true }
 tracecontext = { workspace = true }
 
 [dev-dependencies]

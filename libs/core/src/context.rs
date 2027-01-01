@@ -133,7 +133,11 @@ impl Context {
     /// ids.insert("file_id".into(), "F42".into());
     /// assert_eq!(ids.iter().next(), Some(("file_id", "F42")));
     /// ```
-    pub fn iter(&self) -> impl ExactSizeIterator<Item = (&str, &str)> {
+    #[expect(
+        clippy::implied_bounds_in_impls,
+        reason = "rustdoc omits the item type on re-exports without an explicit Iterator bound"
+    )]
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> + ExactSizeIterator {
         self.0.iter()
     }
 }

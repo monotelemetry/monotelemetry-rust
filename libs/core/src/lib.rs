@@ -17,6 +17,11 @@
 #![forbid(unsafe_code)]
 #![doc = include_str!("../README.md")]
 
+pub use monotelemetry_value::Array;
+pub use monotelemetry_value::Number;
+pub use monotelemetry_value::Object;
+pub use monotelemetry_value::Text;
+pub use monotelemetry_value::Value;
 #[doc(no_inline)]
 pub use scopes::ScopeGuard;
 pub use scopes::Scoped;
@@ -35,6 +40,3 @@ pub use self::event::Source;
 
 mod scope;
 pub use self::scope::Scope;
-
-mod value;
-pub use self::value::Value;

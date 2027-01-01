@@ -480,16 +480,16 @@ fn source_keys_include_automatic_fields_and_respect_redaction() {
     assert_eq!(source.get("code_location").unwrap(), location.as_str());
     let mut edited = source.clone();
     assert_eq!(
-        edited.insert("component".into(), Field::NULL),
+        edited.insert("component".into(), Field::Null),
         Some(module_path!().into())
     );
     assert_eq!(edited.remove("code_location"), Some(location.into()));
-    assert_eq!(edited.get("component"), Some(&Field::NULL));
+    assert_eq!(edited.get("component"), Some(&Field::Null));
     assert_eq!(edited.get("component").unwrap().as_str(), None);
     assert!(!edited.contains_key("code_location"));
     assert_eq!(
         edited.iter().collect::<Vec<_>>(),
-        [("component", &Field::NULL)]
+        [("component", &Field::Null)]
     );
     assert_eq!(
         serde_json::to_value(edited).unwrap(),
@@ -548,7 +548,7 @@ fn configured_source_fields_take_precedence_over_the_callsite() {
         .build();
     monotelemetry::event!(app, "query");
     let source = memory.take().pop().unwrap().source;
-    assert_eq!(source.get("component"), Some(&Field::NULL));
+    assert_eq!(source.get("component"), Some(&Field::Null));
     assert_eq!(source.get("code_location").unwrap(), "");
     assert_eq!(source.iter().count(), 2);
 }
@@ -1028,7 +1028,7 @@ fn serialized_and_owned_events_preserve_the_same_types() {
     assert_eq!(record.body.get("label").unwrap(), "abc\n");
     assert_eq!(records[1].name, "query.diagnostic");
     assert_eq!(records[1].context, record.context);
-    assert_eq!(records[1].body.get("stats").unwrap(), &Field::NULL);
+    assert_eq!(records[1].body.get("stats").unwrap(), &Field::Null);
     assert_eq!(records[1].body.get("outcome").unwrap(), "failed");
 }
 
@@ -1053,7 +1053,7 @@ fn owned_fields_preserve_types_and_source_order() {
             };
             assert_eq!(item.get("id").unwrap().as_u64(), Some(3));
             assert_eq!(items.get(1).unwrap().as_bool(), Some(false));
-            assert_eq!(items.get(2), Some(&Field::NULL));
+            assert_eq!(items.get(2), Some(&Field::Null));
         }
     }
 

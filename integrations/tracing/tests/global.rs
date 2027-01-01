@@ -18,7 +18,7 @@ use monotelemetry_test::Recorder;
 use tracing_log::LogTracer;
 
 #[test]
-fn only_name_filters_skip_evaluation_and_forwarded_logs_arrive_once() {
+fn name_filters_skip_log_evaluation_and_filter_spans_only_at_close() {
     LogTracer::init().unwrap();
     monotelemetry_tracing::install().unwrap();
     assert!(!tracing::event_enabled!(tracing::Level::INFO));
@@ -42,16 +42,10 @@ fn only_name_filters_skip_evaluation_and_forwarded_logs_arrive_once() {
         .build();
     {
         let _scope = emitter.scope().with("request_id", "req-42").enter();
+        let session = tracing::info_span!("session", tenant = "acme");
+        assert!(!session.is_disabled());
+        let _session = session.entered();
         let mut evaluations = 0;
-        let _session = tracing::info_span!(
-            "session",
-            tenant = {
-                evaluations += 1;
-                "acme"
-            }
-        )
-        .entered();
-        assert_eq!(evaluations, 0);
         tracing::info!(name: "read", target: "storage", n = { evaluations += 1; evaluations });
         assert_eq!(evaluations, 0);
         tracing::debug!(name: "retry", target: "storage", n = { evaluations += 1; evaluations });

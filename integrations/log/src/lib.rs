@@ -70,17 +70,13 @@ impl log::Log for Translator {
                 .then(|| Value::from(record.args().to_string()));
             (entries.0, message)
         });
-        let mut error_key = None;
         let mut body: Body = fields
             .into_iter()
-            .map(|(key, (value, is_error))| {
+            .map(|(key, value)| {
                 let key = match key.to_static_str() {
                     Some(key) => Cow::Borrowed(key),
                     None => Cow::Owned(key.as_str().to_owned()),
                 };
-                if is_error && error_key.is_none() {
-                    error_key = Some(key.clone());
-                }
                 (key, value)
             })
             .collect();
@@ -95,7 +91,6 @@ impl log::Log for Translator {
         }
         let (target, module) = (record.target(), record.module_path());
         let (file, line) = (record.file(), record.line());
-        let error_field = error_key.as_deref();
         let component = if target.is_empty() {
             module.unwrap_or_default()
         } else {
@@ -110,14 +105,7 @@ impl log::Log for Translator {
         pending.emit(
             (!component.is_empty()).then_some(component),
             location,
-            |source, _| {
-                if let Some(key) = error_field
-                    && !source.contains_key("error_field")
-                {
-                    source.insert("error_field".into(), key.into());
-                }
-                body
-            },
+            |_| body,
         );
     }
 
@@ -125,13 +113,13 @@ impl log::Log for Translator {
 }
 
 #[derive(Default)]
-struct Entries<'a>(BTreeMap<kv::Key<'a>, (Value, bool)>);
+struct Entries<'a>(BTreeMap<kv::Key<'a>, Value>);
 
 impl<'a> kv::VisitSource<'a> for Entries<'a> {
     fn visit_pair(&mut self, key: kv::Key<'a>, value: kv::Value<'a>) -> Result<(), kv::Error> {
         let field = match value.to_borrowed_error() {
-            Some(error) => (Value::from(error.to_string()), true),
-            None => (capture(&value), false),
+            Some(error) => Value::from(error.to_string()),
+            None => capture(&value),
         };
         self.0.insert(key, field);
         Ok(())

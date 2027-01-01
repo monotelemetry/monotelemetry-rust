@@ -160,8 +160,8 @@ fn tracing_summaries_never_inherit_the_span_active_at_close() {
 
     let events = records.take();
     let rows = exporter.get_emitted_logs().unwrap();
-    assert_eq!(rows.len(), 5);
-    assert_eq!(events.len(), 5);
+    assert_eq!(rows.len(), 4);
+    assert_eq!(events.len(), 4);
     let linked = rows[2].record.trace_context().unwrap();
     assert_eq!(linked.trace_id, second.trace_id());
     assert_eq!(linked.span_id, second.span_id());
@@ -170,7 +170,7 @@ fn tracing_summaries_never_inherit_the_span_active_at_close() {
         events[2].context.get("span_id"),
         Some(second.span_id().to_string().as_str())
     );
-    for index in [0, 1, 3, 4] {
+    for index in [0, 1, 3] {
         assert_eq!(events[index].name, "span");
         assert!(!events[index].source.contains_key("instrumentation"));
         assert!(events[index].context.is_empty());
@@ -385,7 +385,6 @@ fn never_entered_span_uses_its_own_dispatch_and_late_parent_on_another_thread() 
     let parent = tracer.start("source");
     let remote = parent.span_context().clone();
     let work = tracing::subscriber::with_default(subscriber, || {
-        let _scope = app.bind();
         let span = tracing::info_span!(parent: None, "pending");
         span.set_parent(Context::new().with_remote_span_context(remote.clone()))
             .unwrap();
@@ -393,7 +392,9 @@ fn never_entered_span_uses_its_own_dispatch_and_late_parent_on_another_thread() 
     });
     std::thread::spawn(move || {
         tracer.in_span("worker", |cx| {
+            let _scope = app.scope().with("file_id", "F42").enter();
             drop(work);
+            assert_eq!(Scope::current().get("file_id"), Some("F42"));
             assert_eq!(
                 Context::current().span().span_context(),
                 cx.span().span_context()
@@ -407,6 +408,7 @@ fn never_entered_span_uses_its_own_dispatch_and_late_parent_on_another_thread() 
     let finished = spans.get_finished_spans().unwrap();
     let work = finished.iter().find(|span| span.name == "pending").unwrap();
     assert_eq!(work.parent_span_id, remote.span_id());
+    assert_eq!(event.context.get("file_id"), Some("F42"));
     assert_eq!(
         event.context.get("trace_id").unwrap(),
         remote.trace_id().to_string()

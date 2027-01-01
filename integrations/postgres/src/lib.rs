@@ -168,15 +168,12 @@ impl Sink for PostgresSink {
 }
 
 fn has_nul(value: &Value) -> bool {
-    if let Some(text) = value.as_str() {
-        return text.contains('\0');
+    match value {
+        Value::String(s) => s.as_str().contains('\0'),
+        Value::Array(items) => items.iter().any(has_nul),
+        Value::Object(fields) => fields.iter().any(|(k, v)| k.contains('\0') || has_nul(v)),
+        _ => false,
     }
-    if let Some(items) = value.as_array() {
-        return items.iter().any(has_nul);
-    }
-    value
-        .as_object()
-        .is_some_and(|mut fields| fields.any(|(key, v)| key.contains('\0') || has_nul(v)))
 }
 
 fn insert_sql(table: &str) -> io::Result<Arc<str>> {
