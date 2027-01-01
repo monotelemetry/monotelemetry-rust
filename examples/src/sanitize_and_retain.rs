@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use monotelemetry::Context;
 use monotelemetry::Emitter;
-use monotelemetry::Scope;
 use monotelemetry::Sink;
 use monotelemetry::sink::FilterSink;
 use monotelemetry::sink::JsonSink;
@@ -43,7 +43,7 @@ async fn main() {
         .build();
     emitter.install().unwrap();
     {
-        let _scope = Scope::current().with("order_id", "ord-42").enter();
+        let _scope = Context::current().with("order_id", "ord-42").bind();
         monotelemetry::event!("payment.retry", attempt = 2);
         monotelemetry::event!(
             "payment.finished",

@@ -108,13 +108,13 @@ impl Emitter {
     /// end of an outer binding. Drop the guard before `.await`.
     ///
     /// ```rust
-    /// # use monotelemetry::{Emitter, Scope};
+    /// # use monotelemetry::{Context, Emitter};
     /// let indexer = Emitter::builder().build();
-    /// let file = Scope::current().with("file_id", "F42").enter();
+    /// let file = Context::current().with("file_id", "F42").bind();
     /// let _output = indexer.bind();
-    /// assert_eq!(Scope::current().get("file_id"), Some("F42"));
+    /// assert_eq!(Context::current().get("file_id"), Some("F42"));
     /// drop(file);
-    /// assert_eq!(Scope::current().get("file_id"), None);
+    /// assert_eq!(Context::current().get("file_id"), None);
     /// ```
     pub fn bind(&self) -> ScopeGuard {
         dispatch::bind(self.outputs.clone())
@@ -124,13 +124,13 @@ impl Emitter {
     /// after their original guards drop.
     ///
     /// ```rust
-    /// # use monotelemetry::{Emitter, Scope};
+    /// # use monotelemetry::{Context, Emitter};
     /// let indexer = Emitter::builder().build();
     /// let saved = {
-    ///     let _file = Scope::current().with("file_id", "F42").enter();
+    ///     let _file = Context::current().with("file_id", "F42").bind();
     ///     indexer.scope()
     /// };
-    /// assert_eq!(saved.get("file_id"), Some("F42"));
+    /// assert_eq!(Context::from(&saved).get("file_id"), Some("F42"));
     /// ```
     pub fn scope(&self) -> Scope {
         dispatch::scope(self.outputs.clone())

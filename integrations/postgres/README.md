@@ -19,10 +19,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let sink = PostgresSink::new(pool.clone(), "events")?;
     let app = monotelemetry::init("uploads", sink)?;
     {
-        let _file = monotelemetry::Scope::current()
+        let _file = monotelemetry::Context::current()
             .with("project_id", "P7")
             .with("file_id", "F42")
-            .enter();
+            .bind();
         monotelemetry::event!("file.uploaded", size_bytes = 4096);
         monotelemetry::event!("file.indexed", pages = 3);
     }

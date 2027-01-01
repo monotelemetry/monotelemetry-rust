@@ -16,6 +16,7 @@ use std::env;
 use std::time::Duration;
 
 use jiff::Timestamp;
+use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry_clickhouse::ClickHouseSink;
 use monotelemetry_clickhouse::clickhouse::Client;
@@ -43,10 +44,10 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
         .sink(memory.clone())
         .sink(sink)
         .build();
-    let scope = emitter
-        .scope()
+    let scope = Context::current()
         .with("run_id", &run_id)
-        .with("user_id", "U7");
+        .with("user_id", "U7")
+        .attach(&emitter.scope());
     {
         let _scope = scope.enter();
         let stats = json!({

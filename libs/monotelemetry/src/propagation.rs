@@ -23,6 +23,7 @@ use tracecontext::TRACEPARENT;
 use tracecontext::TRACESTATE;
 pub use tracecontext::TraceContext;
 
+use crate::Context;
 use crate::Scope;
 
 /// Derives a request scope from a local base and incoming headers. Return all values
@@ -33,16 +34,20 @@ use crate::Scope;
 /// Trace headers stay separate from event fields.
 ///
 /// ```rust
+/// use monotelemetry::Context;
 /// use monotelemetry::Scope;
 /// use monotelemetry::propagation;
 ///
-/// let base = Scope::default().with("region", "eu");
+/// let base = Context::default()
+///     .with("region", "eu")
+///     .attach(&Scope::default());
 /// let request = propagation::receive(&base, |name| {
 ///     (name == "baggage").then_some("region=us,file_id=F42".as_bytes())
 /// });
-/// assert_eq!(request.get("file_id"), Some("F42"));
-/// assert_eq!(request.get("region"), Some("eu"));
-/// assert_eq!(base.get("file_id"), None);
+/// let fields = Context::from(&request);
+/// assert_eq!(fields.get("file_id"), Some("F42"));
+/// assert_eq!(fields.get("region"), Some("eu"));
+/// assert_eq!(Context::from(&base).get("file_id"), None);
 /// ```
 pub fn receive<'a, I>(base: &Scope, values: impl Fn(&'static str) -> I) -> Scope
 where
@@ -53,18 +58,20 @@ where
     let Ok(mut incoming) = Baggage::from_headers(values(BAGGAGE)) else {
         return scope;
     };
-    incoming.retain(|key, _| scope.get(key).is_none());
+    let context = Context::from(&scope);
+    incoming.retain(|key, _| !context.contains_key(key));
     if incoming.is_empty() {
         return scope;
     }
-    let mut local = Baggage::from(scope.context());
+    let mut local = Baggage::from(context);
     local.extend_from(&incoming);
-    scope.with_context(local.into())
+    Context::from(local).attach(&scope)
 }
 
 /// Returns the incoming trace for forwarding or explicit correlation.
 ///
 /// ```rust
+/// use monotelemetry::Context;
 /// use monotelemetry::Scope;
 /// use monotelemetry::propagation;
 ///
@@ -74,7 +81,7 @@ where
 /// });
 /// let trace = propagation::trace_context(&request).unwrap();
 /// assert_eq!(trace.traceparent(), parent);
-/// assert!(request.context().is_empty());
+/// assert!(Context::from(&request).is_empty());
 /// ```
 pub fn trace_context(scope: &Scope) -> Option<&TraceContext> {
     trace::get(scope)
@@ -88,10 +95,13 @@ pub fn trace_context(scope: &Scope) -> Option<&TraceContext> {
 /// injection of both. An invalid or oversized merge leaves Baggage unchanged.
 ///
 /// ```rust
+/// use monotelemetry::Context;
 /// use monotelemetry::Scope;
 /// use monotelemetry::propagation;
 ///
-/// let file = Scope::current().with("file_id", "F42");
+/// let file = Context::current()
+///     .with("file_id", "F42")
+///     .attach(&Scope::current());
 /// let mut headers = std::collections::HashMap::from([("baggage", "region=eu".to_owned())]);
 /// for (name, value) in propagation::inject(&file, |key| headers.get(key).map(String::as_bytes)) {
 ///     headers.insert(name, value.into_owned());
@@ -106,8 +116,10 @@ where
     I: IntoIterator<Item = &'a [u8]>,
 {
     let mut headers = Vec::new();
-    if let Some(value) = merge_baggage(Baggage::from(scope.context()), values(BAGGAGE).into_iter())
-    {
+    if let Some(value) = merge_baggage(
+        Baggage::from(Context::from(scope)),
+        values(BAGGAGE).into_iter(),
+    ) {
         headers.push((BAGGAGE, Cow::Owned(value)));
     }
     if let Some(trace) = trace_context(scope)

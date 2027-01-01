@@ -16,6 +16,7 @@ use baggage::Baggage;
 use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::Scope;
+use monotelemetry::ScopedExt;
 use monotelemetry::propagation;
 use monotelemetry::propagation::TraceContext;
 use monotelemetry_test::Recorder;
@@ -27,9 +28,9 @@ fn global_emitter_does_not_capture_the_installing_threads_context() {
     let app = Emitter::builder().sink(log.clone()).build();
     let request = Context::from(Baggage::from_header("user_id=U7;origin=edge;flag").unwrap());
     {
-        let _guard = Scope::current().with_context(request.clone()).enter();
+        let _guard = request.clone().bind();
         app.install().unwrap();
-        assert_eq!(Scope::current().context(), request);
+        assert_eq!(Context::current(), request);
         monotelemetry::event!("inside");
     }
     monotelemetry::event!("outside");
@@ -57,10 +58,8 @@ fn external_keys_of_the_same_types_do_not_affect_mtel_bindings() {
     let emitter = Emitter::builder().sink(output.clone()).build();
     let incoming = Baggage::from_header("user_id=U7;origin=edge;flag").unwrap();
     let _emitter = emitter.bind();
-    let _context = Scope::current()
-        .with_context(incoming.clone().into())
-        .enter();
-    let _other = OTHER_CONTEXT.bind(Scope::default().with("user_id", "external").context());
+    let _context = Context::from(incoming.clone()).bind();
+    let _other = OTHER_CONTEXT.bind(Context::default().with("user_id", "external"));
     let _disabled = OTHER_EMITTER.bind(Emitter::default());
     let _trace = OTHER_TRACE.bind(
         TraceContext::from_headers(
@@ -70,13 +69,13 @@ fn external_keys_of_the_same_types_do_not_affect_mtel_bindings() {
         .unwrap(),
     );
     {
-        let _guard = Scope::current().with("post_id", "P42").enter();
+        let _guard = Context::current().with("post_id", "P42").bind();
         assert!(propagation::trace_context(&Scope::current()).is_none());
         assert_eq!(
             OTHER_CONTEXT.get().unwrap().get("user_id"),
             Some("external")
         );
-        let baggage = Baggage::from(Scope::current().context());
+        let baggage = Baggage::from(Context::current());
         assert_eq!(
             baggage.properties("user_id"),
             incoming.properties("user_id")
@@ -86,5 +85,73 @@ fn external_keys_of_the_same_types_do_not_affect_mtel_bindings() {
     let row = output.take().pop().unwrap();
     assert_eq!(row.context.get("post_id"), Some("P42"));
     assert_eq!(row.context.get("user_id"), Some("U7"));
-    assert_eq!(Baggage::from(Scope::current().context()), incoming);
+    assert_eq!(Baggage::from(Context::current()), incoming);
+}
+
+#[test]
+fn binding_fields_leaves_live_keys_and_emitters_independent() {
+    static TENANT: Key<&str> = Key::new();
+
+    let events = Recorder::default();
+    let app = Emitter::builder().sink(events.clone()).build();
+    let _app = app.bind();
+    let _tenant = TENANT.bind("outer");
+    let inner = TENANT.bind("inner");
+    let other = Emitter::default();
+    let route = other.bind();
+    let fields = Context::current().with("file_id", "F42").bind();
+    let saved: scopes::Scope = Scope::current();
+    drop(inner);
+    drop(route);
+    assert_eq!(TENANT.get(), Some("outer"));
+    monotelemetry::event!("file.uploaded");
+    drop(fields);
+    assert!(Context::current().is_empty());
+    let records = events.take();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].context.get("file_id"), Some("F42"));
+    assert_eq!(saved.get(&TENANT), Some(&"inner"));
+    assert_eq!(Context::from(&saved), records[0].context);
+}
+
+#[tokio::test]
+async fn attaching_fields_to_a_snapshot_preserves_its_trace_emitter_and_external_keys() {
+    static TENANT: Key<&str> = Key::new();
+
+    let events = Recorder::default();
+    let app = Emitter::builder().sink(events.clone()).build();
+    let parent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    let base = propagation::receive(&app.scope().with(&TENANT, "request"), |name| match name {
+        "baggage" => Some("project_id=P7;local".as_bytes()),
+        "traceparent" => Some(parent.as_bytes()),
+        _ => None,
+    });
+    let fields = Context::from(&base).with("file_id", "F42");
+    let task = fields.attach(&base);
+    assert_eq!(Context::from(&base).get("file_id"), None);
+    assert!(Context::from(&Context::default().attach(&base)).is_empty());
+    tokio::spawn(
+        async move {
+            tokio::task::yield_now().await;
+            assert_eq!(TENANT.get(), Some("request"));
+            assert_eq!(
+                propagation::trace_context(&Scope::current())
+                    .unwrap()
+                    .traceparent(),
+                parent
+            );
+            monotelemetry::event!("file.indexed");
+        }
+        .in_scope(task),
+    )
+    .await
+    .unwrap();
+    assert!(TENANT.get().is_none());
+    assert!(Context::current().is_empty());
+    let record = events.take().pop().unwrap();
+    assert_eq!(record.context.get("file_id"), Some("F42"));
+    assert_eq!(
+        Baggage::from(record.context).to_header().unwrap(),
+        "project_id=P7;local,file_id=F42"
+    );
 }

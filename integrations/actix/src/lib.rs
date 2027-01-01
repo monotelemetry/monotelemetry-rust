@@ -59,22 +59,25 @@ pub fn server() -> Propagator {
 /// ```
 #[derive(Clone, Default)]
 pub struct Propagator {
-    local: Scope,
+    local: Option<Scope>,
 }
 
 #[cfg(feature = "actix-web")]
 impl Propagator {
-    /// Sets the base scope for inbound requests. The default is empty. Its local context values
-    /// take precedence over incoming fields.
+    /// Sets a complete base scope for inbound requests. Its local context values take precedence
+    /// over incoming fields. By default, requests start with fresh IDs and keep other bindings.
     ///
     /// ```rust
+    /// use monotelemetry::Context;
     /// use monotelemetry::Scope;
     ///
-    /// let base = Scope::default().with("region", "eu");
+    /// let base = Context::default()
+    ///     .with("region", "eu")
+    ///     .attach(&Scope::default());
     /// let middleware = monotelemetry_actix::server().with_scope(base);
     /// ```
     pub fn with_scope(mut self, scope: Scope) -> Self {
-        self.local = scope;
+        self.local = Some(scope);
         self
     }
 }

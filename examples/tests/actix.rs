@@ -19,6 +19,7 @@ use actix_web::App;
 use actix_web::HttpResponse;
 use actix_web::HttpServer;
 use actix_web::web;
+use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
@@ -51,19 +52,18 @@ async fn concurrent_actix_requests_reach_the_otlp_receiver() {
         App::new()
             .wrap(
                 monotelemetry_actix::server().with_scope(
-                    emitter
-                        .scope()
+                    Context::current()
                         .with("tenant_id", "verified")
-                        .with("service", "context"),
+                        .with("service", "context")
+                        .attach(&emitter.scope()),
                 ),
             )
             .route(
                 "/notify",
                 web::post().to(|| async {
                     tokio::task::yield_now().await;
-                    let scope = Scope::current();
                     event!("notification.sent", service = "body", mentions = 2);
-                    scope.get("user_id").unwrap().to_owned()
+                    Context::current().get("user_id").unwrap().to_owned()
                 }),
             )
             .route(
@@ -101,16 +101,17 @@ async fn concurrent_actix_requests_reach_the_otlp_receiver() {
             assert_eq!(res.body().await.unwrap(), user);
         }
         .in_scope(
-            Scope::current()
+            Context::current()
                 .with("tenant_id", "untrusted")
                 .with("project_id", "p1")
                 .with("app", "overridden")
                 .with("user_id", user)
-                .with("post_id", "P42, 中文"),
+                .with("post_id", "P42, 中文")
+                .attach(&Scope::current()),
         )
     };
     tokio::join!(send("U7"), send("U8"));
-    assert!(Scope::current().get("user_id").is_none());
+    assert!(Context::current().get("user_id").is_none());
     tokio::task::spawn_blocking(move || {
         provider.force_flush().unwrap();
         provider.shutdown().unwrap();
@@ -226,6 +227,6 @@ async fn streaming_and_cancelled_responses_keep_the_request_scope() {
             assert_eq!(record.context.get("user_id"), Some(user));
             assert_eq!(record.context.get("trace_id"), Some(&parent[3..35]));
         }
-        assert!(Scope::current().get("user_id").is_none());
+        assert!(Context::current().get("user_id").is_none());
     }
 }

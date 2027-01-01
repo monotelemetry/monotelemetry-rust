@@ -29,15 +29,15 @@ cargo add monotelemetry
 ```
 
 ```rust
-use monotelemetry::Scope;
+use monotelemetry::Context;
 use monotelemetry::sink::TerminalSink;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     monotelemetry::init("uploads", TerminalSink::new())?;
-    let _file = Scope::current()
+    let _file = Context::current()
         .with("project_id", "P7")
         .with("file_id", "F42")
-        .enter();
+        .bind();
 
     monotelemetry::event!("file.uploaded", size_bytes = 4096);
     monotelemetry::event!("file.indexed", pages = 3);
@@ -62,7 +62,7 @@ cargo add tokio --features macros,rt
 ```
 
 ```rust
-use monotelemetry::{Scope, ScopedExt};
+use monotelemetry::{Context, Scope, ScopedExt};
 use monotelemetry::sink::TerminalSink;
 
 async fn index() {
@@ -72,9 +72,10 @@ async fn index() {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     monotelemetry::init("uploads", TerminalSink::new())?;
-    let file = Scope::current()
+    let file = Context::current()
         .with("project_id", "P7")
-        .with("file_id", "F42");
+        .with("file_id", "F42")
+        .attach(&Scope::current());
     async {
         monotelemetry::event!("file.uploaded", size_bytes = 4096);
         tokio::spawn(index().in_current_scope()).await

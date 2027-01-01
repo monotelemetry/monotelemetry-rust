@@ -29,7 +29,6 @@ use jiff::Timestamp;
 use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::Event;
-use monotelemetry::Scope;
 use monotelemetry::Sink;
 use monotelemetry::event::Body;
 use monotelemetry::event::capture;
@@ -112,10 +111,9 @@ async fn binds_the_table_and_typed_events_in_one_insert() {
         ]
         .into_iter()
         .collect(),
-        context: Scope::default()
+        context: Context::default()
             .with("user_id", "U7")
-            .with("post_id", "P42")
-            .context(),
+            .with("post_id", "P42"),
         body: Body::from([("mentions", 3.into()), ("nested", capture(&nested))]),
     });
     sink.clone().emit(event());

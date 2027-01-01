@@ -15,6 +15,7 @@
 use std::time::Instant;
 
 use baggage::Baggage;
+use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
@@ -35,10 +36,10 @@ async fn main() {
         .sink(output.clone())
         .build();
 
-    let request = gateway
-        .scope()
+    let request = Context::current()
         .with("query_id", "q42")
-        .with("session_id", "s7");
+        .with("session_id", "s7")
+        .attach(&gateway.scope());
     execute(worker.scope()).in_scope(request).await;
 
     let events = output.take();
@@ -55,11 +56,9 @@ async fn main() {
 async fn execute(worker: Scope) {
     let start = Instant::now();
     monotelemetry::event!("query.started");
-    let outgoing = Baggage::from(Scope::current().context())
-        .to_header()
-        .unwrap();
+    let outgoing = Baggage::from(Context::current()).to_header().unwrap();
     let incoming = Baggage::from_header(outgoing).unwrap();
-    let remote = worker.with_context(incoming.into());
+    let remote = Context::from(incoming).attach(&worker);
     let result = tokio::spawn(read_partition().in_scope(remote)).await;
     let outcome = if result.is_ok() { "ok" } else { "failed" };
     monotelemetry::event!(
@@ -71,7 +70,7 @@ async fn execute(worker: Scope) {
 
 async fn read_partition() {
     tokio::task::yield_now().await;
-    let _partition = Scope::current().with("partition_id", "scan-7").enter();
+    let _partition = Context::current().with("partition_id", "scan-7").bind();
     let rows = 1024;
     let read_bytes = 8192;
     monotelemetry::event!("partition.read", rows, read_bytes);

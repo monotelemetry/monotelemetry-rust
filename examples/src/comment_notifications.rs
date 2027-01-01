@@ -19,6 +19,7 @@ use axum::http::Request;
 use axum::routing::post;
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
+use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
@@ -55,10 +56,11 @@ async fn main() -> Result<(), tower::BoxError> {
         .layer(monotelemetry_tower::client_layer())
         .buffer(16)
         .service(Client::builder(TokioExecutor::new()).build_http::<Body>());
-    let comment = Scope::current()
+    let comment = Context::current()
         .with("user_id", "U7")
         .with("post_id", "P42")
-        .with("comment_id", "C9");
+        .with("comment_id", "C9")
+        .attach(&Scope::current());
     let recipients = ["U2", "U5"];
     async {
         monotelemetry::event!(
@@ -86,7 +88,7 @@ async fn main() -> Result<(), tower::BoxError> {
     for (event, recipient_id) in events.iter().zip(recipients) {
         assert_eq!(event.name, "notification.sent");
         assert_eq!(event.source.get("service").unwrap(), "notifications");
-        assert_eq!(event.context, comment.context());
+        assert_eq!(event.context, Context::from(&comment));
         assert_eq!(event.body.len(), 1);
         assert_eq!(event.body.get("recipient_id").unwrap(), recipient_id);
     }

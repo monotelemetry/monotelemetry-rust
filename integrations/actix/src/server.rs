@@ -27,6 +27,7 @@ use actix_web::dev::ServiceRequest;
 use actix_web::dev::ServiceResponse;
 use actix_web::dev::Transform;
 use actix_web::web::Bytes;
+use monotelemetry::Context as EventContext;
 use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
 use monotelemetry::propagation;
@@ -81,7 +82,12 @@ where
     fn call(&self, req: ServiceRequest) -> Self::Future {
         let headers = req.headers();
         let values = |name: &'static str| headers.get_all(name).map(|v| v.as_bytes());
-        let scope = propagation::receive(&self.propagator.local, values);
+        let base = self
+            .propagator
+            .local
+            .clone()
+            .unwrap_or_else(|| EventContext::default().attach(&Scope::current()));
+        let scope = propagation::receive(&base, values);
         let _guard = scope.enter();
         ActixResponseFuture {
             inner: self.inner.call(req).in_scope(scope.clone()),

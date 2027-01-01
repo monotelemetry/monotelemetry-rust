@@ -14,13 +14,11 @@
 
 use baggage::Baggage;
 use monotelemetry_core::Context;
-use monotelemetry_core::Scope;
 
 #[test]
 fn context_ignores_empty_keys_and_preserves_empty_values_and_properties() {
-    let local = Scope::default().with("region", "");
-    let expected = local.context();
-    assert_eq!(local.with("", "ignored").context(), expected);
+    let expected = Context::default().with("region", "");
+    assert_eq!(expected.clone().with("", "ignored"), expected);
 
     let baggage = Baggage::from_header("region=;local").unwrap();
     let context = Context::from(baggage.clone().with("", "ignored"));
@@ -36,11 +34,11 @@ fn editing_context_only_clears_properties_of_the_affected_members() {
             .unwrap();
     let original = Context::from(input.clone());
     let mut edited = original.clone();
-    assert_eq!(edited.insert("", "ignored".into()), None);
-    assert_eq!(edited.insert("region", "us".into()).as_deref(), Some(""));
+    assert_eq!(edited.insert("", "ignored"), None);
+    assert_eq!(edited.insert("region", "us").as_deref(), Some(""));
     assert_eq!(edited.remove("user_id").as_deref(), Some("U7"));
     assert_eq!(edited.remove("user_id"), None);
-    assert_eq!(edited.insert("file_id", "".into()), None);
+    assert_eq!(edited.insert("file_id", ""), None);
     assert_eq!(edited.get("file_id"), Some(""));
     assert!(!edited.contains_key(""));
     let fields = Baggage::from(edited);
@@ -51,4 +49,23 @@ fn editing_context_only_clears_properties_of_the_affected_members() {
     );
     assert_eq!(fields.properties("user_id"), None);
     assert_eq!(Baggage::from(original), input);
+}
+
+#[test]
+fn collecting_context_matches_repeated_insertion() {
+    let fields = [
+        ("region", "eu"),
+        ("", "ignored"),
+        ("region", ""),
+        ("id", "7"),
+    ];
+    let mut expected = Context::default();
+    for (key, value) in fields {
+        expected.insert(key, value);
+    }
+    let collected: Context = fields
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .collect();
+    assert_eq!(collected, expected);
 }

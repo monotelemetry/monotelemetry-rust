@@ -15,6 +15,7 @@
 use std::env;
 
 use jiff::Timestamp;
+use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry_snowflake::SnowflakeConfig;
 use monotelemetry_snowflake::SnowflakeSink;
@@ -35,10 +36,10 @@ async fn writes_to_an_existing_table() -> Result<(), Box<dyn std::error::Error>>
         .source("service_version", "1.2.3")
         .sink(sink)
         .build();
-    let scope = emitter
-        .scope()
+    let scope = Context::current()
         .with("run_id", Timestamp::now().as_nanosecond())
-        .with("user_id", "U7");
+        .with("user_id", "U7")
+        .attach(&emitter.scope());
     {
         let _scope = scope.enter();
         monotelemetry::event!(

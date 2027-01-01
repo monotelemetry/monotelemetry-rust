@@ -20,6 +20,7 @@ use axum::body::to_bytes;
 use axum::http::Request;
 use axum::http::Response;
 use axum::routing::get;
+use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
@@ -65,11 +66,15 @@ async fn response_frames_and_cancellation_keep_the_request_scope() {
     let mut body = response.into_body().into_data_stream();
     async move {
         assert_eq!(body.next().await.unwrap().unwrap(), "first");
-        assert_eq!(Scope::current().get("comment_id"), Some("C10"));
+        assert_eq!(Context::current().get("comment_id"), Some("C10"));
         drop(body);
-        assert_eq!(Scope::current().get("comment_id"), Some("C10"));
+        assert_eq!(Context::current().get("comment_id"), Some("C10"));
     }
-    .in_scope(Scope::current().with("comment_id", "C10"))
+    .in_scope(
+        Context::current()
+            .with("comment_id", "C10")
+            .attach(&Scope::current()),
+    )
     .await;
 
     let events = events.take();
@@ -91,7 +96,7 @@ async fn client_injects_before_the_buffer_dispatches_to_a_worker() {
     let echo = service_fn(|request: Request<()>| async move {
         let stream = tokio_stream::once(()).map(|()| {
             Ok::<_, Infallible>(
-                Scope::current()
+                Context::current()
                     .get("comment_id")
                     .unwrap_or_default()
                     .to_owned(),
@@ -106,10 +111,12 @@ async fn client_injects_before_the_buffer_dispatches_to_a_worker() {
         .buffer(2)
         .service(echo);
     let call = || client.clone().oneshot(Request::new(()));
-    let scope = Scope::current().with("user_id", "U7");
+    let base = Scope::current();
+    let fields = Context::from(&base).with("user_id", "U7");
+    let comment = |id: &str| fields.clone().with("comment_id", id).attach(&base);
     let (a, b) = tokio::join!(
-        call().in_scope(scope.with("comment_id", "C9")),
-        call().in_scope(scope.with("comment_id", "C10")),
+        call().in_scope(comment("C9")),
+        call().in_scope(comment("C10")),
     );
     for (response, id) in [(a.unwrap(), "C9"), (b.unwrap(), "C10")] {
         assert_eq!(
@@ -118,7 +125,7 @@ async fn client_injects_before_the_buffer_dispatches_to_a_worker() {
         );
         let body = Body::new(response.into_body());
         assert_eq!(to_bytes(body, 64).await.unwrap(), id);
-        assert!(Scope::current().get("comment_id").is_none());
+        assert!(Context::current().get("comment_id").is_none());
     }
     assert!(!call().await.unwrap().headers().contains_key("baggage"));
 
@@ -128,7 +135,7 @@ async fn client_injects_before_the_buffer_dispatches_to_a_worker() {
         .service(echo);
     let mut request = Request::new(());
     {
-        let _scope = scope.with("comment_id", "C11").enter();
+        let _scope = comment("C11").enter();
         monotelemetry_tower::inject_request(&mut request);
     }
     assert_eq!(

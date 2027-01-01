@@ -16,6 +16,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
@@ -93,12 +94,15 @@ impl Health for HealthService {
 #[tokio::test]
 async fn grpc_isolates_concurrent_calls_and_reuses_the_channel() {
     let output = Recorder::default();
-    let local = Emitter::builder()
-        .source("service", "health")
-        .sink(output.clone())
-        .build()
-        .scope()
-        .with("tenant_id", "local");
+    let local = {
+        let emitter = Emitter::builder()
+            .source("service", "health")
+            .sink(output.clone())
+            .build();
+        Context::current()
+            .with("tenant_id", "local")
+            .attach(&emitter.scope())
+    };
     let server_layer = monotelemetry_tower::server_layer().with_scope(local);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint =
@@ -128,10 +132,12 @@ async fn grpc_isolates_concurrent_calls_and_reuses_the_channel() {
             }
         }
     };
-    let parent = Scope::current()
+    let base = Scope::current();
+    let fields = Context::from(&base)
         .with("project_id", "p1")
         .with("user_id", "U7")
         .with("tenant_id", "remote");
+    let request_scope = |id: &str| fields.clone().with("request_id", id).attach(&base);
     let mut waiting = client.clone();
     let pending = tokio::spawn(
         async move {
@@ -141,14 +147,14 @@ async fn grpc_isolates_concurrent_calls_and_reuses_the_channel() {
                 })
                 .await
         }
-        .in_scope(parent.with("request_id", "in-flight")),
+        .in_scope(request_scope("in-flight")),
     );
     timeout(Duration::from_secs(5), service.started.notified())
         .await
         .unwrap();
     tokio::join!(
-        check("a").in_scope(parent.with("request_id", "a,1")),
-        check("b").in_scope(parent.with("request_id", "b=2")),
+        check("a").in_scope(request_scope("a,1")),
+        check("b").in_scope(request_scope("b=2")),
     );
     pending.abort();
     assert!(pending.await.unwrap_err().is_cancelled());
@@ -177,7 +183,7 @@ async fn grpc_isolates_concurrent_calls_and_reuses_the_channel() {
     let mut client = client;
     let mut updates = client
         .watch(HealthCheckRequest::default())
-        .in_scope(parent.with("request_id", "C9"))
+        .in_scope(request_scope("C9"))
         .await
         .unwrap()
         .into_inner();

@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
@@ -29,7 +30,8 @@ async fn global_emitter_is_only_used_outside_explicit_scopes() {
         .sink(FilterSink::by_name(local.clone(), |name| name == "setup"))
         .build();
     let app = {
-        let _scope = scoped.scope().with("request_id", "setup").enter();
+        let _emitter = scoped.bind();
+        let _scope = Context::current().with("request_id", "setup").bind();
         let app = monotelemetry::init("api", global.clone()).unwrap();
         assert_eq!(scoped.install(), Err(SetGlobalEmitterError));
         monotelemetry::event!("excluded.by.local");
@@ -50,7 +52,9 @@ async fn global_emitter_is_only_used_outside_explicit_scopes() {
         assert!(!evaluated);
     }
     monotelemetry::event!("startup");
-    let request = Scope::current().with("request_id", "q42");
+    let request = Context::current()
+        .with("request_id", "q42")
+        .attach(&Scope::current());
     async {
         tokio::spawn(async { monotelemetry::event!("background") })
             .await

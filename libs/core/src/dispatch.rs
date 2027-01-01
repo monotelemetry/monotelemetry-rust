@@ -141,13 +141,15 @@ pub fn bind(emitter: Arc<dyn Dispatch>) -> ScopeGuard {
 ///
 /// ```rust
 /// # use std::sync::Arc;
-/// # use monotelemetry_core::{Scope, dispatch::{self, Dispatch}};
+/// # use monotelemetry_core::{Context, Scope, dispatch::{self, Dispatch}};
 /// fn request(app: Arc<dyn Dispatch>) -> Scope {
-///     dispatch::scope(app).with("file_id", "F42")
+///     Context::current()
+///         .with("file_id", "F42")
+///         .attach(&dispatch::scope(app))
 /// }
 /// ```
 pub fn scope(emitter: Arc<dyn Dispatch>) -> Scope {
-    Scope(scopes::Scope::current().with(&LOCAL, emitter))
+    Scope::current().with(&LOCAL, emitter)
 }
 
 /// Suppresses recursive events while a synchronous callback runs.
@@ -191,7 +193,7 @@ pub fn emit(scope: &Scope, name: &'static str, body: impl FnOnce() -> Body) {
 /// }
 /// ```
 pub fn prepare<'a>(scope: &'a Scope, name: &'static str) -> Option<PendingEvent<'a>> {
-    let dispatch = scope.0.get(&LOCAL).or_else(|| GLOBAL.get())?;
+    let dispatch = scope.get(&LOCAL).or_else(|| GLOBAL.get())?;
     PendingEvent::new(scope, name, dispatch.as_ref())
 }
 
@@ -278,7 +280,7 @@ impl<'a> PendingEvent<'a> {
         let _scope = self.scope.enter();
         let mut source = self.dispatch.source().clone();
         source.set_defaults(component, location);
-        let mut context = self.scope.context();
+        let mut context = Context::from(self.scope);
         let event = Event {
             time: match SystemTime::now().duration_since(SystemTime::UNIX_EPOCH) {
                 Ok(elapsed) => i64::try_from(elapsed.as_nanos()).unwrap_or(i64::MAX),

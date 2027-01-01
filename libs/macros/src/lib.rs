@@ -81,13 +81,13 @@ fn parse_fields(input: ParseStream) -> Result<Punctuated<(LitStr, Expr), Token![
 /// the name, body expressions are skipped. Keep side effects outside the macro.
 ///
 /// ```rust
+/// use monotelemetry::Context;
 /// use monotelemetry::Emitter;
-/// use monotelemetry::Scope;
 /// use monotelemetry::event;
 /// use monotelemetry::sink::TerminalSink;
 ///
 /// monotelemetry::init("uploads", TerminalSink::new())?;
-/// let _file = Scope::current().with("file_id", "F42").enter();
+/// let _file = Context::current().with("file_id", "F42").bind();
 /// let size_bytes = 4096;
 /// event!("file.uploaded", size_bytes, content_type = "pdf", pages = 3);
 ///

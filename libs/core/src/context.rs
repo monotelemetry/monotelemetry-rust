@@ -16,7 +16,12 @@ use std::borrow::Cow;
 use std::fmt;
 
 use baggage::Baggage;
+use scopes::Key;
+use scopes::Scope;
+use scopes::ScopeGuard;
 use serde::Serialize;
+
+static CONTEXT: Key<Context> = Key::new();
 
 /// Shared string fields that related events inherit. A field added here can also travel to other
 /// services through installed middleware.
@@ -24,9 +29,9 @@ use serde::Serialize;
 /// ```rust
 /// # use monotelemetry_core::Context;
 /// let mut project = Context::default();
-/// project.insert("project_id", "P7".into());
+/// project.insert("project_id", "P7");
 /// let mut file = project.clone();
-/// file.insert("file_id", "F42".into());
+/// file.insert("file_id", "F42");
 /// assert_eq!(file.get("project_id"), Some("P7"));
 /// assert_eq!(project.get("file_id"), None);
 /// ```
@@ -35,7 +40,62 @@ use serde::Serialize;
 pub struct Context(Baggage);
 
 impl Context {
-    pub(crate) fn with(self, key: impl AsRef<str>, value: impl fmt::Display) -> Self {
+    /// Copies the active shared fields, including their Baggage properties.
+    ///
+    /// ```rust
+    /// use monotelemetry_core::Context;
+    /// let _file = Context::current().with("file_id", "F42").bind();
+    /// assert_eq!(Context::current().get("file_id"), Some("F42"));
+    /// ```
+    pub fn current() -> Self {
+        CONTEXT.get().unwrap_or_default()
+    }
+
+    /// Replaces the shared fields until the guard drops. The local emitter, incoming
+    /// trace and other scope bindings stay independent. Drop the guard before awaiting.
+    ///
+    /// ```rust
+    /// use monotelemetry_core::Context;
+    /// let _project = Context::current().with("project_id", "P7").bind();
+    /// {
+    ///     let _file = Context::current().with("file_id", "F42").bind();
+    ///     assert_eq!(Context::current().get("project_id"), Some("P7"));
+    /// }
+    /// assert_eq!(Context::current().get("file_id"), None);
+    /// ```
+    pub fn bind(self) -> ScopeGuard {
+        CONTEXT.bind(self)
+    }
+
+    /// Returns a snapshot with these fields replacing the base context. Use
+    /// `Context::from(&base)` to inherit the base fields before adding your own.
+    ///
+    /// ```rust
+    /// use monotelemetry_core::Context;
+    /// use monotelemetry_core::Scope;
+    /// use monotelemetry_core::ScopedExt;
+    /// let base = Scope::current();
+    /// let file = Context::from(&base).with("file_id", "F42").attach(&base);
+    /// let work = async { assert_eq!(Context::current().get("file_id"), Some("F42")) };
+    /// let task = work.in_scope(file);
+    /// ```
+    pub fn attach(self, base: &Scope) -> Scope {
+        if self.is_empty() {
+            return base.without(&CONTEXT);
+        }
+        base.with(&CONTEXT, self)
+    }
+
+    /// Adds or replaces a field using its `Display` representation. Empty keys are ignored.
+    /// Replacing a field clears its Baggage properties.
+    ///
+    /// ```rust
+    /// use monotelemetry_core::Context;
+    /// let file = Context::current().with("file_id", 42);
+    /// assert_eq!(file.get("file_id"), Some("42"));
+    /// ```
+    #[must_use = "Use the returned context to keep the field."]
+    pub fn with(self, key: impl AsRef<str>, value: impl fmt::Display) -> Self {
         if key.as_ref().is_empty() {
             return self;
         }
@@ -47,7 +107,7 @@ impl Context {
     /// ```rust
     /// # use monotelemetry_core::Context;
     /// let mut ids = Context::default();
-    /// ids.insert("region", "".into());
+    /// ids.insert("region", "");
     /// assert_eq!(ids.get("region"), Some(""));
     /// assert_eq!(ids.get("Region"), None);
     /// ```
@@ -60,7 +120,7 @@ impl Context {
     /// ```rust
     /// # use monotelemetry_core::Context;
     /// let mut ids = Context::default();
-    /// ids.insert("region", "".into());
+    /// ids.insert("region", "");
     /// assert!(ids.contains_key("region"));
     /// ```
     pub fn contains_key(&self, key: &str) -> bool {
@@ -73,15 +133,15 @@ impl Context {
     /// ```rust
     /// # use monotelemetry_core::Context;
     /// let mut ids = Context::default();
-    /// ids.insert("file_id", "F42".into());
-    /// let old = ids.insert("file_id", "F43".into());
+    /// ids.insert("file_id", "F42");
+    /// let old = ids.insert("file_id", "F43");
     /// assert_eq!(old.as_deref(), Some("F42"));
     /// assert_eq!(ids.get("file_id"), Some("F43"));
     /// ```
     pub fn insert(
         &mut self,
         key: impl Into<Cow<'static, str>>,
-        value: Cow<'static, str>,
+        value: impl Into<Cow<'static, str>>,
     ) -> Option<Cow<'static, str>> {
         let key = key.into();
         if key.is_empty() {
@@ -95,7 +155,7 @@ impl Context {
     /// ```rust
     /// # use monotelemetry_core::Context;
     /// let mut ids = Context::default();
-    /// ids.insert("user_id", "U7".into());
+    /// ids.insert("user_id", "U7");
     /// assert_eq!(ids.remove("user_id").as_deref(), Some("U7"));
     /// assert!(ids.is_empty());
     /// ```
@@ -108,7 +168,7 @@ impl Context {
     /// ```rust
     /// # use monotelemetry_core::Context;
     /// let mut ids = Context::default();
-    /// ids.insert("user_id", "U7".into());
+    /// ids.insert("user_id", "U7");
     /// ids.retain(|name, _| name != "user_id");
     /// assert!(ids.is_empty());
     /// ```
@@ -121,8 +181,8 @@ impl Context {
     /// ```rust
     /// # use monotelemetry_core::Context;
     /// let mut ids = Context::default();
-    /// ids.insert("file_id", "F42".into());
-    /// ids.insert("file_id", "F43".into());
+    /// ids.insert("file_id", "F42");
+    /// ids.insert("file_id", "F43");
     /// assert_eq!(ids.len(), 1);
     /// ```
     pub fn len(&self) -> usize {
@@ -144,7 +204,7 @@ impl Context {
     /// ```rust
     /// # use monotelemetry_core::Context;
     /// let mut ids = Context::default();
-    /// ids.insert("file_id", "F42".into());
+    /// ids.insert("file_id", "F42");
     /// assert_eq!(ids.iter().next(), Some(("file_id", "F42")));
     /// ```
     #[expect(
@@ -172,6 +232,22 @@ impl PartialEq for Context {
 }
 
 impl Eq for Context {}
+
+impl<K, V> FromIterator<(K, V)> for Context
+where
+    K: Into<Cow<'static, str>>,
+    V: Into<Cow<'static, str>>,
+{
+    fn from_iter<T: IntoIterator<Item = (K, V)>>(pairs: T) -> Self {
+        Self::from(Baggage::from_iter(pairs))
+    }
+}
+
+impl From<&Scope> for Context {
+    fn from(scope: &Scope) -> Self {
+        scope.get(&CONTEXT).cloned().unwrap_or_default()
+    }
+}
 
 impl From<Baggage> for Context {
     fn from(mut value: Baggage) -> Self {

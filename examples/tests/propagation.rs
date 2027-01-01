@@ -21,6 +21,7 @@ use std::task::Poll;
 use baggage::Baggage;
 use http::Request;
 use http::Response;
+use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
@@ -57,7 +58,7 @@ async fn receive(local: Scope, baggage: &[&[u8]]) -> Scope {
 async fn extraction_preserves_local_properties_and_treats_trace_names_as_ordinary_keys() {
     let local = Baggage::from_header("tenant=verified;local").unwrap();
     let scope = receive(
-        Scope::default().with_context(local.clone().into()),
+        Context::from(local.clone()).attach(&Scope::default()),
         &[
             b"tenant=supplied;remote,region=east,traceparent=a,tracestate=b",
             b"region=west;preferred,trace_id=c,span_id=d,trace_flags=e",
@@ -78,13 +79,15 @@ async fn extraction_preserves_local_properties_and_treats_trace_names_as_ordinar
 
 #[tokio::test]
 async fn oversized_baggage_leaves_local_fields_and_trace_propagation_independent() {
-    let local = Scope::default().with("region", "west");
+    let local = Context::default()
+        .with("region", "west")
+        .attach(&Scope::default());
     let remaining = "x=1,".repeat(62) + "k=v";
     let first = b"start=ok";
     let full = receive(local.clone(), &[first, remaining.as_bytes()]).await;
-    assert_eq!(full.get("k"), Some("v"));
+    assert_eq!(Context::from(&full).get("k"), Some("v"));
     let oversized = receive(local.clone(), &[first, remaining.as_bytes(), b"x=x"]).await;
-    assert_eq!(oversized.context(), local.context());
+    assert_eq!(Context::from(&oversized), Context::from(&local));
     {
         let _guard = oversized.enter();
         let existing = "a=1,".repeat(baggage::MAX_MEMBERS) + "b=2";
@@ -99,11 +102,11 @@ async fn oversized_baggage_leaves_local_fields_and_trace_propagation_independent
     }
     let tail = format!("x={}", "a".repeat(baggage::MAX_BYTES - first.len() - 3));
     let full = receive(local.clone(), &[first, tail.as_bytes()]).await;
-    assert_eq!(full.get("start"), Some("ok"));
+    assert_eq!(Context::from(&full).get("start"), Some("ok"));
     let oversized = receive(local.clone(), &[first, format!("{tail}x").as_bytes()]).await;
-    assert_eq!(oversized.context(), local.context());
+    assert_eq!(Context::from(&oversized), Context::from(&local));
     let malformed = receive(local, &[b"bad=\xff,ok=yes"]).await;
-    assert_eq!(malformed.get("ok"), Some("yes"));
+    assert_eq!(Context::from(&malformed).get("ok"), Some("yes"));
 }
 
 #[tokio::test]
@@ -121,8 +124,8 @@ async fn request_scope_carries_baggage_properties_and_trace_separately() {
     .await;
     let task = {
         let _guard = request.enter();
-        assert_eq!(Scope::current().get("post_id"), Some("P42"));
-        let _user = Scope::current().with("user_id", "U7").enter();
+        assert_eq!(Context::current().get("post_id"), Some("P42"));
+        let _user = Context::current().with("user_id", "U7").bind();
         async {
             monotelemetry::event!("comment.posted");
             let scope = Scope::current();
@@ -151,7 +154,7 @@ async fn request_scope_carries_baggage_properties_and_trace_separately() {
     assert_eq!(raw[0].context.get("traceparent"), Some("local"));
     assert_eq!(enriched[0].context.get("trace_id"), Some("custom"));
     assert_eq!(enriched[0].context.get("post_id"), Some("P42"));
-    assert!(Scope::current().context().is_empty());
+    assert!(Context::current().is_empty());
     assert!(propagation::trace_context(&Scope::current()).is_none());
 }
 
@@ -173,7 +176,7 @@ fn trace_id_sink_reads_the_explicit_event_scope() {
     dispatch::emit(&remote, "other", Body::default);
     dispatch::emit(&base, "local", Body::default);
     {
-        let _inner = Scope::current().with("trace_id", "").enter();
+        let _inner = Context::current().with("trace_id", "").bind();
         monotelemetry::event!("explicit");
     }
     monotelemetry::event!("current");
@@ -196,9 +199,10 @@ async fn cancellation_runs_cleanup_in_the_original_scope() {
     let app = Emitter::builder()
         .sink(TraceIdSink::new(output.clone()))
         .build();
-    let inner = propagation::receive(&app.scope().with("id", "inner"), |name| {
-        (name == "traceparent").then_some(PARENT.as_bytes())
-    });
+    let inner = propagation::receive(
+        &Context::current().with("id", "inner").attach(&app.scope()),
+        |name| (name == "traceparent").then_some(PARENT.as_bytes()),
+    );
     let mut child = Box::pin(
         async {
             let _guard = Cleanup;
@@ -211,12 +215,12 @@ async fn cancellation_runs_cleanup_in_the_original_scope() {
         Poll::Ready(())
     })
     .await;
-    let _outer = Scope::current().with("id", "outer").enter();
+    let _outer = Context::current().with("id", "outer").bind();
     drop(child);
     let events = output.take();
     assert_eq!(events[0].context.get("id"), Some("inner"));
     assert_eq!(events[0].context.get("trace_id"), Some(&PARENT[3..35]));
-    assert_eq!(Scope::current().get("id"), Some("outer"));
+    assert_eq!(Context::current().get("id"), Some("outer"));
 }
 
 #[tokio::test]
@@ -228,12 +232,12 @@ async fn captured_and_ambient_routes_are_independent() {
         .sink(TraceIdSink::new(right.clone()))
         .build();
     let saved = receive(a.scope(), &[b"project_id=P7"]).await;
-    let _another = Scope::current().with("project_id", "other").enter();
-    assert_eq!(b.scope().get("project_id"), Some("other"));
+    let _another = Context::current().with("project_id", "other").bind();
+    assert_eq!(Context::from(&b.scope()).get("project_id"), Some("other"));
     let routed = {
         let _guard = saved.enter();
-        let child = b.scope().with("file_id", "F42");
-        assert_eq!(child.get("project_id"), Some("P7"));
+        let child = Context::current().with("file_id", "F42").attach(&b.scope());
+        assert_eq!(Context::from(&child).get("project_id"), Some("P7"));
         {
             let _b = b.bind();
             monotelemetry::event!("bound");
@@ -245,7 +249,7 @@ async fn captured_and_ambient_routes_are_independent() {
     tokio::spawn(async { monotelemetry::event!("in_task") }.in_scope(routed))
         .await
         .unwrap();
-    assert_eq!(Scope::current().get("project_id"), Some("other"));
+    assert_eq!(Context::current().get("project_id"), Some("other"));
     let original = left.take();
     let routed = right.take();
     assert_eq!(original.len(), 1);
@@ -261,11 +265,16 @@ async fn captured_and_ambient_routes_are_independent() {
 
 #[test]
 fn missing_or_invalid_parent_clears_the_trace_but_keeps_the_request_fields() {
-    let base = propagation::receive(&Scope::default().with("region", "eu"), |name| match name {
-        "traceparent" => Some(PARENT.as_bytes()),
-        "tracestate" => Some("vendor=old".as_bytes()),
-        _ => None,
-    });
+    let base = propagation::receive(
+        &Context::default()
+            .with("region", "eu")
+            .attach(&Scope::default()),
+        |name| match name {
+            "traceparent" => Some(PARENT.as_bytes()),
+            "tracestate" => Some("vendor=old".as_bytes()),
+            _ => None,
+        },
+    );
     for parent in [None, Some("bad".as_bytes())] {
         let request = propagation::receive(&base, |name| match name {
             "traceparent" => parent,

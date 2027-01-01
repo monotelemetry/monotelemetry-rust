@@ -17,6 +17,7 @@ use std::borrow::Cow;
 use log::Level;
 use log::Log as _;
 use log::kv;
+use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::Event;
 use monotelemetry::Sink;
@@ -65,7 +66,8 @@ fn typed_records_respect_native_severity_name_and_context() {
     let translator = log::logger();
     assert!(!translator.enabled(record.metadata()));
     {
-        let _scope = emitter.scope().with("request_id", "req-42").enter();
+        let _emitter = emitter.bind();
+        let _scope = Context::current().with("request_id", "req-42").bind();
         assert!(translator.enabled(record.metadata()));
         translator.log(&record);
         assert!(log::log_enabled!(target: "db::query", Level::Trace));

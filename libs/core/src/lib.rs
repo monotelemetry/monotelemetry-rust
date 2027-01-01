@@ -17,6 +17,7 @@
 #![forbid(unsafe_code)]
 #![doc = include_str!("../README.md")]
 
+pub use scopes::Scope;
 pub use scopes::ScopedExt;
 
 pub mod dispatch;
@@ -41,9 +42,6 @@ pub mod scope {
     pub use scopes::ScopeGuard;
     pub use scopes::Scoped;
 }
-
-mod bindings;
-pub use self::bindings::Scope;
 
 mod context;
 pub use self::context::Context;

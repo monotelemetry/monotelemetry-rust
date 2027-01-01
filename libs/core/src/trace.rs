@@ -29,7 +29,7 @@ static REMOTE: Key<TraceContext> = Key::new();
 /// assert!(trace::get(&Scope::default()).is_none());
 /// ```
 pub fn get(scope: &Scope) -> Option<&TraceContext> {
-    scope.0.get(&REMOTE)
+    scope.get(&REMOTE)
 }
 
 /// Derives a scope with the incoming trace replaced or cleared. Other bindings stay intact.
@@ -46,7 +46,7 @@ pub fn get(scope: &Scope) -> Option<&TraceContext> {
 /// ```
 pub fn with(base: &Scope, incoming: Option<TraceContext>) -> Scope {
     match incoming {
-        Some(trace) => Scope(base.0.with(&REMOTE, trace)),
-        None => Scope(base.0.without(&REMOTE)),
+        Some(trace) => base.with(&REMOTE, trace),
+        None => base.without(&REMOTE),
     }
 }

@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use log::Log as _;
+use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::sink::FilterSink;
 use monotelemetry_test::Recorder;
@@ -38,7 +39,8 @@ fn log_records_have_the_same_name_and_fields_through_either_route() {
         .args(format_args!("connection lost"))
         .build();
     tracing::subscriber::with_default(subscriber, || {
-        let _scope = emitter.scope().with("request", "req-1").enter();
+        let _emitter = emitter.bind();
+        let _scope = Context::current().with("request", "req-1").bind();
         direct.log(&record);
         assert!(forwarded.enabled(record.metadata()));
         forwarded.log(&record);
@@ -243,7 +245,8 @@ fn capture_can_route_same_named_events_without_changing_the_callers_scope() {
     let translator = monotelemetry_log::Translator::new(logs.clone());
     let subscriber = tracing_subscriber::registry().with(monotelemetry_tracing::layer_for(logs));
     tracing::subscriber::with_default(subscriber, || {
-        let _guard = app.scope().with("file_id", "F42").enter();
+        let _emitter = app.bind();
+        let _guard = Context::current().with("file_id", "F42").bind();
         let _span = tracing::info_span!("index").entered();
         let record = log::Record::builder()
             .args(format_args!("captured"))

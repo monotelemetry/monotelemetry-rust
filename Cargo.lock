@@ -1297,6 +1297,7 @@ dependencies = [
  "prost",
  "reqwest",
  "reqwest-middleware",
+ "scopes",
  "serde",
  "serde_json",
  "tokio",

@@ -16,9 +16,9 @@ use std::io;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
+use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::Event;
-use monotelemetry::Scope;
 use monotelemetry::Sink;
 use monotelemetry::event::Body;
 use monotelemetry::event::capture;
@@ -49,10 +49,9 @@ async fn preserves_typed_events_and_supports_field_queries() {
         ]
         .into_iter()
         .collect(),
-        context: Scope::default()
+        context: Context::default()
             .with("user_id", "U1")
-            .with("post_id", "P42")
-            .context(),
+            .with("post_id", "P42"),
         body: Body::from([("mentions", 2.into()), ("stats", capture(&stats))]),
     };
     let emitter = Emitter::builder().sink(sink.clone()).build();

@@ -17,8 +17,8 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::time::SystemTime;
 
+use monotelemetry::Context;
 use monotelemetry::Emitter;
-use monotelemetry::Scope;
 use monotelemetry::sink::FilterSink;
 use monotelemetry::sink::suppress;
 use monotelemetry_test::Recorder;
@@ -211,7 +211,8 @@ fn nested_span_fields_stay_on_their_own_completion_events() {
     let emitter = Emitter::builder().sink(memory.clone()).build();
     let subscriber = registry().with(monotelemetry_tracing::layer());
     with_default(subscriber, || {
-        let _scope = emitter.scope().with("file_id", "F42").enter();
+        let _emitter = emitter.bind();
+        let _scope = Context::current().with("file_id", "F42").bind();
         let _request = tracing::info_span!(
             "request",
             request_id = "r1",
@@ -305,16 +306,18 @@ fn entering_a_span_does_not_restore_its_creation_scope() {
     };
     with_default(registry().with(monotelemetry_tracing::layer()), || {
         let request = {
-            let _scope = emitter.scope().with("request_id", "R1").enter();
+            let _emitter = emitter.bind();
+            let _scope = Context::current().with("request_id", "R1").bind();
             tracing::info_span!("request")
         };
         {
             let _guard = request.enter();
             let _child = tracing::info_span!("db.query").entered();
             tracing::warn!("unbound");
-            assert_eq!(Scope::current().get("request_id"), None);
+            assert_eq!(Context::current().get("request_id"), None);
         }
-        let _scope = emitter.scope().with("request_id", "R2").enter();
+        let _emitter = emitter.bind();
+        let _scope = Context::current().with("request_id", "R2").bind();
         let filtered = tracing::info_span!("filtered");
         {
             let _disabled = Emitter::default().bind();
@@ -332,7 +335,7 @@ fn entering_a_span_does_not_restore_its_creation_scope() {
         assert_eq!(events[1].name, "span");
         assert_eq!(events[1].context.get("request_id"), Some("R2"));
         assert!((before_close..=after_close).contains(&events[1].time));
-        assert_eq!(Scope::current().get("request_id"), Some("R2"));
+        assert_eq!(Context::current().get("request_id"), Some("R2"));
     });
 }
 
@@ -342,7 +345,8 @@ fn tracing_keeps_the_application_span_id() {
     let emitter = Emitter::builder().sink(memory.clone()).build();
     let subscriber = registry().with(monotelemetry_tracing::layer());
     with_default(subscriber, || {
-        let _scope = emitter.scope().with("span_id", "local").enter();
+        let _emitter = emitter.bind();
+        let _scope = Context::current().with("span_id", "local").bind();
         let _request = tracing::info_span!("request").entered();
         tracing::warn!("missing");
     });
@@ -392,7 +396,8 @@ fn logs_and_span_summaries_use_the_scope_active_at_emission() {
     let other = Emitter::builder().sink(worker.clone()).build();
     with_default(registry().with(monotelemetry_tracing::layer()), || {
         let request = {
-            let _scope = emitter.scope().with("request_id", "R1").enter();
+            let _emitter = emitter.bind();
+            let _scope = Context::current().with("request_id", "R1").bind();
             tracing::info_span!(
                 "request",
                 count = 1,
@@ -402,7 +407,7 @@ fn logs_and_span_summaries_use_the_scope_active_at_emission() {
         };
         let _worker = other.bind();
         tracing::info!(parent: &request, "explicit");
-        let _fields = Scope::current().with("step", "parse").enter();
+        let _fields = Context::current().with("step", "parse").bind();
         let request = request.entered();
         request.record("count", 2);
         tracing::info!("inside");

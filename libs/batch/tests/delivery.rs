@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::Duration;
 
+use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::Event;
 use monotelemetry::Sink;
@@ -35,12 +36,15 @@ fn delivers_on_interval_and_on_last_drop_without_a_runtime() {
         Ok(())
     })
     .unwrap();
-    let scope = Emitter::builder()
-        .source("service", "comments")
-        .sink(batch)
-        .build()
-        .scope()
-        .with("user_id", "U7");
+    let scope = {
+        let emitter = Emitter::builder()
+            .source("service", "comments")
+            .sink(batch)
+            .build();
+        Context::current()
+            .with("user_id", "U7")
+            .attach(&emitter.scope())
+    };
     {
         let _scope = scope.enter();
         monotelemetry::event!("comment.posted", mentions = 2);

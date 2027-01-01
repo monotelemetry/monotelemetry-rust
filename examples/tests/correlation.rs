@@ -15,9 +15,9 @@
 use std::sync::Arc;
 use std::sync::OnceLock;
 
+use monotelemetry::Context as EventContext;
 use monotelemetry::Emitter;
 use monotelemetry::Event;
-use monotelemetry::Scope;
 use monotelemetry::Sink;
 use monotelemetry::event;
 use monotelemetry_opentelemetry::OpenTelemetrySink;
@@ -54,7 +54,8 @@ fn only_wrapped_sinks_follow_the_current_unsampled_span() {
         .sink(plain.clone())
         .sink(SpanContextSink::new(records.clone()))
         .build();
-    let _scope = app.scope().with("file_id", "F42").enter();
+    let _emitter = app.bind();
+    let _scope = EventContext::current().with("file_id", "F42").bind();
     let subscriber = tracing_subscriber::registry().with(monotelemetry_tracing::layer());
     let _subscriber = tracing::subscriber::set_default(subscriber);
     let provider = SdkTracerProvider::builder()
@@ -86,7 +87,7 @@ fn only_wrapped_sinks_follow_the_current_unsampled_span() {
         let mut request = http::Request::new(());
         monotelemetry_tower::inject_request(&mut request);
         assert_eq!(request.headers()["baggage"], "file_id=F42");
-        let _override = Scope::current().with("trace_id", "local").enter();
+        let _override = EventContext::current().with("trace_id", "local").bind();
         event!("explicit");
     }
     drop(local);
@@ -120,8 +121,8 @@ fn only_wrapped_sinks_follow_the_current_unsampled_span() {
     assert_eq!(events[4].context.get("trace_id"), Some("local"));
     assert_eq!(events[4].context.get("span_id"), None);
     assert_eq!(events[5].name, "span");
-    assert_eq!(events[5].context, Scope::current().context());
-    assert_eq!(events[7].context, Scope::current().context());
+    assert_eq!(events[5].context, EventContext::current());
+    assert_eq!(events[7].context, EventContext::current());
 }
 
 #[test]
@@ -251,7 +252,8 @@ fn tracing_preserves_nested_span_correlation() {
         .sink(plain.clone())
         .build();
     tracing::subscriber::with_default(subscriber, || {
-        let _scope = app.scope().with("file_id", "F42").enter();
+        let _emitter = app.bind();
+        let _scope = EventContext::current().with("file_id", "F42").bind();
         let _parent = tracing::info_span!("read", tenant = "north").entered();
         {
             let child = tracing::info_span!("lookup", attempt = tracing::field::Empty);
@@ -392,9 +394,10 @@ fn never_entered_span_uses_its_own_dispatch_and_late_parent_on_another_thread() 
     });
     std::thread::spawn(move || {
         tracer.in_span("worker", |cx| {
-            let _scope = app.scope().with("file_id", "F42").enter();
+            let _emitter = app.bind();
+            let _scope = EventContext::current().with("file_id", "F42").bind();
             drop(work);
-            assert_eq!(Scope::current().get("file_id"), Some("F42"));
+            assert_eq!(EventContext::current().get("file_id"), Some("F42"));
             assert_eq!(
                 Context::current().span().span_context(),
                 cx.span().span_context()
@@ -520,11 +523,11 @@ fn capture_leaves_native_spans_and_resource_unchanged() {
         .source("service", "mtel")
         .sink(records.clone())
         .build();
-    let _scope = app
-        .scope()
+    let _emitter = app.bind();
+    let _scope = EventContext::current()
         .with("tenant", "mtel")
         .with("request_id", "R1")
-        .enter();
+        .bind();
     let (captured, actual_resource) = run(true);
     assert_eq!(actual_resource, resource);
     assert_eq!(captured.name, native.name);
@@ -561,10 +564,10 @@ fn completion_preserves_explicit_ids_as_a_pair() {
     tracing::subscriber::with_default(subscriber, || {
         let _scope = app.bind();
         for key in ["trace_id", "span_id"] {
-            let _scope = Scope::current().with(key, "local").enter();
+            let _scope = EventContext::current().with(key, "local").bind();
             drop(tracing::info_span!("read"));
             let [summary]: [Event; 1] = events.take().try_into().unwrap();
-            assert_eq!(summary.context, Scope::current().context());
+            assert_eq!(summary.context, EventContext::current());
         }
         let _span = tracing::info_span!("request").entered();
         let trace_id = Context::current()
@@ -572,14 +575,14 @@ fn completion_preserves_explicit_ids_as_a_pair() {
             .span_context()
             .trace_id()
             .to_string();
-        let _scope = Scope::current().with("trace_id", &trace_id).enter();
+        let _scope = EventContext::current().with("trace_id", &trace_id).bind();
         let child = tracing::info_span!("lookup");
         let child_id = child.context().span().span_context().span_id().to_string();
         drop(child);
         let [summary]: [Event; 1] = events.take().try_into().unwrap();
         assert_eq!(summary.context.get("trace_id").unwrap(), trace_id);
         assert_eq!(summary.context.get("span_id").unwrap(), child_id);
-        assert_eq!(Scope::current().get("span_id"), None);
+        assert_eq!(EventContext::current().get("span_id"), None);
     });
     provider.shutdown().unwrap();
 }
@@ -607,9 +610,9 @@ fn replayed_span_uses_only_the_delivered_id_pair() {
         sink.emit(summary.clone());
         summary.context.remove("span_id");
         sink.emit(summary.clone());
-        summary.context.insert("span_id", "0000000000000000".into());
+        summary.context.insert("span_id", "0000000000000000");
         sink.emit(summary.clone());
-        summary.context.insert("span_id", "bad".into());
+        summary.context.insert("span_id", "bad");
         sink.emit(summary);
         assert_eq!(
             Context::current().span().span_context(),

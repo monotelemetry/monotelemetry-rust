@@ -18,6 +18,7 @@
 #![doc = include_str!("../README.md")]
 
 use http::HeaderValue;
+use monotelemetry::Context;
 use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
 use monotelemetry::propagation;
@@ -53,21 +54,24 @@ pub fn server() -> Propagator {
 /// ```
 #[derive(Clone, Default)]
 pub struct Propagator {
-    local: Scope,
+    local: Option<Scope>,
 }
 
 impl Propagator {
-    /// Sets the base scope for inbound requests. The default is empty. Its local context values
-    /// take precedence over incoming fields.
+    /// Sets a complete base scope for inbound requests. Its local context values take precedence
+    /// over incoming fields. By default, requests start with fresh IDs and keep other bindings.
     ///
     /// ```rust
+    /// use monotelemetry::Context;
     /// use monotelemetry::Scope;
     ///
-    /// let base = Scope::default().with("region", "eu");
+    /// let base = Context::default()
+    ///     .with("region", "eu")
+    ///     .attach(&Scope::default());
     /// let middleware = monotelemetry_poem::server().with_scope(base);
     /// ```
     pub fn with_scope(mut self, scope: Scope) -> Self {
-        self.local = scope;
+        self.local = Some(scope);
         self
     }
 }
@@ -85,7 +89,7 @@ impl Propagator {
 #[derive(Clone)]
 pub struct ScopedEndpoint<E> {
     inner: E,
-    local: Scope,
+    local: Option<Scope>,
 }
 
 impl<E: Endpoint> Middleware<E> for Propagator {
@@ -106,7 +110,11 @@ impl<E: Endpoint> Endpoint for ScopedEndpoint<E> {
         let headers = request.headers();
         let values =
             |name: &'static str| headers.get_all(name).into_iter().map(HeaderValue::as_bytes);
-        let scope = propagation::receive(&self.local, values);
+        let base = self
+            .local
+            .clone()
+            .unwrap_or_else(|| Context::default().attach(&Scope::current()));
+        let scope = propagation::receive(&base, values);
         async {
             let response = self.inner.call(request).await?.into_response();
             let response: http::Response<_> = response.into();

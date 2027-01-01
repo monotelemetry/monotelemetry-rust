@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::sink::FilterSink;
 use monotelemetry_test::Recorder;
@@ -41,7 +42,8 @@ fn name_filters_skip_log_evaluation_and_filter_spans_only_at_close() {
         ))
         .build();
     {
-        let _scope = emitter.scope().with("request_id", "req-42").enter();
+        let _emitter = emitter.bind();
+        let _scope = Context::current().with("request_id", "req-42").bind();
         let session = tracing::info_span!("session", tenant = "acme");
         assert!(!session.is_disabled());
         let _session = session.entered();

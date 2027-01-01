@@ -71,6 +71,7 @@ monotelemetry-test = { workspace = true }
 opentelemetry_sdk = { workspace = true, features = ["testing"] }
 poem = { workspace = true, features = ["server"] }
 reqwest-middleware = { workspace = true }
+scopes = { workspace = true }
 tokio-stream = { workspace = true, features = ["net"] }
 tonic = { workspace = true, features = ["router", "transport"] }
 tonic-health = { workspace = true }

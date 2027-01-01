@@ -23,6 +23,7 @@ use axum::http::HeaderMap;
 use axum::http::StatusCode;
 use axum::http::Uri;
 use axum::routing::post;
+use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry_clickhouse::ClickHouseSink;
 use monotelemetry_clickhouse::clickhouse::Client;
@@ -77,7 +78,9 @@ async fn writes_typed_rows_with_credentials_only_in_headers() {
         .sink(memory.clone())
         .sink(sink)
         .build();
-    let scope = emitter.scope().with("user_id", "U7");
+    let scope = Context::current()
+        .with("user_id", "U7")
+        .attach(&emitter.scope());
     {
         let _scope = scope.enter();
         monotelemetry::event!(

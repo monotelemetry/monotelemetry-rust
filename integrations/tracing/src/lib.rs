@@ -91,7 +91,7 @@ where
 ///
 /// let capture = monotelemetry_tracing::layer_with_span_context(None, |_, _, fields| {
 ///     if let Some(name) = std::thread::current().name() {
-///         fields.insert("closing_thread", name.to_owned().into());
+///         fields.insert("closing_thread", name.to_owned());
 ///     }
 /// });
 /// let subscriber = tracing_subscriber::registry().with(capture);

@@ -7,10 +7,10 @@ cargo add monotelemetry-core
 ```
 
 ```rust
-use monotelemetry_core::{Scope, dispatch, event::Body};
+use monotelemetry_core::{Context, Scope, dispatch, event::Body};
 
 pub fn uploaded(file_id: &str, size_bytes: u64) {
-    let file = Scope::current().with("file_id", file_id);
+    let file = Context::current().with("file_id", file_id).attach(&Scope::current());
     dispatch::emit(&file, "file.uploaded", || Body::from([("size_bytes", size_bytes.into())]));
 }
 ```

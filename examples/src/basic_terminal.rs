@@ -37,10 +37,10 @@ fn main() {
         .install()
         .unwrap();
 
-    let query = monotelemetry::Scope::current()
+    let query = monotelemetry::Context::current()
         .with("tenant_id", "acme")
         .with("query_id", "q42");
-    let _guard = query.enter();
+    let _guard = query.bind();
     let started = Instant::now();
     event!("query.started", route = "/queries/{id}");
     event!("query.plan", plan = format_args!("scan {}", 7));

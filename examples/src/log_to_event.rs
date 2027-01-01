@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use monotelemetry::Context;
 use monotelemetry::Emitter;
-use monotelemetry::Scope;
 use monotelemetry::sink::FilterSink;
 use monotelemetry::sink::TerminalSink;
 
@@ -35,7 +35,7 @@ fn main() {
         .build();
     emitter.install().unwrap();
     monotelemetry_log::install().unwrap();
-    let _scope = Scope::current().with("request_id", "req-1").enter();
+    let _scope = Context::current().with("request_id", "req-1").bind();
     query();
     monotelemetry::event!("order.loaded", order_id = 42);
 }

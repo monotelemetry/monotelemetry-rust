@@ -119,10 +119,10 @@ fn fill_span_ids(fields: &mut Context, span: &SpanContext) {
         return;
     }
     if !fields.contains_key("trace_id") {
-        fields.insert("trace_id", trace_id.into());
+        fields.insert("trace_id", trace_id);
     }
     if !fields.contains_key("span_id") {
-        fields.insert("span_id", span_id.into());
+        fields.insert("span_id", span_id);
     }
 }
 

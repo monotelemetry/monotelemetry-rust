@@ -17,8 +17,8 @@ use std::future::Future;
 use std::future::pending;
 use std::rc::Rc;
 
+use monotelemetry::Context;
 use monotelemetry::Emitter;
-use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
 use monotelemetry::event;
 use monotelemetry::scope;
@@ -47,7 +47,8 @@ fn scope_borrows_display_values_and_restores_the_parent_on_error() {
 
     let events = Recorder::default();
     let app = Emitter::builder().sink(events.clone()).build();
-    let _parent = app.scope().with("project_id", "outer").enter();
+    let _emitter = app.bind();
+    let _parent = Context::current().with("project_id", "outer").bind();
     let file = File { id: FileId(42) };
     assert_eq!(save("P7".into(), file).unwrap_err().0, 42);
     event!("request.finished");
@@ -81,9 +82,15 @@ async fn async_scope_inherits_at_first_poll_and_covers_cancellation() {
     let work = index(FileId(42), ready);
     let events = Recorder::default();
     let app = Emitter::builder().sink(events.clone()).build();
-    let task = tokio::spawn(work.in_scope(app.scope().with("request_id", "R1")));
+    let task = tokio::spawn(
+        work.in_scope(
+            Context::current()
+                .with("request_id", "R1")
+                .attach(&app.scope()),
+        ),
+    );
     started.await.unwrap();
-    assert_eq!(Scope::current().get("file_id"), None);
+    assert_eq!(Context::current().get("file_id"), None);
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
     let events = events.take();
@@ -103,7 +110,7 @@ impl Label for File {
             return Box::new("cached");
         }
         tokio::task::yield_now().await;
-        Box::new(Scope::current().get("file_id").unwrap().to_owned())
+        Box::new(Context::current().get("file_id").unwrap().to_owned())
     }
 }
 
@@ -112,7 +119,7 @@ async fn native_async_trait_keeps_the_declared_return_type() {
     let file = File { id: FileId(42) };
     assert_eq!(file.label(true).await.to_string(), "cached");
     assert_eq!(file.label(false).await.to_string(), "F42");
-    assert_eq!(Scope::current().get("file_id"), None);
+    assert_eq!(Context::current().get("file_id"), None);
 }
 
 #[async_trait::async_trait]
@@ -157,7 +164,7 @@ async fn boxed_trait_futures_keep_independent_scopes_across_yields() {
     async {
         let (pages, ()) = tokio::join!(index, read);
         assert_eq!(pages, 3);
-        assert_eq!(Scope::current().get("file_id"), None);
+        assert_eq!(Context::current().get("file_id"), None);
     }
     .in_scope(app.scope())
     .await;
@@ -194,16 +201,19 @@ async fn future_factories_bind_the_entry_values_during_creation_and_polling() {
 
     let events = Recorder::default();
     let app = Emitter::builder().sink(events.clone()).build();
-    let parent = app.scope().with("id", "outer").with("request_id", "R1");
+    let parent = Context::current()
+        .with("id", "outer")
+        .with("request_id", "R1")
+        .attach(&app.scope());
     let (first, second) = {
         let _guard = parent.enter();
         let tasks = (dispatch(42), assigned(43));
-        assert_eq!(Scope::current().get("id"), Some("outer"));
+        assert_eq!(Context::current().get("id"), Some("outer"));
         tasks
     };
     assert_eq!(tokio::spawn(first).await.unwrap(), 43);
     second.await;
-    assert_eq!(Scope::current().get("id"), None);
+    assert_eq!(Context::current().get("id"), None);
     let events = events.take();
     assert_eq!(events.len(), 4);
     for (event, id) in events.iter().zip(["42", "43", "42", "43"]) {

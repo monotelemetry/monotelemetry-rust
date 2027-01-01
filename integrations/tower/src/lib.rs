@@ -28,6 +28,7 @@ use http::HeaderValue;
 use http::Request;
 use http::Response;
 use http_body::Body;
+use monotelemetry::Context as EventContext;
 use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
 use monotelemetry::propagation;
@@ -47,7 +48,7 @@ pub use self::body::ScopedBody;
 /// let services = ServiceBuilder::new().layer(monotelemetry_tower::server_layer());
 /// ```
 pub fn server_layer() -> ServerLayer {
-    ServerLayer(Scope::default())
+    ServerLayer { base: None }
 }
 
 /// Injects missing headers from the calling scope. Install this layer before buffering or
@@ -66,9 +67,9 @@ pub fn client_layer() -> ClientLayer {
 ///
 /// ```rust
 /// use http::Request;
-/// use monotelemetry::Scope;
+/// use monotelemetry::Context;
 ///
-/// let _file = Scope::current().with("file_id", "F42").enter();
+/// let _file = Context::current().with("file_id", "F42").bind();
 /// let mut request = Request::new(());
 /// monotelemetry_tower::inject_request(&mut request);
 /// assert_eq!(request.headers()["baggage"], "file_id=F42");
@@ -93,19 +94,25 @@ fn inject(scope: &Scope, headers: &mut HeaderMap) {
 /// let inbound: monotelemetry_tower::ServerLayer = monotelemetry_tower::server_layer();
 /// ```
 #[derive(Clone)]
-pub struct ServerLayer(Scope);
+pub struct ServerLayer {
+    base: Option<Scope>,
+}
 
 impl ServerLayer {
-    /// Sets the local scope whose fields take precedence over incoming values.
+    /// Sets a complete base scope for inbound requests. Its local context values take precedence
+    /// over incoming fields. By default, requests start with fresh IDs and keep other bindings.
     ///
     /// ```rust
+    /// use monotelemetry::Context;
     /// use monotelemetry::Scope;
     ///
-    /// let base = Scope::default().with("region", "eu");
+    /// let base = Context::default()
+    ///     .with("region", "eu")
+    ///     .attach(&Scope::default());
     /// let layer = monotelemetry_tower::server_layer().with_scope(base);
     /// ```
     pub fn with_scope(self, scope: Scope) -> Self {
-        Self(scope)
+        Self { base: Some(scope) }
     }
 }
 
@@ -115,7 +122,7 @@ impl<S> Layer<S> for ServerLayer {
     fn layer(&self, inner: S) -> Self::Service {
         PropagationService {
             inner,
-            base: Some(self.0.clone()),
+            server: Some(self.clone()),
         }
     }
 }
@@ -132,7 +139,10 @@ impl<S> Layer<S> for ClientLayer {
     type Service = PropagationService<S>;
 
     fn layer(&self, inner: S) -> Self::Service {
-        PropagationService { inner, base: None }
+        PropagationService {
+            inner,
+            server: None,
+        }
     }
 }
 
@@ -149,7 +159,7 @@ impl<S> Layer<S> for ClientLayer {
 #[derive(Clone)]
 pub struct PropagationService<S> {
     inner: S,
-    base: Option<Scope>,
+    server: Option<ServerLayer>,
 }
 
 impl<S, B, R> Service<Request<B>> for PropagationService<S>
@@ -166,13 +176,17 @@ where
     }
 
     fn call(&mut self, mut request: Request<B>) -> Self::Future {
-        let scope = match &self.base {
-            Some(base) => {
+        let scope = match &self.server {
+            Some(server) => {
                 let headers = request.headers();
                 let values = |name: &'static str| {
                     headers.get_all(name).into_iter().map(HeaderValue::as_bytes)
                 };
-                propagation::receive(base, values)
+                let base = server
+                    .base
+                    .clone()
+                    .unwrap_or_else(|| EventContext::default().attach(&Scope::current()));
+                propagation::receive(&base, values)
             }
             None => {
                 let scope = Scope::current();

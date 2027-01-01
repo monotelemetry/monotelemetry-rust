@@ -16,6 +16,7 @@ use std::env;
 
 use baggage::Baggage;
 use jiff::Timestamp;
+use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry_scopedb::ScopeDBSink;
 use monotelemetry_scopedb::scopedb_client::Client;
@@ -43,12 +44,12 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
     let run_id = Timestamp::now().as_nanosecond().to_string();
     let producer = emitter("comments");
     let indexer = emitter("indexer");
-    let comments = producer
-        .scope()
+    let comments = Context::current()
         .with("run_id", &run_id)
         .with("post_id", "P42")
         .with("user_id", "U7")
-        .with("session_id", "S1");
+        .with("session_id", "S1")
+        .attach(&producer.scope());
     {
         let _scope = comments.enter();
         monotelemetry::event!(
@@ -61,11 +62,9 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
         log::warn!(target: "comments", "moderation pending");
     }
     producer.shutdown().await;
-    let header = Baggage::from(comments.context()).to_header()?;
-    let incoming = indexer
-        .scope()
-        .with_context(Baggage::from_header(header)?.into());
-    assert_eq!(incoming.get("session_id"), Some("S1"));
+    let header = Baggage::from(Context::from(&comments)).to_header()?;
+    let incoming = Context::from(Baggage::from_header(header)?).attach(&indexer.scope());
+    assert_eq!(Context::from(&incoming).get("session_id"), Some("S1"));
     {
         let _scope = incoming.enter();
         let _span = tracing::info_span!("index", shard = 7).entered();

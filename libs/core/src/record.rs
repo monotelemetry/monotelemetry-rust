@@ -506,13 +506,13 @@ impl Serialize for Source {
 /// An owned record of one occurrence, ready for delivery to a sink.
 ///
 /// ```rust
-/// # use monotelemetry_core::{Event, event::Body, event::Source, Scope};
+/// # use monotelemetry_core::{Context, Event, event::Body, event::Source};
 /// let event = Event {
 ///     time: 0,
 ///     name: "file.uploaded".into(),
 ///     body: Body::default(),
 ///     source: Source::default(),
-///     context: Scope::default().with("file_id", "F42").context(),
+///     context: Context::default().with("file_id", "F42"),
 /// };
 /// assert_eq!(event.context.get("file_id"), Some("F42"));
 /// ```

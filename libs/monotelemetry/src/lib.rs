@@ -18,15 +18,15 @@
 //! Record events and carry shared IDs through related work.
 //!
 //! An [`Emitter`] supplies the source fields and delivers events to one or more
-//! [sinks](Sink). A [`Scope`] keeps the active [`Context`] and can select a local
-//! emitter. The fields passed to [`event!`] describe just that occurrence.
+//! [sinks](Sink). Bind a [`Context`] to share IDs. A [`Scope`] captures all
+//! bindings, including the local emitter and keys from other libraries.
 //!
 //! ```rust
-//! use monotelemetry::Scope;
+//! use monotelemetry::Context;
 //! use monotelemetry::sink::TerminalSink;
 //!
 //! monotelemetry::init("uploads", TerminalSink::new())?;
-//! let _file = Scope::current().with("file_id", "F42").enter();
+//! let _file = Context::current().with("file_id", "F42").bind();
 //! monotelemetry::event!("file.uploaded", size_bytes = 4096);
 //! monotelemetry::event!("file.indexed", pages = 3);
 //! # Ok::<(), monotelemetry::emitter::SetGlobalEmitterError>(())

@@ -20,6 +20,7 @@ use axum::http::Method;
 use axum::http::StatusCode;
 use axum::http::Uri;
 use axum::routing::post;
+use monotelemetry::Context as EventContext;
 use monotelemetry::Emitter;
 use monotelemetry::sink::MapSink;
 use monotelemetry_scopedb::QueueConfig;
@@ -95,7 +96,7 @@ async fn sends_active_trace_ids_without_overwriting_explicit_context() {
             if context.is_valid() && event.context.get("trace_id").is_none() {
                 event
                     .context
-                    .insert("trace_id", context.trace_id().to_string().into());
+                    .insert("trace_id", context.trace_id().to_string());
             }
             event
         }))
@@ -115,7 +116,10 @@ async fn sends_active_trace_ids_without_overwriting_explicit_context() {
             monotelemetry::event!("comment.posted");
         }
         {
-            let _scope = scope.with("trace_id", "own").enter();
+            let _scope = EventContext::from(&scope)
+                .with("trace_id", "own")
+                .attach(&scope)
+                .enter();
             monotelemetry::event!("comment.hidden");
         }
     }
@@ -146,7 +150,9 @@ async fn writes_typed_events_and_isolates_oversized_integers() {
         .sink(sink)
         .sink(memory.clone())
         .build();
-    let scope = emitter.scope().with("post_id", "P42");
+    let scope = EventContext::current()
+        .with("post_id", "P42")
+        .attach(&emitter.scope());
     {
         let _scope = scope.enter();
         monotelemetry::event!("comment.posted", count = 1, role = "owner");

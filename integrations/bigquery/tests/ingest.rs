@@ -15,6 +15,7 @@
 use std::io;
 
 use jiff::Timestamp;
+use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry_bigquery::BigQuerySink;
 use monotelemetry_bigquery::QueueConfig;
@@ -112,7 +113,8 @@ async fn round_trip(
         .build();
     let key = Timestamp::now().as_nanosecond().to_string();
     {
-        let _scope = app.scope().with("request_id", &key).enter();
+        let _emitter = app.bind();
+        let _scope = Context::current().with("request_id", &key).bind();
         monotelemetry::event!("comment.posted", data = ("中文", true, 42));
         monotelemetry::event!("oversized", payload = "x".repeat(10_000_000));
         monotelemetry::event!("comment.indexed", data = ("中文", true, 42));

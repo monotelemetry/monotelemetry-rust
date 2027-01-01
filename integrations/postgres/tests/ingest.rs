@@ -15,6 +15,7 @@
 use std::io;
 
 use jiff::Timestamp;
+use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry_postgres::PostgresSink;
 use monotelemetry_postgres::sqlx;
@@ -80,7 +81,9 @@ async fn postgres_round_trip() {
         .source("service", "comments")
         .sink(sink)
         .build();
-    let scope = emitter.scope().with("user_id", "U7");
+    let scope = Context::current()
+        .with("user_id", "U7")
+        .attach(&emitter.scope());
     {
         let _scope = scope.enter();
         monotelemetry::event!("comment.posted", data = ("O'Brien 的评论", true, 42));

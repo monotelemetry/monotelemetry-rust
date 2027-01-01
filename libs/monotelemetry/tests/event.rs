@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::OnceLock;
 
+use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
@@ -238,7 +239,8 @@ fn explicit_emitter_selects_one_event_without_rebinding_the_ambient_scope() {
         }))
         .build();
     {
-        let _guard = app.scope().with("request_id", "R1").enter();
+        let _emitter = app.bind();
+        let _guard = Context::current().with("request_id", "R1").bind();
         event!(target, "audit", status = 200);
     }
     dispatch::emit(saved.get().unwrap(), "later", Body::default);
@@ -267,7 +269,8 @@ fn filters_and_queued_outputs_share_the_same_field_model() {
         .build();
     let mut path = String::from("uploads/42");
     {
-        let _guard = app.scope().with("tenant", "acme").enter();
+        let _emitter = app.bind();
+        let _guard = Context::current().with("tenant", "acme").bind();
         event!("upload", path = &path, label = path.as_str());
     }
     path.clear();
@@ -335,7 +338,9 @@ fn name_filter_uses_the_event_name_before_evaluating_body_fields() {
             name == "cache.miss"
         }))
         .build();
-    let scope = app.scope().with("file_id", "F42");
+    let scope = Context::current()
+        .with("file_id", "F42")
+        .attach(&app.scope());
     let _guard = scope.enter();
     let mut evaluated = false;
     event!(
@@ -429,11 +434,11 @@ fn redaction_covers_all_fields_without_editing_shared_snapshots() {
         .source("api_token", "secret")
         .sink(output.clone())
         .build();
-    let _guard = app
-        .scope()
+    let _emitter = app.bind();
+    let _guard = Context::current()
         .with("tenant", "acme")
         .with("token", "auth")
-        .enter();
+        .bind();
     event!("upload", user_token = "secret", pages = 3);
     let original = output.take().pop().unwrap();
     let mut row = original.clone();
@@ -453,5 +458,5 @@ fn redaction_covers_all_fields_without_editing_shared_snapshots() {
     assert_eq!(json!(row.context), json!({"tenant":"acme"}));
     assert_eq!(original.source.len(), 4);
     assert_eq!(original.body.len(), 2);
-    assert_eq!(Scope::current().get("token"), Some("auth"));
+    assert_eq!(Context::current().get("token"), Some("auth"));
 }

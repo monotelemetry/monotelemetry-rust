@@ -43,12 +43,16 @@ pub fn expand(
     item: proc_macro::TokenStream,
 ) -> Result<TokenStream> {
     let sdk = sdk();
-    let mut bindings = quote!(#sdk::Scope::current());
+    let mut updates = TokenStream::new();
     for (name, value) in parse_fields.parse(fields)? {
-        bindings = quote!(#bindings.with(#name,&(#value)));
+        updates.extend(quote!(.with(#name, &(#value))));
     }
     let mut function: ItemFn = parse(item)?;
     let local = Ident::new("__monotelemetry_scope", Span::mixed_site());
+    let bindings = quote!({
+        let #local = #sdk::Scope::current();
+        #sdk::Context::from(&#local) #updates .attach(&#local)
+    });
     if function.sig.asyncness.is_some() {
         let body = &mut function.block;
         if let ReturnType::Type(_, output) = &function.sig.output
@@ -94,10 +98,10 @@ pub fn expand(
             #sdk::ScopedExt::in_scope((move || #body)(), #local)
         });
     } else {
-        function
-            .block
-            .stmts
-            .insert(0, parse_quote!(let #local = #bindings.enter();));
+        function.block.stmts.insert(
+            0,
+            parse_quote!(let #local = #sdk::Context::current() #updates .bind();),
+        );
     }
     Ok(quote!(#function))
 }
