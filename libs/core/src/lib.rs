@@ -21,7 +21,6 @@ pub use scopes::Scope;
 pub use scopes::ScopedExt;
 
 pub mod dispatch;
-pub mod trace;
 
 /// Body and source fields, and the values they contain.
 pub mod event {
@@ -32,7 +31,6 @@ pub mod event {
     pub use monotelemetry_value::Value;
 
     pub use crate::record::Body;
-    pub use crate::record::BodyIntoIter;
     pub use crate::record::Source;
 }
 

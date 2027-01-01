@@ -24,7 +24,6 @@ use monotelemetry::Event;
 use monotelemetry::Sink;
 use monotelemetry::event::Source;
 use monotelemetry::event::Value;
-use monotelemetry::sink::Drain;
 pub use opentelemetry;
 use opentelemetry::InstrumentationScope;
 use opentelemetry::Key;
@@ -204,7 +203,7 @@ impl<S: Sink> SpanContextSink<S> {
     /// use monotelemetry_opentelemetry::SpanContextSink;
     ///
     /// let output = SpanContextSink::new(TerminalSink::new());
-    /// let prefer_incoming = monotelemetry::sink::TraceIdSink::new(output);
+    /// let prefer_incoming = monotelemetry_tracecontext::TraceIdSink::new(output);
     /// ```
     pub fn new(sink: S) -> Self {
         Self(sink)
@@ -226,10 +225,6 @@ impl<S: Sink> Sink for SpanContextSink<S> {
             );
         }
         self.0.emit(event);
-    }
-
-    fn drains(&self) -> Vec<Drain> {
-        self.0.drains()
     }
 }
 

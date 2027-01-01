@@ -20,9 +20,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Ok(())
     })?;
-    let app = monotelemetry::init("uploads", output)?;
+    monotelemetry::init("uploads", output.clone())?;
     monotelemetry::event!("file.uploaded", size_bytes = 4096);
-    app.shutdown().await;
+    output.shutdown().await;
     Ok(())
 }
 ```

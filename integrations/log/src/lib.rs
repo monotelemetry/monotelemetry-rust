@@ -21,7 +21,6 @@ use std::collections::BTreeMap;
 
 use log::kv;
 use monotelemetry::Emitter;
-use monotelemetry::Scope;
 use monotelemetry::event::Body;
 use monotelemetry::event::Value;
 use monotelemetry::event::capture;
@@ -56,13 +55,6 @@ impl Translator {
             emitter: Some(emitter),
         }
     }
-
-    fn scope(&self) -> Scope {
-        match &self.emitter {
-            Some(emitter) => Scope::current().with(emitter),
-            None => Scope::current(),
-        }
-    }
 }
 
 /// Installs the global logger and sets the runtime level filter to `Trace`. Returns an error if
@@ -82,12 +74,13 @@ pub fn install() -> Result<(), log::SetLoggerError> {
 
 impl log::Log for Translator {
     fn enabled(&self, _: &log::Metadata<'_>) -> bool {
-        prepare(&self.scope(), "log").is_some()
+        let _emitter = self.emitter.as_ref().map(Emitter::bind);
+        prepare("log").is_some()
     }
 
     fn log(&self, record: &log::Record<'_>) {
-        let scope = self.scope();
-        let Some(pending) = prepare(&scope, "log") else {
+        let _emitter = self.emitter.as_ref().map(Emitter::bind);
+        let Some(pending) = prepare("log") else {
             return;
         };
         let (fields, message) = suppress(|| {
@@ -115,24 +108,28 @@ impl log::Log for Translator {
         if let Some(message) = message {
             body.insert("message", message);
         }
-        let (target, module) = (record.target(), record.module_path());
-        let (file, line) = (record.file(), record.line());
-        let component = if target.is_empty() {
-            module.unwrap_or_default()
-        } else {
-            target
-        };
-        let file = file.unwrap_or_default();
-        let location = match line {
-            Some(line) => Some(format!("{file}:{line}")),
-            None if file.is_empty() => None,
-            None => Some(file.to_owned()),
-        };
-        pending.emit(
-            (!component.is_empty()).then_some(component),
-            location,
-            |_| body,
-        );
+        pending.emit(|source, _| {
+            if !source.contains_key("component") {
+                let target = record.target();
+                let component = if target.is_empty() {
+                    record.module_path().unwrap_or_default()
+                } else {
+                    target
+                };
+                if !component.is_empty() {
+                    source.insert("component", component.into());
+                }
+            }
+            if !source.contains_key("code_location") {
+                let file = record.file().unwrap_or_default();
+                if let Some(line) = record.line() {
+                    source.insert("code_location", format!("{file}:{line}").into());
+                } else if !file.is_empty() {
+                    source.insert("code_location", file.into());
+                }
+            }
+            body
+        });
     }
 
     fn flush(&self) {}

@@ -7,16 +7,18 @@ cargo add monotelemetry-core
 ```
 
 ```rust
-use monotelemetry_core::{Context, Scope, dispatch, event::Body};
+use monotelemetry_core::{Context, dispatch, event::Body};
 
 pub fn uploaded(file_id: &str, size_bytes: u64) {
-    let file = Scope::current().with(Context::current().with("file_id", file_id));
-    dispatch::emit(&file, "file.uploaded", || Body::from([("size_bytes", size_bytes.into())]));
+    let _file = Context::current().with("file_id", file_id).bind();
+    if let Some(event) = dispatch::prepare("file.uploaded") {
+        event.emit(|_, _| Body::from([("size_bytes", size_bytes.into())]));
+    }
 }
 ```
 
 The `Context` examples use the application crate name. In a library that depends only on this crate, import `monotelemetry_core as monotelemetry` to run them.
 
-To route events to a specific emitter, pass `Scope::current().with(&emitter)` to a library that accepts a `Scope`.
+To route library events to a specific emitter, hold the guard returned by `emitter.bind()` while calling the library.
 
 See the [Rust guide](https://monotelemetry.io/docs/sdk/rust) for task propagation and delivery.

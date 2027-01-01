@@ -27,7 +27,6 @@ use axum::response::Redirect;
 use axum::response::Response;
 use jiff::Timestamp;
 use monotelemetry::Context;
-use monotelemetry::Emitter;
 use monotelemetry::Event;
 use monotelemetry::Sink;
 use monotelemetry::event::Body;
@@ -97,7 +96,6 @@ async fn binds_the_table_and_typed_events_in_one_insert() {
     let mut config = config(&endpoint);
     config.table = r#""events; 'archive'""#;
     let sink = SnowflakeSink::new(config).unwrap();
-    let emitter = Emitter::builder().sink(sink.clone()).build();
     let nested =
         json!({"ids": [u64::MAX, -17, null], "enabled": true, "ratio": 0.125, "tag": "中文\n'?"});
     let time: Timestamp = "2026-01-02T03:04:05.123456789+08:00".parse().unwrap();
@@ -117,8 +115,8 @@ async fn binds_the_table_and_typed_events_in_one_insert() {
         body: Body::from([("mentions", 3.into()), ("nested", capture(&nested))]),
     });
     sink.clone().emit(event());
-    emitter.flush().await;
-    emitter.shutdown().await;
+    sink.flush().await;
+    sink.shutdown().await;
     let (method, uri, headers, body) = requests.try_recv().unwrap();
     assert_eq!(method, Method::POST);
     assert_eq!(uri, "/api/v2/statements");
@@ -161,7 +159,7 @@ async fn binds_the_table_and_typed_events_in_one_insert() {
     );
     assert!(requests.try_recv().is_err());
     sink.emit(event());
-    emitter.flush().await;
+    sink.flush().await;
 }
 
 #[tokio::test]
@@ -178,9 +176,8 @@ async fn polls_only_the_original_host_and_statement() {
     ])
     .await;
     let sink = SnowflakeSink::new(config(&format!("{endpoint}/"))).unwrap();
-    let emitter = Emitter::builder().sink(sink.clone()).build();
     sink.emit(event());
-    emitter.shutdown().await;
+    sink.shutdown().await;
     assert_eq!(requests.try_recv().unwrap().0, Method::POST);
     for _ in 0..3 {
         let (method, uri, headers, body) = requests.try_recv().unwrap();
@@ -213,9 +210,8 @@ async fn rejects_redirects_and_mismatched_handles_while_polling() {
         let (endpoint, mut requests) =
             server([(StatusCode::ACCEPTED, pending).into_response(), reply]).await;
         let sink = SnowflakeSink::new(config(&endpoint)).unwrap();
-        let emitter = Emitter::builder().sink(sink.clone()).build();
         sink.emit(event());
-        emitter.shutdown().await;
+        sink.shutdown().await;
         assert_eq!(requests.try_recv().unwrap().0, Method::POST);
         assert_eq!(requests.try_recv().unwrap().0, Method::GET);
         assert!(requests.try_recv().is_err());
@@ -252,11 +248,10 @@ async fn reports_sql_errors_without_replaying_or_exposing_the_response() {
     ])
     .await;
     let sink = SnowflakeSink::new(config(&endpoint)).unwrap();
-    let emitter = Emitter::builder().sink(sink.clone()).build();
     sink.emit(event());
-    emitter.flush().await;
+    sink.flush().await;
     sink.emit(event());
-    emitter.shutdown().await;
+    sink.shutdown().await;
     for method in [Method::POST, Method::GET, Method::POST] {
         assert_eq!(requests.try_recv().unwrap().0, method);
     }
@@ -286,9 +281,8 @@ async fn rejects_redirects_and_unconfirmed_writes() {
     ] {
         let (endpoint, mut requests) = server([reply]).await;
         let sink = SnowflakeSink::new(config(&endpoint)).unwrap();
-        let emitter = Emitter::builder().sink(sink.clone()).build();
         sink.emit(event());
-        emitter.shutdown().await;
+        sink.shutdown().await;
         assert_eq!(requests.try_recv().unwrap().0, Method::POST);
         assert!(requests.try_recv().is_err());
     }

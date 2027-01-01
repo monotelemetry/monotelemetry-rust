@@ -26,11 +26,8 @@ use jiff::Timestamp;
 pub use monotelemetry_core::dispatch::suppress;
 
 use crate::Event;
-use crate::Scope;
 use crate::Sink;
-pub use crate::delivery::Drain;
 pub use crate::diagnostic::warn;
-use crate::propagation;
 
 thread_local! {
     static SCRATCH: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
@@ -42,58 +39,6 @@ fn with_buffer(write: impl FnOnce(&mut Vec<u8>)) {
     write(&mut bytes);
     if bytes.capacity() <= 16 * 1024 {
         let _ = SCRATCH.try_with(|slot| slot.set(bytes));
-    }
-}
-
-/// Adds the incoming W3C trace ID to this output’s `context.trace_id` when both
-/// `trace_id` and `span_id` are absent from the event context.
-/// Other outputs keep the original event.
-///
-/// ```rust
-/// # use monotelemetry::{Emitter, Sink, sink::TraceIdSink};
-/// fn routes(local: impl Sink, remote: impl Sink) -> Emitter {
-///     Emitter::builder()
-///         .sink(local)
-///         .sink(TraceIdSink::new(remote))
-///         .build()
-/// }
-/// ```
-#[derive(Clone, Debug)]
-pub struct TraceIdSink<S>(S);
-
-impl<S: Sink> TraceIdSink<S> {
-    /// Wraps a sink. Without incoming Trace Context the event passes through unchanged.
-    ///
-    /// ```rust
-    /// # use monotelemetry::{Sink, sink::TraceIdSink};
-    /// fn with_trace(output: impl Sink) -> impl Sink {
-    ///     TraceIdSink::new(output)
-    /// }
-    /// ```
-    pub fn new(sink: S) -> Self {
-        Self(sink)
-    }
-}
-
-impl<S: Sink> Sink for TraceIdSink<S> {
-    fn enabled(&self, name: &str) -> bool {
-        self.0.enabled(name)
-    }
-
-    fn emit(&self, mut event: Event) {
-        if !event.context.contains_key("span_id")
-            && !event.context.contains_key("trace_id")
-            && let Some(trace) = propagation::trace_context(&Scope::current())
-        {
-            event
-                .context
-                .insert("trace_id", trace.trace_id().to_owned());
-        }
-        self.0.emit(event);
-    }
-
-    fn drains(&self) -> Vec<Drain> {
-        self.0.drains()
     }
 }
 
@@ -139,10 +84,6 @@ impl<S: Sink, F: Fn(&str) -> bool + Send + Sync + 'static> Sink for FilterSink<S
             self.sink.emit(event);
         }
     }
-
-    fn drains(&self) -> Vec<Drain> {
-        self.sink.drains()
-    }
 }
 
 impl<S: Sink, F: Fn(&Event) -> bool + Send + Sync + 'static> FilterSink<S, F, false> {
@@ -177,10 +118,6 @@ impl<S: Sink, F: Fn(&Event) -> bool + Send + Sync + 'static> Sink for FilterSink
         if (self.accepts)(&event) {
             self.sink.emit(event);
         }
-    }
-
-    fn drains(&self) -> Vec<Drain> {
-        self.sink.drains()
     }
 }
 
@@ -233,10 +170,6 @@ impl<S: Sink, F: Fn(Event) -> Event + Send + Sync + 'static> Sink for MapSink<S,
             self.sink.emit(event);
         }
     }
-
-    fn drains(&self) -> Vec<Drain> {
-        self.sink.drains()
-    }
 }
 
 /// Writes one complete event per line as JSON. The default writer is standard output.
@@ -248,7 +181,14 @@ impl<S: Sink, F: Fn(Event) -> Event + Send + Sync + 'static> Sink for MapSink<S,
 /// ```
 pub struct JsonSink<W = io::Stdout> {
     writer: Arc<Mutex<W>>,
-    drain: Drain,
+}
+
+impl<W> Clone for JsonSink<W> {
+    fn clone(&self) -> Self {
+        Self {
+            writer: self.writer.clone(),
+        }
+    }
 }
 
 impl Default for JsonSink {
@@ -258,8 +198,7 @@ impl Default for JsonSink {
 }
 
 impl<W: io::Write + Send + 'static> JsonSink<W> {
-    /// Takes ownership of the writer. Writes are synchronous. Flushing or shutting down
-    /// the emitter flushes the writer, which is dropped with the sink.
+    /// Takes ownership of the writer. Clones share the same synchronous writer.
     ///
     /// ```rust
     /// use monotelemetry::sink::JsonSink;
@@ -268,9 +207,24 @@ impl<W: io::Write + Send + 'static> JsonSink<W> {
     /// monotelemetry::event!(app, "file.uploaded", size_bytes = 4096);
     /// ```
     pub fn new(writer: W) -> Self {
-        let writer = Arc::new(Mutex::new(writer));
-        let flush = |writer: Arc<Mutex<W>>| async move {
-            let mut writer = writer.lock().unwrap_or_else(PoisonError::into_inner);
+        Self {
+            writer: Arc::new(Mutex::new(writer)),
+        }
+    }
+
+    /// Flushes this writer without closing it.
+    ///
+    /// ```rust
+    /// # use monotelemetry::sink::JsonSink;
+    /// let output = JsonSink::new(std::io::BufWriter::new(std::io::stdout()));
+    /// let app = monotelemetry::init("uploads", output.clone())?;
+    /// monotelemetry::event!(app, "file.uploaded");
+    /// output.flush();
+    /// # Ok::<(), monotelemetry::emitter::SetGlobalEmitterError>(())
+    /// ```
+    pub fn flush(&self) {
+        suppress(|| {
+            let mut writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
             if let Err(error) = writer.flush() {
                 warn(
                     "JsonSink",
@@ -278,9 +232,7 @@ impl<W: io::Write + Send + 'static> JsonSink<W> {
                     format_args!(" ({})", error.kind()),
                 );
             }
-        };
-        let drain = Drain::new(writer.clone(), flush, flush);
-        Self { writer, drain }
+        });
     }
 }
 
@@ -307,10 +259,6 @@ impl<W: io::Write + Send + 'static> Sink for JsonSink<W> {
                 }
             });
         });
-    }
-
-    fn drains(&self) -> Vec<Drain> {
-        vec![self.drain.clone()]
     }
 }
 

@@ -18,7 +18,6 @@ use std::future::pending;
 use std::future::poll_fn;
 use std::task::Poll;
 
-use baggage::Baggage;
 use http::Request;
 use http::Response;
 use monotelemetry::Context;
@@ -26,10 +25,10 @@ use monotelemetry::Emitter;
 use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
 use monotelemetry::event::Body;
-use monotelemetry::propagation;
-use monotelemetry::sink::TraceIdSink;
 use monotelemetry_core::dispatch;
 use monotelemetry_test::Recorder;
+use monotelemetry_tracecontext::TraceIdSink;
+use propagation::Protocols;
 use tower::Layer;
 use tower::ServiceExt;
 
@@ -41,7 +40,7 @@ async fn receive(local: Scope, baggage: &[&[u8]]) -> Scope {
         response.extensions_mut().insert(Scope::current());
         Ok::<_, Infallible>(response)
     });
-    let service = monotelemetry_tower::server_layer().layer(handler);
+    let service = propagation_tower::server_layer().layer(handler);
     let mut request = Request::builder()
         .header("traceparent", PARENT)
         .header("tracestate", "vendor=x");
@@ -58,9 +57,11 @@ async fn receive(local: Scope, baggage: &[&[u8]]) -> Scope {
 
 #[tokio::test]
 async fn extraction_preserves_local_properties_and_treats_trace_names_as_ordinary_keys() {
-    let local = Baggage::from_header("tenant=verified;local").unwrap();
+    let local = Protocols::default().receive(&Scope::default(), |k| {
+        (k == "baggage").then_some("tenant=verified;local".as_bytes())
+    });
     let scope = receive(
-        Scope::default().with(Context::from(local.clone())),
+        local.clone(),
         &[
             b"tenant=supplied;remote,region=east,traceparent=a,tracestate=b",
             b"region=west;preferred,trace_id=c,span_id=d,trace_flags=e",
@@ -70,12 +71,15 @@ async fn extraction_preserves_local_properties_and_treats_trace_names_as_ordinar
     .await;
     let _guard = scope.enter();
     let mut request = Request::new(());
-    monotelemetry_tower::inject_request(&mut request);
+    propagation_tower::client_layer().inject_request(&mut request);
     assert_eq!(
         request.headers()["baggage"],
         "tenant=verified;local,region=west;preferred,traceparent=a,tracestate=b,trace_id=c,span_id=d,trace_flags=e,traceId=f,spanId=g,traceFlags=h"
     );
-    assert_eq!(local.to_header().unwrap(), "tenant=verified;local");
+    assert_eq!(
+        Protocols::default().inject(&local, |_| None)[0].1,
+        "tenant=verified;local"
+    );
     assert_eq!(request.headers()["traceparent"], PARENT);
 }
 
@@ -95,7 +99,7 @@ async fn oversized_baggage_leaves_local_fields_and_trace_propagation_independent
             .header("baggage", &existing)
             .body(())
             .unwrap();
-        monotelemetry_tower::inject_request(&mut request);
+        propagation_tower::client_layer().inject_request(&mut request);
         assert_eq!(request.headers()["baggage"], existing);
         assert_eq!(request.headers()["traceparent"], PARENT);
         assert_eq!(request.headers()["tracestate"], "vendor=x");
@@ -128,9 +132,8 @@ async fn request_scope_carries_baggage_properties_and_trace_separately() {
         let _user = Context::current().with("user_id", "U7").bind();
         async {
             monotelemetry::event!("comment.posted");
-            let scope = Scope::current();
             let mut request = Request::new(());
-            monotelemetry_tower::inject_request(&mut request);
+            propagation_tower::client_layer().inject_request(&mut request);
             let headers = request.headers();
             assert_eq!(
                 headers["baggage"],
@@ -141,9 +144,6 @@ async fn request_scope_carries_baggage_properties_and_trace_separately() {
             assert!(!headers["traceparent"].is_sensitive());
             assert_eq!(headers["tracestate"], "vendor=x");
             assert!(headers["tracestate"].is_sensitive());
-            let trace = propagation::trace_context(&scope).unwrap();
-            assert_eq!(trace.traceparent(), PARENT);
-            assert_eq!(trace.tracestate(), Some("vendor=x"));
         }
         .in_current_scope()
     };
@@ -155,26 +155,38 @@ async fn request_scope_carries_baggage_properties_and_trace_separately() {
     assert_eq!(enriched[0].context.get("trace_id"), Some("custom"));
     assert_eq!(enriched[0].context.get("post_id"), Some("P42"));
     assert!(Context::current().is_empty());
-    assert!(propagation::trace_context(&Scope::current()).is_none());
+    assert!(
+        Protocols::default()
+            .inject(&Scope::current(), |_| None)
+            .is_empty()
+    );
 }
 
 #[test]
-fn trace_id_sink_reads_the_explicit_event_scope() {
+fn trace_id_sink_reads_the_scope_saved_at_prepare() {
     let output = Recorder::default();
     let app = Emitter::builder()
         .sink(TraceIdSink::new(output.clone()))
         .build();
     let base = Scope::current().with(&app);
     let other = PARENT.replace("4bf9", "cccc");
-    let remote = propagation::receive(&base, |name| {
+    let remote = Protocols::default().receive(&base, |name| {
         (name == "traceparent").then_some(other.as_bytes())
     });
-    let _guard = propagation::receive(&base, |name| {
-        (name == "traceparent").then_some(PARENT.as_bytes())
-    })
-    .enter();
-    dispatch::emit(&remote, "other", Body::default);
-    dispatch::emit(&base, "local", Body::default);
+    let _guard = Protocols::default()
+        .receive(&base, |name| {
+            (name == "traceparent").then_some(PARENT.as_bytes())
+        })
+        .enter();
+    let pending = {
+        let _scope = remote.enter();
+        dispatch::prepare("other").unwrap()
+    };
+    pending.emit(|_, _| Body::default());
+    {
+        let _scope = base.enter();
+        monotelemetry::event!("local");
+    }
     {
         let _inner = Context::current().with("trace_id", "").bind();
         monotelemetry::event!("explicit");
@@ -199,7 +211,7 @@ async fn cancellation_runs_cleanup_in_the_original_scope() {
     let app = Emitter::builder()
         .sink(TraceIdSink::new(output.clone()))
         .build();
-    let inner = propagation::receive(
+    let inner = Protocols::default().receive(
         &Scope::current()
             .with(&app)
             .with(Context::current().with("id", "inner")),
@@ -272,7 +284,7 @@ async fn captured_and_ambient_routes_are_independent() {
 
 #[test]
 fn missing_or_invalid_parent_clears_the_trace_but_keeps_the_request_fields() {
-    let base = propagation::receive(
+    let base = Protocols::default().receive(
         &Scope::default().with(Context::default().with("region", "eu")),
         |name| match name {
             "traceparent" => Some(PARENT.as_bytes()),
@@ -281,28 +293,29 @@ fn missing_or_invalid_parent_clears_the_trace_but_keeps_the_request_fields() {
         },
     );
     for parent in [None, Some("bad".as_bytes())] {
-        let request = propagation::receive(&base, |name| match name {
+        let request = Protocols::default().receive(&base, |name| match name {
             "traceparent" => parent,
             "baggage" => Some("region=us,file_id=F42".as_bytes()),
             _ => None,
         });
-        assert!(propagation::trace_context(&request).is_none());
         let _guard = request.enter();
         let mut outgoing = Request::new(());
-        monotelemetry_tower::inject_request(&mut outgoing);
+        propagation_tower::client_layer().inject_request(&mut outgoing);
         assert_eq!(outgoing.headers()["baggage"], "region=eu,file_id=F42");
         assert!(!outgoing.headers().contains_key("traceparent"));
         assert!(!outgoing.headers().contains_key("tracestate"));
     }
-    assert_eq!(
-        propagation::trace_context(&base).unwrap().traceparent(),
-        PARENT
-    );
+    let headers: HashMap<_, _> = Protocols::default()
+        .inject(&base, |_| None)
+        .into_iter()
+        .collect();
+    assert_eq!(headers["traceparent"], PARENT);
+    assert_eq!(headers["tracestate"], "vendor=old");
 }
 
 #[test]
 fn custom_transport_preserves_properties_and_never_mixes_trace_headers() {
-    let incoming = propagation::receive(&Scope::default(), |name| match name {
+    let incoming = Protocols::default().receive(&Scope::default(), |name| match name {
         "baggage" => Some("region=us;edge,file_id=F42;tag=hot".as_bytes()),
         "traceparent" => Some(PARENT.as_bytes()),
         "tracestate" => Some("vendor=first".as_bytes()),
@@ -313,7 +326,7 @@ fn custom_transport_preserves_properties_and_never_mixes_trace_headers() {
         ("tracestate", "vendor=other".to_owned()),
     ]);
     for (name, value) in
-        propagation::inject(&incoming, |key| outgoing.get(key).map(String::as_bytes))
+        Protocols::default().inject(&incoming, |key| outgoing.get(key).map(String::as_bytes))
     {
         outgoing.insert(name, value.into_owned());
     }
@@ -321,10 +334,13 @@ fn custom_transport_preserves_properties_and_never_mixes_trace_headers() {
     assert_eq!(outgoing["tracestate"], "vendor=other");
     assert!(!outgoing.contains_key("traceparent"));
     assert!(
-        propagation::inject(&incoming, |key| outgoing.get(key).map(String::as_bytes)).is_empty()
+        Protocols::default()
+            .inject(&incoming, |key| outgoing.get(key).map(String::as_bytes))
+            .is_empty()
     );
 
-    let forwarded: HashMap<_, _> = propagation::inject(&incoming, |_| None)
+    let forwarded: HashMap<_, _> = Protocols::default()
+        .inject(&incoming, |_| None)
         .into_iter()
         .collect();
     assert_eq!(forwarded["traceparent"], PARENT);

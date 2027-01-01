@@ -14,7 +14,7 @@
 
 use std::time::Instant;
 
-use baggage::Baggage;
+use baggage::propagation;
 use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::Scope;
@@ -58,9 +58,14 @@ async fn main() {
 async fn execute(worker: Scope) {
     let start = Instant::now();
     monotelemetry::event!("query.started");
-    let outgoing = Baggage::from(Context::current()).to_header().unwrap();
-    let incoming = Baggage::from_header(outgoing).unwrap();
-    let remote = worker.with(Context::from(incoming));
+    let current = Scope::current();
+    let outgoing = propagation::inject(&current, |_| None);
+    let remote = propagation::receive(&worker, |name| {
+        outgoing
+            .iter()
+            .filter(move |(k, _)| *k == name)
+            .map(|(_, v)| v.as_bytes())
+    });
     let result = tokio::spawn(read_partition().in_scope(remote)).await;
     let outcome = if result.is_ok() { "ok" } else { "failed" };
     monotelemetry::event!(

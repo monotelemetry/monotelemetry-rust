@@ -13,38 +13,28 @@
 # limitations under the License.
 
 [package]
-name = "monotelemetry-actix"
-version = "0.0.3"
+name = "monotelemetry-tracecontext"
+version = "0.0.1"
 
-description = "W3C Baggage and Trace Context propagation for Actix Web and awc."
-documentation = "https://docs.rs/monotelemetry-actix"
-keywords = ["monotelemetry", "tracecontext", "baggage", "actix-web", "awc"]
+description = "Add incoming W3C trace IDs to a MonoTelemetry sink."
+documentation = "https://docs.rs/monotelemetry-tracecontext"
+keywords = ["observability", "tracecontext", "monotelemetry"]
 
-categories = ["asynchronous", "web-programming"]
-
+categories.workspace = true
 edition.workspace = true
 homepage.workspace = true
 license.workspace = true
 readme = "README.md"
 repository.workspace = true
-rust-version = "1.95.0"
+rust-version.workspace = true
 
 [package.metadata.docs.rs]
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
-[features]
-actix-web = ["dep:actix-http", "dep:actix-web", "dep:pin-project-lite"]
-awc = ["dep:actix-http", "dep:actix-service", "dep:awc"]
-default = ["actix-web"]
-
 [dependencies]
-actix-http = { workspace = true, optional = true }
-actix-service = { workspace = true, optional = true }
-actix-web = { workspace = true, optional = true }
-awc = { workspace = true, optional = true }
-monotelemetry = { workspace = true }
-pin-project-lite = { workspace = true, optional = true }
+monotelemetry.workspace = true
+tracecontext.workspace = true
 
 [lints]
 workspace = true

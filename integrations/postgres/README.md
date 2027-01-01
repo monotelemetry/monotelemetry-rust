@@ -17,7 +17,7 @@ use monotelemetry_postgres::{sqlx::PgPool, PostgresSink};
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let pool = PgPool::connect(&std::env::var("DATABASE_URL")?).await?;
     let sink = PostgresSink::new(pool.clone(), "events")?;
-    let app = monotelemetry::init("uploads", sink)?;
+    monotelemetry::init("uploads", sink.clone())?;
     {
         let _file = monotelemetry::Context::current()
             .with("project_id", "P7")
@@ -26,7 +26,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         monotelemetry::event!("file.uploaded", size_bytes = 4096);
         monotelemetry::event!("file.indexed", pages = 3);
     }
-    app.shutdown().await;
+    sink.shutdown().await;
     pool.close().await;
     Ok(())
 }

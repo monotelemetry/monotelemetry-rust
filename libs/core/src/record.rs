@@ -40,8 +40,15 @@ type InlineFields = [(Cow<'static, str>, Value); 4];
 pub struct Body(SmallVec<InlineFields>);
 
 impl Body {
+    #[doc(hidden)]
     #[inline]
-    pub(crate) fn from_unique<const N: usize>(fields: [(&'static str, Value); N]) -> Self {
+    pub fn __from_unique<const N: usize>(fields: [(&'static str, Value); N]) -> Self {
+        debug_assert!(
+            fields
+                .iter()
+                .enumerate()
+                .all(|(i, (key, _))| fields[..i].iter().all(|(k, _)| k != key))
+        );
         let fields = fields.map(|(key, value)| (Cow::Borrowed(key), value));
         let mut body = Self::default();
         if N > body.0.inline_size() {
@@ -276,7 +283,7 @@ impl<K: Into<Cow<'static, str>>> FromIterator<(K, Value)> for Body {
 /// source.insert("service", "uploads".into());
 /// assert_eq!(source.get("service").unwrap(), "uploads");
 /// ```
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Source {
     fields: Arc<BTreeMap<Cow<'static, str>, Value>>,
     component: Option<Value>,
@@ -284,15 +291,6 @@ pub struct Source {
 }
 
 impl Source {
-    pub(crate) fn set_defaults(&mut self, component: Option<Value>, location: Option<Value>) {
-        if component.is_some() && !self.contains_key("component") {
-            self.component = component;
-        }
-        if location.is_some() && !self.contains_key("code_location") {
-            self.location = location;
-        }
-    }
-
     /// Borrows a configured or automatic field, including JSON `null`.
     ///
     /// ```rust
@@ -301,14 +299,12 @@ impl Source {
     /// source.insert("node", 42.into());
     /// assert_eq!(source.get("node").unwrap().as_u64(), Some(42));
     /// ```
+    #[inline]
     pub fn get(&self, key: &str) -> Option<&Value> {
-        if let Some(value) = self.fields.get(key) {
-            return Some(value);
-        }
         match key {
             "component" => self.component.as_ref(),
             "code_location" => self.location.as_ref(),
-            _ => None,
+            _ => self.fields.get(key),
         }
     }
 
@@ -325,8 +321,8 @@ impl Source {
     /// ```
     pub fn get_mut(&mut self, key: &str) -> Option<&mut Value> {
         match key {
-            "component" if self.component.is_some() => self.component.as_mut(),
-            "code_location" if self.location.is_some() => self.location.as_mut(),
+            "component" => self.component.as_mut(),
+            "code_location" => self.location.as_mut(),
             _ if self.fields.contains_key(key) => Arc::make_mut(&mut self.fields).get_mut(key),
             _ => None,
         }
@@ -340,6 +336,7 @@ impl Source {
     /// source.insert("service", "uploads".into());
     /// assert!(source.contains_key("service"));
     /// ```
+    #[inline]
     pub fn contains_key(&self, key: &str) -> bool {
         self.get(key).is_some()
     }
@@ -418,12 +415,14 @@ impl Source {
     /// let old = source.insert("service", "indexer".into());
     /// assert_eq!(old, Some("uploads".into()));
     /// ```
+    #[inline]
     pub fn insert(&mut self, key: impl Into<Cow<'static, str>>, value: Value) -> Option<Value> {
         let key = key.into();
-        let automatic = self.take_automatic(&key);
-        Arc::make_mut(&mut self.fields)
-            .insert(key, value)
-            .or(automatic)
+        match key.as_ref() {
+            "component" => self.component.replace(value),
+            "code_location" => self.location.replace(value),
+            _ => Arc::make_mut(&mut self.fields).insert(key, value),
+        }
     }
 
     /// Removes a field, including one supplied by the call site.
@@ -436,19 +435,10 @@ impl Source {
     /// assert!(!source.contains_key("service"));
     /// ```
     pub fn remove(&mut self, key: &str) -> Option<Value> {
-        if let Some(value) = self.take_automatic(key) {
-            return Some(value);
-        }
-        if !self.fields.contains_key(key) {
-            return None;
-        }
-        Arc::make_mut(&mut self.fields).remove(key)
-    }
-
-    fn take_automatic(&mut self, key: &str) -> Option<Value> {
         match key {
             "component" => self.component.take(),
             "code_location" => self.location.take(),
+            _ if self.fields.contains_key(key) => Arc::make_mut(&mut self.fields).remove(key),
             _ => None,
         }
     }
@@ -478,22 +468,13 @@ impl Source {
     }
 }
 
-impl PartialEq for Source {
-    fn eq(&self, other: &Self) -> bool {
-        self.len() == other.len() && self.iter().all(|(k, v)| other.get(k) == Some(v))
-    }
-}
-
-impl Eq for Source {}
-
 impl<K: Into<Cow<'static, str>>> FromIterator<(K, Value)> for Source {
     fn from_iter<T: IntoIterator<Item = (K, Value)>>(iter: T) -> Self {
-        let fields = iter.into_iter().map(|(k, v)| (k.into(), v)).collect();
-        Self {
-            fields: Arc::new(fields),
-            component: None,
-            location: None,
+        let mut source = Self::default();
+        for (key, value) in iter {
+            source.insert(key, value);
         }
+        source
     }
 }
 

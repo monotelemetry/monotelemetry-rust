@@ -77,7 +77,7 @@ async fn writes_typed_rows_with_credentials_only_in_headers() {
     let emitter = Emitter::builder()
         .source("service", "comments")
         .sink(memory.clone())
-        .sink(sink)
+        .sink(sink.clone())
         .build();
     let scope = Scope::current()
         .with(&emitter)
@@ -95,7 +95,7 @@ async fn writes_typed_rows_with_credentials_only_in_headers() {
             text = "第一行\n\"quoted\""
         );
     }
-    emitter.flush().await;
+    sink.flush().await;
     let (uri, headers, params, body) = requests.try_recv().unwrap();
     assert_eq!(headers["x-clickhouse-user"], "writer");
     assert_eq!(headers["x-clickhouse-key"], "test-key");
@@ -124,13 +124,13 @@ async fn writes_typed_rows_with_credentials_only_in_headers() {
         .unwrap();
     let (_, _, _, query) = requests.try_recv().unwrap();
     assert_eq!(query, "SELECT 1");
-    emitter.shutdown().await;
+    sink.shutdown().await;
     assert!(requests.try_recv().is_err());
     {
         let _scope = scope.enter();
         monotelemetry::event!("too.late");
     }
-    emitter.flush().await;
+    sink.flush().await;
 }
 
 #[tokio::test]
@@ -170,13 +170,13 @@ async fn reports_redacted_failures_without_ddl_or_retries() {
         .with_password("test-key")
         .with_compression(Compression::None);
     let sink = ClickHouseSink::new(client, "events").unwrap();
-    let emitter = Emitter::builder().sink(sink).build();
+    let emitter = Emitter::builder().sink(sink.clone()).build();
     monotelemetry::event!(emitter, "missing");
-    emitter.flush().await;
+    sink.flush().await;
     monotelemetry::event!(emitter, "unknown");
-    emitter.flush().await;
+    sink.flush().await;
     monotelemetry::event!(emitter, "ok");
-    emitter.shutdown().await;
+    sink.shutdown().await;
     for _ in 0..3 {
         assert!(requests.try_recv().unwrap().starts_with("INSERT INTO "));
     }

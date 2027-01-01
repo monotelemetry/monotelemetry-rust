@@ -47,7 +47,7 @@ async fn validates_table_names_before_connecting() {
     }
     for name in ["events", "app.Events", &"x".repeat(63)] {
         let sink = PostgresSink::new(pool.clone(), name).unwrap();
-        Emitter::builder().sink(sink).build().shutdown().await;
+        sink.shutdown().await;
     }
     assert_eq!(pool.size(), 0);
 }
@@ -56,11 +56,11 @@ async fn validates_table_names_before_connecting() {
 async fn flush_reports_closed_pool() {
     let pool = PgPool::connect_lazy("postgres://localhost/test").unwrap();
     let sink = PostgresSink::new(pool.clone(), "events").unwrap();
-    let emitter = Emitter::builder().sink(sink).build();
+    let emitter = Emitter::builder().sink(sink.clone()).build();
     pool.close().await;
     monotelemetry::event!(emitter, "comment.posted");
-    emitter.flush().await;
-    emitter.shutdown().await;
+    sink.flush().await;
+    sink.shutdown().await;
 }
 
 #[tokio::test]
@@ -80,7 +80,7 @@ async fn postgres_round_trip() {
     let sink = PostgresSink::new(pool.clone(), "pg_temp.events").unwrap();
     let emitter = Emitter::builder()
         .source("service", "comments")
-        .sink(sink)
+        .sink(sink.clone())
         .build();
     let scope = Scope::current()
         .with(&emitter)
@@ -89,7 +89,7 @@ async fn postgres_round_trip() {
         let _scope = scope.enter();
         monotelemetry::event!("comment.posted", data = ("O'Brien 的评论", true, 42));
     }
-    emitter.flush().await;
+    sink.flush().await;
     let Json(event): Json<Value> = sqlx::query_scalar("SELECT to_jsonb(e) FROM pg_temp.events e")
         .fetch_one(&pool)
         .await
@@ -106,7 +106,7 @@ async fn postgres_round_trip() {
             monotelemetry::event!("comment.indexed", index = i);
         }
     }
-    emitter.shutdown().await;
+    sink.shutdown().await;
     let count: i64 =
         sqlx::query_scalar("SELECT count(DISTINCT body->>'index') FROM pg_temp.events")
             .fetch_one(&pool)
@@ -115,12 +115,12 @@ async fn postgres_round_trip() {
     assert_eq!(count, 300);
 
     let sink = PostgresSink::new(pool.clone(), "pg_temp.events").unwrap();
-    let emitter = Emitter::builder().sink(sink).build();
+    let emitter = Emitter::builder().sink(sink.clone()).build();
     monotelemetry::event!(emitter, "index.started");
     monotelemetry::event!(emitter, "index.raw", files = ["a\0b"]);
     monotelemetry::event!(emitter, "index.finished", text = r"\u0000");
-    emitter.flush().await;
-    emitter.shutdown().await;
+    sink.flush().await;
+    sink.shutdown().await;
     let rows: Vec<(String, Option<String>)> = sqlx::query_as(
         "SELECT name, body->>'text' FROM pg_temp.events WHERE name LIKE 'index.%' ORDER BY name",
     )
@@ -139,9 +139,9 @@ async fn postgres_round_trip() {
         .execute(&pool)
         .await
         .unwrap();
-    let missing = PostgresSink::new(pool.clone(), "pg_temp.events").unwrap();
-    let emitter = Emitter::builder().sink(missing).build();
+    let sink = PostgresSink::new(pool.clone(), "pg_temp.events").unwrap();
+    let emitter = Emitter::builder().sink(sink.clone()).build();
     monotelemetry::event!(emitter, "missing");
-    emitter.shutdown().await;
+    sink.shutdown().await;
     pool.close().await;
 }

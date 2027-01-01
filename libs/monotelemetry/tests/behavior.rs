@@ -29,7 +29,6 @@ use monotelemetry::ScopedExt;
 use monotelemetry::Sink;
 use monotelemetry::event::Body;
 use monotelemetry::event::Value as Field;
-use monotelemetry::sink::Drain;
 use monotelemetry::sink::FilterSink;
 use monotelemetry::sink::JsonSink;
 use monotelemetry::sink::MapSink;
@@ -377,7 +376,7 @@ fn suppression_keeps_context_and_restores_emission_after_nested_calls() {
             assert_eq!(Context::current().get("tenant"), Some("acme"));
             suppress(|| monotelemetry::event!("nested"));
             monotelemetry::event!(emitter, "explicit");
-            dispatch::emit(&request, "direct", Body::default);
+            assert!(dispatch::prepare("direct").is_none());
             let mut evaluated = false;
             monotelemetry::event!(
                 "suppressed",
@@ -410,9 +409,10 @@ fn name_filters_suppress_recursive_events() {
         .build();
     {
         let _emitter = emitter.bind();
-        let ctx = Scope::current();
-        dispatch::emit(&ctx, "ignored", Body::default);
-        dispatch::emit(&ctx, "db.read", Body::default);
+        assert!(dispatch::prepare("ignored").is_none());
+        dispatch::prepare("db.read")
+            .unwrap()
+            .emit(|_, _| Body::default());
     }
     let events = memory.take();
     assert_eq!(events.len(), 1);
@@ -519,7 +519,9 @@ fn configured_source_fields_take_precedence_over_the_callsite() {
             code_location = "east"
         );
         monotelemetry::event!("query");
-        dispatch::emit(&Scope::current(), "query", Body::default);
+        dispatch::prepare("query")
+            .unwrap()
+            .emit(|_, _| Body::default());
     }
     let events = memory.take();
     let first = &events[0].source;
@@ -903,18 +905,17 @@ impl io::Write for Output {
     }
 }
 
-#[tokio::test]
-async fn json_sink_drains_a_buffered_writer_and_keeps_the_context_of_each_event() {
+#[test]
+fn json_sink_flushes_a_buffered_writer_and_keeps_the_context_of_each_event() {
     let output = Output::default();
-    let app = Emitter::builder()
-        .sink(JsonSink::new(io::BufWriter::new(output.clone())))
-        .build();
+    let sink = JsonSink::new(io::BufWriter::new(output.clone()));
+    let app = Emitter::builder().sink(sink.clone()).build();
     {
         let _emitter = app.bind();
         let _guard = Context::current().with("file_id", "F42").bind();
         monotelemetry::event!("file.uploaded", label = "a\nb");
     }
-    app.flush().await;
+    sink.flush();
     let first = output.0.lock().unwrap().clone();
     assert!(first.ends_with(b"\n"));
     let event: Value = serde_json::from_slice(&first).unwrap();
@@ -922,7 +923,7 @@ async fn json_sink_drains_a_buffered_writer_and_keeps_the_context_of_each_event(
     assert_eq!(event["body"]["label"], "a\nb");
 
     monotelemetry::event!(app, "file.indexed");
-    app.shutdown().await;
+    sink.flush();
     let bytes = output.0.lock().unwrap();
     assert_eq!(bytes.iter().filter(|&&b| b == b'\n').count(), 2);
     let next: Value = serde_json::from_slice(&bytes[first.len()..]).unwrap();
@@ -1488,99 +1489,4 @@ fn event_json_round_trips_signed_unix_nanoseconds() {
                 .to_string()
         );
     }
-}
-
-#[derive(Clone)]
-struct Buffered(Drain);
-
-impl Sink for Buffered {
-    fn emit(&self, _: Event) {}
-
-    fn drains(&self) -> Vec<Drain> {
-        vec![self.0.clone()]
-    }
-}
-
-#[tokio::test]
-async fn only_active_emitters_count_toward_shared_writer_shutdown() {
-    let log = Arc::new(Mutex::new(vec![]));
-    let observer = Arc::downgrade(&log);
-    let output = Buffered(Drain::new(
-        log.clone(),
-        |log| async move {
-            log.lock().unwrap().push(false);
-        },
-        |log| async move {
-            log.lock().unwrap().push(true);
-        },
-    ));
-    let first = Emitter::builder()
-        .sink(output.clone())
-        .sink(FilterSink::by_name(output.clone(), |_| false))
-        .build();
-    let last = Emitter::builder().sink(output.clone()).build();
-    let temporary = Emitter::builder().sink(output.clone()).build();
-    drop(temporary);
-    first.flush().await;
-    first.shutdown().await;
-    last.shutdown().await;
-    first.shutdown().await;
-    last.flush().await;
-    assert_eq!(
-        *observer.upgrade().unwrap().lock().unwrap(),
-        [false, false, true]
-    );
-}
-
-#[test]
-fn concurrent_emitters_close_the_writer_once() {
-    use std::sync::Barrier;
-
-    let closes = Arc::new(AtomicUsize::new(0));
-    let output = Buffered(Drain::new(
-        closes.clone(),
-        |_| async {},
-        |closes| async move {
-            closes.fetch_add(1, Ordering::Relaxed);
-        },
-    ));
-    let barrier = Barrier::new(16);
-    let emitters: Vec<_> = (0..16)
-        .map(|_| Emitter::builder().sink(output.clone()).build())
-        .collect();
-    std::thread::scope(|threads| {
-        for emitter in &emitters {
-            threads.spawn(|| {
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .build()
-                    .unwrap();
-                barrier.wait();
-                runtime.block_on(emitter.shutdown());
-            });
-        }
-    });
-    assert_eq!(closes.load(Ordering::Relaxed), 1);
-}
-
-#[tokio::test]
-async fn clones_resume_cancelled_shutdown_and_share_completion() {
-    let attempts = Arc::new(AtomicUsize::new(0));
-    let output = Buffered(Drain::new(
-        attempts.clone(),
-        |_| async {},
-        |attempts| async move {
-            attempts.fetch_add(1, Ordering::Relaxed);
-            tokio::task::yield_now().await;
-        },
-    ));
-    let app = Emitter::builder().sink(output).build();
-    {
-        let mut op = std::pin::pin!(app.shutdown());
-        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-        assert!(op.as_mut().poll(&mut cx).is_pending());
-    }
-    let copy = app.clone();
-    tokio::join!(app.shutdown(), copy.shutdown());
-    app.shutdown().await;
-    assert_eq!(attempts.load(Ordering::Relaxed), 1);
 }

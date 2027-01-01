@@ -70,17 +70,6 @@ pub enum Value {
 }
 
 impl Value {
-    /// Keeps a static string without allocating.
-    ///
-    /// ```rust
-    /// # use monotelemetry_value::Value;
-    /// let method = Value::from_static("GET");
-    /// assert_eq!(method.as_str(), Some("GET"));
-    /// ```
-    pub const fn from_static(text: &'static str) -> Self {
-        Self::String(Text::from_static(text))
-    }
-
     /// Borrows the text of a string.
     ///
     /// ```rust
@@ -342,7 +331,6 @@ macro_rules! compare {
 compare!(as_bool, bool);
 compare!(as_i64, i8, i16, i32, i64, isize);
 compare!(as_u64, u8, u16, u32, u64, usize);
-compare!(as_f64, f32, f64);
 
 /// String contents of a [`Value::String`].
 ///
@@ -356,7 +344,14 @@ compare!(as_f64, f32, f64);
 pub struct Text(SmolStr);
 
 impl Text {
-    const fn from_static(text: &'static str) -> Self {
+    /// Keeps a static string without allocating.
+    ///
+    /// ```rust
+    /// # use monotelemetry_value::{Text, Value};
+    /// const METHOD: Value = Value::String(Text::from_static("GET"));
+    /// assert_eq!(METHOD.as_str(), Some("GET"));
+    /// ```
+    pub const fn from_static(text: &'static str) -> Self {
         Self(SmolStr::new_static(text))
     }
 

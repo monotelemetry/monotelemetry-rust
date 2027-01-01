@@ -9,11 +9,11 @@ Keep documented workflows synchronized with structural changes, and run `cargo x
 | Directory            | Package(s)             | Purpose                                                                                              |
 | :------------------- | :--------------------- | :--------------------------------------------------------------------------------------------------- |
 | `libs/monotelemetry` | `monotelemetry`        | Application facade, emitter builder, sink contract, delivery and macro re-exports.                   |
-| `libs/core`          | `monotelemetry-core`   | Shared event model, scope, emitter handle, dispatch and process default.                             |
+| `libs/core`          | `monotelemetry-core`   | Shared event model, scope keys, dispatch and process default.                                        |
 | `libs/value`         | `monotelemetry-value`  | Owned event values and optional Serde capture.                                                       |
 | `libs/macros`        | `monotelemetry-macros` | Procedural macros for `event!` and `#[scope]`.                                                       |
 | `libs/batch`         | `monotelemetry-batch`  | Shared worker for batched database sinks.                                                            |
-| `integrations/*`     | `monotelemetry-*`      | Framework middleware, log and tracing bridges, database sinks and OpenTelemetry export.              |
+| `integrations/*`     | `monotelemetry-*`      | Trace Context sink, log and tracing bridges, database sinks and OpenTelemetry export.              |
 | `examples`           | `examples`             | Runnable end-to-end scenarios and HTTP, gRPC, Actix, and OTLP integration tests (`publish = false`). |
 | `xtask`              | `x`                    | Workspace automation entrypoint exposed via the `cargo x` alias in `.cargo/config.toml`.             |
 
@@ -42,7 +42,8 @@ Declare workspace and external crate dependencies in root `Cargo.toml` with thre
 ## Crate boundaries
 
 - Treat every interface used across crates as a compatibility commitment. For ordinary callers, document and support the public API or move the implementation behind an existing boundary. Reserve `#[doc(hidden)]` for implementation details that macro expansions must access from downstream crates.
-- Keep shared types, scope keys and process defaults in a compatible version of `monotelemetry-core` across crates. When changing a cross-crate interface, including a hidden re-export, check the consumer’s `cargo tree -d` for multiple versions that could split type identity or bindings.
+- Design `monotelemetry` for application developers. Keep helpers used only by adapters in the integrations that need them. Share an implementation across integrations when duplicating the behavior would risk incompatible results.
+- Reserve `monotelemetry-core` for thread-local state, scope keys, process defaults and the types and interfaces whose identity must stay compatible across crates. When changing a cross-crate interface, including a hidden re-export, check the consumer’s `cargo tree -d` for multiple versions that could split type identity or bindings.
 - Choose one public path per type within the facade. Keep common entry points at the root and group related APIs in public modules. Use re-exports to expose the chosen path without also publishing the implementation module.
 - Run `cargo tree -e normal` in each affected crate. Check that optional integrations bring in only the dependencies they use.
 

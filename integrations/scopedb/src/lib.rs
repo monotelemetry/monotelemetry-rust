@@ -17,7 +17,6 @@
 #![doc = include_str!("../README.md")]
 
 use std::io;
-use std::sync::Arc;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -25,7 +24,6 @@ use std::time::Duration;
 use monotelemetry::Event;
 use monotelemetry::Sink;
 use monotelemetry::event::Value;
-use monotelemetry::sink::Drain;
 use monotelemetry::sink::suppress;
 use monotelemetry::sink::warn;
 pub use monotelemetry_batch::QueueConfig;
@@ -44,18 +42,15 @@ use tokio::runtime::Builder;
 /// use monotelemetry_scopedb::ScopeDBSink;
 ///
 /// async fn record(output: ScopeDBSink) {
-///     let app = monotelemetry::Emitter::builder().sink(output).build();
+///     let app = monotelemetry::Emitter::builder()
+///         .sink(output.clone())
+///         .build();
 ///     monotelemetry::event!(app, "file.uploaded", size_bytes = 4096);
-///     app.shutdown().await;
+///     output.shutdown().await;
 /// }
 /// ```
 #[derive(Clone)]
 pub struct ScopeDBSink {
-    writer: Arc<Writer>,
-    drain: Drain,
-}
-
-struct Writer {
     stream: AppendStream,
     stop: tokio::sync::mpsc::Sender<()>,
 }
@@ -142,28 +137,39 @@ impl ScopeDBSink {
                 })
             })?;
         let stream = started.recv().map_err(io::Error::other)??;
-        let writer = Arc::new(Writer { stream, stop });
-        let drain = Drain::new(
-            writer.clone(),
-            |writer| async move {
-                if writer.stream.flush().await.is_err() {
-                    warn("ScopeDB", "flush failed", "");
-                }
-            },
-            |writer| async move {
-                let _ = writer.stop.try_send(());
-                writer.stop.closed().await;
-            },
-        );
-        Ok(Self { writer, drain })
+        Ok(Self { stream, stop })
+    }
+
+    /// Waits for pending writes and keeps the sink open.
+    ///
+    /// ```rust
+    /// # use monotelemetry_scopedb::ScopeDBSink;
+    /// async fn checkpoint(sink: &ScopeDBSink) {
+    ///     sink.flush().await;
+    /// }
+    /// ```
+    pub async fn flush(&self) {
+        if self.stream.flush().await.is_err() {
+            warn("ScopeDB", "flush failed", "");
+        }
+    }
+
+    /// Finishes pending writes and stops the worker for all clones. Finish producers first.
+    /// If the wait is cancelled, call this again to wait for completion.
+    ///
+    /// ```rust
+    /// # use monotelemetry_scopedb::ScopeDBSink;
+    /// async fn finish(sink: &ScopeDBSink) {
+    ///     sink.shutdown().await;
+    /// }
+    /// ```
+    pub async fn shutdown(&self) {
+        let _ = self.stop.try_send(());
+        self.stop.closed().await;
     }
 }
 
 impl Sink for ScopeDBSink {
-    fn drains(&self) -> Vec<Drain> {
-        vec![self.drain.clone()]
-    }
-
     fn emit(&self, mut row: Event) {
         for (_, value) in row.body.iter_mut() {
             encode_integers(value);
@@ -173,7 +179,7 @@ impl Sink for ScopeDBSink {
                 encode_integers(value);
             }
         }
-        if let Err(error) = self.writer.stream.try_send(&row) {
+        if let Err(error) = self.stream.try_send(&row) {
             report_rejection(error);
         }
     }

@@ -14,7 +14,7 @@
 
 use std::env;
 
-use baggage::Baggage;
+use ::baggage::propagation;
 use jiff::Timestamp;
 use monotelemetry::Context;
 use monotelemetry::Emitter;
@@ -63,18 +63,21 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
         );
         log::warn!(target: "comments", "moderation pending");
     }
-    producer.shutdown().await;
-    let header = Baggage::from(Context::from(&comments)).to_header()?;
-    let incoming = Scope::current()
-        .with(&indexer)
-        .with(Context::from(Baggage::from_header(header)?));
+    sink.flush().await;
+    let outgoing = propagation::inject(&comments, |_| None);
+    let incoming = propagation::receive(&Scope::current().with(&indexer), |name| {
+        outgoing
+            .iter()
+            .filter(move |(k, _)| *k == name)
+            .map(|(_, v)| v.as_bytes())
+    });
     assert_eq!(Context::from(&incoming).get("session_id"), Some("S1"));
     {
         let _scope = incoming.enter();
         let _span = tracing::info_span!("index", shard = 7).entered();
         tracing::info!(name: "comment.indexed", tokens = 12);
     }
-    indexer.shutdown().await;
+    sink.shutdown().await;
     let rows = client
         .query(format!(
             "FROM {} WHERE context['run_id'] = '{run_id}' SELECT time, name, body, source, context",

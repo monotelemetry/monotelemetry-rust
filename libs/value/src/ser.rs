@@ -27,6 +27,7 @@ use serde::ser::SerializeTupleStruct;
 use serde::ser::SerializeTupleVariant;
 
 use crate::Object;
+use crate::Text;
 use crate::Value;
 
 /// A failure to capture a Serde input as an event value.
@@ -134,7 +135,7 @@ impl Serializer for Capture {
         _: u32,
         variant: &'static str,
     ) -> Result<Value, CaptureError> {
-        Ok(Value::from_static(variant))
+        Ok(Value::String(Text::from_static(variant)))
     }
 
     fn serialize_newtype_struct<T: Serialize + ?Sized>(

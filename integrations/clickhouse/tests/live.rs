@@ -43,7 +43,7 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
             json!({"id":3, "primary":true, "tags":["writer","db"]}),
         )
         .sink(memory.clone())
-        .sink(sink)
+        .sink(sink.clone())
         .build();
     let scope = Scope::current().with(&emitter).with(
         Context::current()
@@ -69,7 +69,7 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
             missing = None::<u32>
         );
     }
-    emitter.flush().await;
+    sink.flush().await;
     let query = client
         .query(
             "SELECT assumeNotNull(sum(body.mentions.:Int64)), assumeNotNull(any(body.day.:String)) FROM events
@@ -84,7 +84,7 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
         let _scope = scope.enter();
         monotelemetry::event!("notification.sent", recipient_id = "U8");
     }
-    emitter.shutdown().await;
+    sink.shutdown().await;
     let bytes = client
         .query(
             "SELECT time, name, body, source, context FROM events

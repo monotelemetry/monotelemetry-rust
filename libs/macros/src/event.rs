@@ -31,8 +31,8 @@ use crate::sdk;
 
 pub fn parse(input: ParseStream) -> Result<TokenStream> {
     let sdk = sdk();
-    let scope = Ident::new("__monotelemetry_scope", Span::mixed_site());
     let pending = Ident::new("__monotelemetry_pending", Span::mixed_site());
+    let source = Ident::new("__monotelemetry_source", Span::mixed_site());
     let explicit = if input.peek(LitStr) {
         None
     } else {
@@ -53,6 +53,7 @@ pub fn parse(input: ParseStream) -> Result<TokenStream> {
     }
     let fields = parse_fields(input)?;
     let inputs = Ident::new("__monotelemetry_fields", Span::mixed_site());
+    let static_value = |text: TokenStream| quote!(#sdk::event::Value::String(#sdk::event::Text::from_static(#text)));
     let mut args = Vec::new();
     let mut seen = HashSet::new();
     let mut body = Vec::new();
@@ -70,7 +71,8 @@ pub fn parse(input: ParseStream) -> Result<TokenStream> {
             })
         ) {
             args.push(quote!(#expr));
-            body.push(quote!((#name, #sdk::event::Value::from_static(#inputs.#index))));
+            let value = static_value(quote!(#inputs.#index));
+            body.push(quote!((#name, #value)));
         } else {
             args.push(quote!(&(#expr)));
             body.push(quote!((#name, #sdk::event::capture(#inputs.#index))));
@@ -78,16 +80,25 @@ pub fn parse(input: ParseStream) -> Result<TokenStream> {
     }
     args.reverse();
     body.reverse();
+    let component = static_value(quote!(::core::module_path!()));
+    let location = static_value(quote!(::core::concat!(
+        ::core::file!(),
+        ":",
+        ::core::line!()
+    )));
     Ok(quote! {{
         let #emitter = #select;
-        let #scope = #sdk::Scope::current();
-        if let ::core::option::Option::Some(#pending) = #sdk::__prepare(&#scope, #name, #emitter.as_ref()) {
+        if let ::core::option::Option::Some(#pending) = #sdk::__prepare(#name, #emitter) {
             match (#(#args,)*) {
-                #inputs => #pending.emit_static(
-                    ::core::module_path!(),
-                    ::core::concat!(::core::file!(), ":", ::core::line!()),
-                    || [#(#body),*],
-                ),
+                #inputs => #pending.emit(|#source, _| {
+                    if !#source.contains_key("component") {
+                        #source.insert("component", #component);
+                    }
+                    if !#source.contains_key("code_location") {
+                        #source.insert("code_location", #location);
+                    }
+                    #sdk::event::Body::__from_unique([#(#body),*])
+                }),
             }
         }
     }})

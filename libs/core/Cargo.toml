@@ -38,7 +38,6 @@ monotelemetry-value = { workspace = true }
 scopes = { workspace = true, features = ["stream"] }
 serde = { workspace = true, features = ["derive"] }
 smallvec = { workspace = true }
-tracecontext = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }

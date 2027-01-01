@@ -23,8 +23,9 @@ use std::time::Instant;
 
 use monotelemetry::Context;
 use monotelemetry::Emitter;
-use monotelemetry::Scope;
 use monotelemetry::event::Body;
+use monotelemetry::event::Source;
+use monotelemetry::event::Text;
 use monotelemetry::event::Value;
 use monotelemetry::event::capture;
 use monotelemetry::sink::suppress;
@@ -126,15 +127,12 @@ pub fn install() -> Result<(), SetGlobalDefaultError> {
     tracing_core::dispatcher::set_global_default(Dispatch::new(subscriber))
 }
 
-fn scope(emitter: Option<&Emitter>) -> Scope {
-    match emitter {
-        Some(emitter) => Scope::current().with(emitter),
-        None => Scope::current(),
-    }
-}
-
 fn enabled(meta: &Metadata<'_>, emitter: Option<&Emitter>) -> bool {
-    meta.is_span() || prepare(&scope(emitter), event_name(meta)).is_some()
+    if meta.is_span() {
+        return true;
+    }
+    let _emitter = emitter.map(Emitter::bind);
+    prepare(event_name(meta)).is_some()
 }
 
 #[derive(Default)]
@@ -158,13 +156,19 @@ impl Recorded {
         {
             self.values.remove("otel.name").unwrap()
         } else {
-            Value::from_static(meta.name())
+            Value::String(Text::from_static(meta.name()))
         };
         let mut body = Body::from([
             ("span_name", name),
-            ("kind", Value::from_static(kind.unwrap_or("internal"))),
+            (
+                "kind",
+                Value::String(Text::from_static(kind.unwrap_or("internal"))),
+            ),
             ("duration_s", duration.as_secs_f64().into()),
-            ("status", Value::from_static(status.unwrap_or("unset"))),
+            (
+                "status",
+                Value::String(Text::from_static(status.unwrap_or("unset"))),
+            ),
         ]);
         if self
             .values
@@ -232,21 +236,26 @@ impl Visit for Recorded {
     }
 }
 
-fn source<'a>(meta: &'a Metadata<'_>) -> (Option<&'a str>, Option<String>) {
-    let (target, module) = (meta.target(), meta.module_path());
-    let (file, line) = (meta.file(), meta.line());
-    let component = if target.is_empty() {
-        module.unwrap_or_default()
-    } else {
-        target
-    };
-    let file = file.unwrap_or_default();
-    let location = match line {
-        Some(line) => Some(format!("{file}:{line}")),
-        None if !file.is_empty() => Some(file.to_owned()),
-        None => None,
-    };
-    ((!component.is_empty()).then_some(component), location)
+fn set_source(source: &mut Source, meta: &Metadata<'_>) {
+    if !source.contains_key("component") {
+        let target = meta.target();
+        let component = if target.is_empty() {
+            meta.module_path().unwrap_or_default()
+        } else {
+            target
+        };
+        if !component.is_empty() {
+            source.insert("component", component.into());
+        }
+    }
+    if !source.contains_key("code_location") {
+        let file = meta.file().unwrap_or_default();
+        if let Some(line) = meta.line() {
+            source.insert("code_location", format!("{file}:{line}").into());
+        } else if !file.is_empty() {
+            source.insert("code_location", file.into());
+        }
+    }
 }
 
 struct ActiveSpan {
@@ -307,13 +316,13 @@ where
         let Some(active) = span.extensions_mut().remove::<ActiveSpan>() else {
             return;
         };
-        let scope = scope(self.emitter.as_ref());
-        let Some(pending) = prepare(&scope, "span") else {
+        let _emitter = self.emitter.as_ref().map(Emitter::bind);
+        let Some(pending) = prepare("span") else {
             return;
         };
-        let (component, location) = source(span.metadata());
         let body = active.fields.summary(span.metadata(), active.started);
-        pending.emit(component, location, |context| {
+        pending.emit(|source, context| {
+            set_source(source, span.metadata());
             if let Some(enrich) = &self.enrich
                 && let Some(dispatch) = self.dispatch.get().and_then(WeakDispatch::upgrade)
             {
@@ -335,10 +344,10 @@ where
     }
 
     fn on_event(&self, event: &tracing_core::Event<'_>, _: layer::Context<'_, S>) {
-        let scope = scope(self.emitter.as_ref());
+        let _emitter = self.emitter.as_ref().map(Emitter::bind);
         let normalized = event.normalized_metadata();
         let meta = normalized.as_ref().unwrap_or_else(|| event.metadata());
-        let Some(pending) = prepare(&scope, event_name(meta)) else {
+        let Some(pending) = prepare(event_name(meta)) else {
             return;
         };
         let mut fields = Recorded::default();
@@ -350,8 +359,10 @@ where
             .values
             .entry("level")
             .or_insert_with(|| meta.level().as_str().to_ascii_lowercase().into());
-        let (component, location) = source(meta);
-        pending.emit(component, location, |_| fields.values.into_iter().collect());
+        pending.emit(|source, _| {
+            set_source(source, meta);
+            fields.values.into_iter().collect()
+        });
     }
 }
 

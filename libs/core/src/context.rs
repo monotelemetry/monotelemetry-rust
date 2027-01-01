@@ -17,12 +17,9 @@ use std::fmt;
 
 use baggage::Baggage;
 use scopes::Binding;
-use scopes::Key;
 use scopes::Scope;
 use scopes::ScopeGuard;
 use serde::Serialize;
-
-static CONTEXT: Key<Context> = Key::new();
 
 /// Shared string fields that related events inherit. A field added here can also travel to other
 /// services through installed middleware. Use `work.bind(context)` to replace only the
@@ -51,11 +48,11 @@ impl Context {
     /// assert_eq!(Context::current().get("file_id"), Some("F42"));
     /// ```
     pub fn current() -> Self {
-        CONTEXT.get().unwrap_or_default()
+        Self(Baggage::current())
     }
 
-    /// Replaces the shared fields until the guard drops. The local emitter, incoming
-    /// trace and other scope bindings stay independent. Drop the guard before awaiting.
+    /// Replaces the shared fields until the guard drops. The local emitter and other scope bindings
+    /// stay independent. Drop the guard before awaiting.
     ///
     /// ```rust
     /// # use monotelemetry_core as monotelemetry;
@@ -225,31 +222,20 @@ where
     V: Into<Cow<'static, str>>,
 {
     fn from_iter<T: IntoIterator<Item = (K, V)>>(pairs: T) -> Self {
-        Self::from(Baggage::from_iter(pairs))
+        let mut fields = Baggage::from_iter(pairs);
+        fields.remove("");
+        Self(fields)
     }
 }
 
 impl From<Context> for Binding {
     fn from(context: Context) -> Self {
-        CONTEXT.value(context)
+        context.0.into()
     }
 }
 
 impl From<&Scope> for Context {
     fn from(scope: &Scope) -> Self {
-        scope.get(&CONTEXT).cloned().unwrap_or_default()
-    }
-}
-
-impl From<Baggage> for Context {
-    fn from(mut value: Baggage) -> Self {
-        value.remove("");
-        Self(value)
-    }
-}
-
-impl From<Context> for Baggage {
-    fn from(value: Context) -> Self {
-        value.0
+        Self(Baggage::from(scope))
     }
 }

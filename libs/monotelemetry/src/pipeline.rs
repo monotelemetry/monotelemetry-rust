@@ -14,8 +14,6 @@
 
 use std::fmt;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering;
 
 use monotelemetry_core::dispatch;
 use monotelemetry_core::dispatch::Dispatch;
@@ -26,9 +24,7 @@ use monotelemetry_core::scope::ScopeGuard;
 use serde::Serialize;
 
 use crate::Event;
-use crate::Scope;
 use crate::Sink;
-use crate::delivery::Registration;
 use crate::input::capture;
 
 /// An emitter has already been installed for this process.
@@ -46,8 +42,6 @@ impl std::error::Error for SetGlobalEmitterError {}
 #[derive(Default)]
 struct Outputs {
     source: Source,
-    closed: AtomicBool,
-    writers: Vec<Registration>,
     sinks: Vec<Box<dyn Sink>>,
 }
 
@@ -57,7 +51,7 @@ impl Dispatch for Outputs {
     }
 
     fn enabled(&self, name: &str) -> bool {
-        !self.closed.load(Ordering::Acquire) && self.sinks.enabled(name)
+        self.sinks.enabled(name)
     }
 
     fn emit(&self, event: Event) {
@@ -83,14 +77,11 @@ pub struct Emitter {
 }
 
 #[doc(hidden)]
-pub fn prepare<'a>(
-    scope: &'a Scope,
-    name: &'static str,
-    emitter: Option<&'a Emitter>,
-) -> Option<PendingEvent<'a>> {
+#[inline]
+pub fn prepare(name: &'static str, emitter: Option<Emitter>) -> Option<PendingEvent> {
     match emitter {
-        Some(app) => PendingEvent::new(scope, name, app.outputs.as_ref()),
-        None => dispatch::prepare(scope, name),
+        Some(app) => PendingEvent::new(name, app.outputs),
+        None => dispatch::prepare(name),
     }
 }
 
@@ -129,7 +120,7 @@ impl Emitter {
     }
 
     /// Installs this emitter as the process default. A second installation returns
-    /// [`SetGlobalEmitterError`], even after shutdown.
+    /// [`SetGlobalEmitterError`].
     ///
     /// ```rust
     /// # use monotelemetry::{Emitter, Sink, emitter::SetGlobalEmitterError};
@@ -144,39 +135,6 @@ impl Emitter {
             Ok(())
         } else {
             Err(SetGlobalEmitterError)
-        }
-    }
-
-    /// Waits for pending writes while keeping buffered sinks open. Completion does not guarantee
-    /// delivery.
-    ///
-    /// ```rust
-    /// # use monotelemetry::Emitter;
-    /// async fn checkpoint(app: &Emitter) {
-    ///     app.flush().await;
-    /// }
-    /// ```
-    pub async fn flush(&self) {
-        let closed = self.outputs.closed.load(Ordering::Acquire);
-        for writer in &self.outputs.writers {
-            writer.run(closed).await;
-        }
-    }
-
-    /// Stops this emitter and its clones and waits for pending writes. A shared database writer
-    /// stays open until its last emitter shuts down. Finish producers first.
-    /// If waiting is cancelled, call `shutdown` again on any clone to resume it.
-    ///
-    /// ```rust
-    /// # use monotelemetry::Emitter;
-    /// async fn finish(app: &Emitter) {
-    ///     app.shutdown().await;
-    /// }
-    /// ```
-    pub async fn shutdown(&self) {
-        self.outputs.closed.store(true, Ordering::Release);
-        for writer in &self.outputs.writers {
-            writer.run(true).await;
         }
     }
 }
@@ -245,8 +203,6 @@ impl EmitterBuilder {
         }
         let outputs = Arc::new(Outputs {
             source: self.source,
-            closed: AtomicBool::new(false),
-            writers: Registration::collect(&self.sinks),
             sinks: self.sinks,
         });
         Emitter { outputs }

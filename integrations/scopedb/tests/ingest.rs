@@ -89,7 +89,7 @@ async fn sends_active_trace_ids_without_overwriting_explicit_context() {
     let (table, mut received) = receiver().await;
     let sink = ScopeDBSink::new(table).unwrap();
     let emitter = Emitter::builder()
-        .sink(MapSink::new(sink, |mut event| {
+        .sink(MapSink::new(sink.clone(), |mut event| {
             let current = Context::current();
             let span = current.span();
             let context = span.span_context();
@@ -121,7 +121,7 @@ async fn sends_active_trace_ids_without_overwriting_explicit_context() {
         let _emitter = emitter.bind();
         monotelemetry::event!("comment.restored");
     }
-    emitter.shutdown().await;
+    sink.shutdown().await;
     let rows = received.try_recv().unwrap();
     assert_eq!(rows.len(), 3);
     assert_eq!(
@@ -141,7 +141,7 @@ async fn writes_typed_events_and_isolates_oversized_integers() {
         .source("service", "comments")
         .source("node", u64::MAX)
         .source("workers", json!({"ids": [0, i64::MAX, u64::MAX]}))
-        .sink(sink)
+        .sink(sink.clone())
         .sink(memory.clone())
         .build();
     {
@@ -151,7 +151,7 @@ async fn writes_typed_events_and_isolates_oversized_integers() {
         let stats = json!({"score": 0.125, "delta": -2, "ids": [7, u64::MAX]});
         monotelemetry::event!("comment.ranked", stats, id = u64::MAX, max = i64::MAX);
     }
-    emitter.flush().await;
+    sink.flush().await;
     let rows = received.try_recv().unwrap();
     assert_eq!(rows.len(), 2);
     let originals = memory.take();
@@ -181,7 +181,7 @@ async fn writes_typed_events_and_isolates_oversized_integers() {
         })
     );
     assert_eq!(originals[1].body.get("stats").unwrap()["ids"][1], u64::MAX);
-    emitter.shutdown().await;
+    sink.shutdown().await;
     assert!(received.try_recv().is_err());
 }
 
@@ -214,9 +214,9 @@ async fn reports_a_missing_table_without_creating_it() {
         .unwrap()
         .table("missing");
     let sink = ScopeDBSink::new(table).unwrap();
-    let emitter = Emitter::builder().sink(sink).build();
+    let emitter = Emitter::builder().sink(sink.clone()).build();
     monotelemetry::event!(emitter, "comment.posted");
-    emitter.shutdown().await;
+    sink.shutdown().await;
     let (method, uri) = requests.try_recv().unwrap();
     assert_eq!(method, Method::POST);
     assert!(uri.path().ends_with("/tables/missing/ingest"));
@@ -244,14 +244,14 @@ async fn drains_when_the_last_sink_leaves_a_synchronous_thread() {
 async fn reports_losses_without_replaying_ambiguous_batches_or_stopping() {
     let (table, mut received) = receiver().await;
     let sink = ScopeDBSink::new(table).unwrap();
-    let emitter = Emitter::builder().sink(sink).build();
+    let emitter = Emitter::builder().sink(sink.clone()).build();
     monotelemetry::event!(emitter, "refused");
-    emitter.flush().await;
+    sink.flush().await;
     monotelemetry::event!(emitter, "unknown");
-    emitter.flush().await;
+    sink.flush().await;
     monotelemetry::event!(emitter, "ok");
-    emitter.shutdown().await;
-    emitter.clone().shutdown().await;
+    sink.shutdown().await;
+    sink.clone().shutdown().await;
     for name in ["refused", "unknown", "ok"] {
         assert_eq!(received.try_recv().unwrap()[0]["name"], name);
     }
@@ -268,16 +268,16 @@ async fn bounds_pending_bytes_and_finishes_after_a_cancelled_shutdown() {
         ..QueueConfig::default()
     };
     let sink = ScopeDBSink::with_queue(table, queue).unwrap();
-    let emitter = Emitter::builder().sink(sink).build();
+    let emitter = Emitter::builder().sink(sink.clone()).build();
     {
         let _emitter = emitter.bind();
         monotelemetry::event!("timeout", data = "x".repeat(4 * 1024 * 1024));
         monotelemetry::event!("overflow", data = "x".repeat(4 * 1024 * 1024));
         monotelemetry::event!("too.large", data = "x".repeat(8 * 1024 * 1024));
     }
-    let wait = tokio::time::timeout(Duration::from_millis(10), emitter.shutdown()).await;
+    let wait = tokio::time::timeout(Duration::from_millis(10), sink.shutdown()).await;
     assert!(wait.is_err());
-    emitter.shutdown().await;
+    sink.shutdown().await;
     assert_eq!(received.try_recv().unwrap()[0]["name"], "timeout");
     assert!(received.try_recv().is_err());
 }
@@ -290,14 +290,14 @@ async fn a_full_stream_keeps_queued_events_and_drops_the_newest() {
         ..QueueConfig::default()
     };
     let sink = ScopeDBSink::with_queue(table, queue).unwrap();
-    let emitter = Emitter::builder().sink(sink).build();
+    let emitter = Emitter::builder().sink(sink.clone()).build();
     {
         let _emitter = emitter.bind();
         for index in 0_u64..4096 {
             monotelemetry::event!("queued", index);
         }
     }
-    emitter.shutdown().await;
+    sink.shutdown().await;
     let mut indices = Vec::new();
     while let Ok(batch) = received.try_recv() {
         assert!(batch.len() <= 256);

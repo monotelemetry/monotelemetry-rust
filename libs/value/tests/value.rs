@@ -15,8 +15,19 @@
 use monotelemetry_value::Array;
 use monotelemetry_value::Number;
 use monotelemetry_value::Object;
+use monotelemetry_value::Text;
 use monotelemetry_value::Value;
 use serde_json::json;
+
+#[test]
+fn static_text_keeps_the_original_storage_across_clones() {
+    let path = "services/indexer/src/handlers/upload.rs:128";
+    let value = Value::String(Text::from_static(path));
+    let copy = value.clone();
+    assert_eq!(value.as_str().unwrap().as_ptr(), path.as_ptr());
+    assert_eq!(copy.as_str().unwrap().as_ptr(), path.as_ptr());
+    assert_eq!(json!(copy), path);
+}
 
 #[test]
 fn numbers_preserve_integer_precision_and_reject_non_finite_floats() {

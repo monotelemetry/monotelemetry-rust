@@ -22,7 +22,6 @@ pub use duckdb;
 use duckdb::Connection;
 use monotelemetry::Event;
 use monotelemetry::Sink;
-use monotelemetry::sink::Drain;
 use monotelemetry_batch::Batch;
 pub use monotelemetry_batch::QueueConfig;
 use monotelemetry_batch::write_error;
@@ -34,9 +33,11 @@ use monotelemetry_batch::write_error;
 /// use monotelemetry_duckdb::DuckDBSink;
 ///
 /// async fn record(output: DuckDBSink) {
-///     let app = monotelemetry::Emitter::builder().sink(output).build();
+///     let app = monotelemetry::Emitter::builder()
+///         .sink(output.clone())
+///         .build();
 ///     monotelemetry::event!(app, "file.uploaded", size_bytes = 4096);
-///     app.shutdown().await;
+///     output.shutdown().await;
 /// }
 /// ```
 #[derive(Clone)]
@@ -120,13 +121,34 @@ impl DuckDBSink {
         })?;
         Ok(Self { batch })
     }
+
+    /// Waits for pending writes and keeps the sink open.
+    ///
+    /// ```rust
+    /// # use monotelemetry_duckdb::DuckDBSink;
+    /// async fn checkpoint(sink: &DuckDBSink) {
+    ///     sink.flush().await;
+    /// }
+    /// ```
+    pub async fn flush(&self) {
+        self.batch.flush().await;
+    }
+
+    /// Finishes pending writes and stops the worker for all clones. Finish producers first.
+    /// If the wait is cancelled, call this again to wait for completion.
+    ///
+    /// ```rust
+    /// # use monotelemetry_duckdb::DuckDBSink;
+    /// async fn finish(sink: &DuckDBSink) {
+    ///     sink.shutdown().await;
+    /// }
+    /// ```
+    pub async fn shutdown(&self) {
+        self.batch.shutdown().await;
+    }
 }
 
 impl Sink for DuckDBSink {
-    fn drains(&self) -> Vec<Drain> {
-        self.batch.drains()
-    }
-
     fn emit(&self, event: Event) {
         self.batch.emit(event);
     }

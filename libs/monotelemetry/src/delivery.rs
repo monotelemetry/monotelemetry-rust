@@ -12,128 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::future::poll_fn;
-use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::OnceLock;
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering;
-
-use futures_util::future::FutureExt;
-use futures_util::future::Shared;
 
 use crate::Event;
-use crate::sink::suppress;
-
-type Delivery = Pin<Box<dyn Future<Output = ()> + Send>>;
-
-struct Writer {
-    owners: AtomicUsize,
-    run: Box<dyn Fn(bool) -> Delivery + Send + Sync>,
-}
-
-/// A buffered writer shared by one or more sinks. Clone the same handle for every
-/// path to that writer. An emitter visits each handle once per flush or shutdown.
-#[derive(Clone)]
-pub struct Drain(Arc<Writer>);
-
-impl Drain {
-    /// Creates one handle per writer. Only the last emitter calls `shutdown`, which
-    /// must finish pending writes and stop the writer. Other emitters call `flush`
-    /// on shutdown, leaving the writer open.
-    ///
-    /// ```rust
-    /// use std::sync::Arc;
-    ///
-    /// use monotelemetry::sink::Drain;
-    ///
-    /// # struct Writer;
-    /// # impl Writer {
-    /// #     async fn flush(&self) {}
-    /// #     async fn shutdown(&self) {}
-    /// # }
-    /// fn drain(writer: Arc<Writer>) -> Drain {
-    ///     Drain::new(
-    ///         writer,
-    ///         |w| async move { w.flush().await },
-    ///         |w| async move { w.shutdown().await },
-    ///     )
-    /// }
-    /// ```
-    pub fn new<T, F, S>(
-        writer: Arc<T>,
-        flush: impl Fn(Arc<T>) -> F + Send + Sync + 'static,
-        shutdown: impl Fn(Arc<T>) -> S + Send + Sync + 'static,
-    ) -> Self
-    where
-        T: Send + Sync + 'static,
-        F: Future<Output = ()> + Send + 'static,
-        S: Future<Output = ()> + Send + 'static,
-    {
-        Self(Arc::new(Writer {
-            owners: AtomicUsize::new(0),
-            run: Box::new(move |closing| {
-                if closing {
-                    Box::pin(shutdown(writer.clone()))
-                } else {
-                    Box::pin(flush(writer.clone()))
-                }
-            }),
-        }))
-    }
-}
-
-pub struct Registration {
-    writer: Arc<Writer>,
-    shutdown: OnceLock<Shared<Delivery>>,
-}
-
-impl Registration {
-    pub fn collect(sink: &dyn Sink) -> Vec<Self> {
-        let mut writers: Vec<Self> = vec![];
-        suppress(|| {
-            for drain in sink.drains() {
-                if writers
-                    .iter()
-                    .any(|other| Arc::ptr_eq(&other.writer, &drain.0))
-                {
-                    continue;
-                }
-                drain.0.owners.fetch_add(1, Ordering::Relaxed);
-                writers.push(Self {
-                    writer: drain.0,
-                    shutdown: OnceLock::new(),
-                });
-            }
-        });
-        writers
-    }
-
-    pub async fn run(&self, shutdown: bool) {
-        if shutdown {
-            let mut task = self
-                .shutdown
-                .get_or_init(|| {
-                    let writer = self.writer.clone();
-                    let last = writer.owners.fetch_sub(1, Ordering::AcqRel) == 1;
-                    async move { (writer.run)(last).await }.boxed().shared()
-                })
-                .clone();
-            poll_fn(|cx| suppress(|| Pin::new(&mut task).poll(cx))).await;
-            return;
-        }
-        let mut task = suppress(|| (self.writer.run)(false));
-        poll_fn(|cx| suppress(|| task.as_mut().poll(cx))).await
-    }
-}
-
-impl Drop for Registration {
-    fn drop(&mut self) {
-        if self.shutdown.get().is_none() {
-            self.writer.owners.fetch_sub(1, Ordering::AcqRel);
-        }
-    }
-}
 
 /// Receives owned events on the emitting thread. Keep this path short. Use a bounded queue for slow
 /// I/O and isolate delivery failures from application code.
@@ -183,26 +64,6 @@ pub trait Sink: Send + Sync + 'static {
     /// }
     /// ```
     fn emit(&self, event: Event);
-
-    /// Returns handles to the buffered writers used by this sink at emitter setup.
-    /// Wrappers return their children's handles. Unbuffered sinks can use the default.
-    ///
-    /// ```rust
-    /// use monotelemetry::Event;
-    /// use monotelemetry::Sink;
-    /// use monotelemetry::sink::Drain;
-    ///
-    /// struct Output(Drain);
-    /// impl Sink for Output {
-    ///     # fn emit(&self, event: Event) {}
-    ///     fn drains(&self) -> Vec<Drain> {
-    ///         vec![self.0.clone()]
-    ///     }
-    /// }
-    /// ```
-    fn drains(&self) -> Vec<Drain> {
-        Vec::new()
-    }
 }
 
 macro_rules! forward_sink {
@@ -214,10 +75,6 @@ macro_rules! forward_sink {
 
             fn emit(&self, event: Event) {
                 (**self).emit(event);
-            }
-
-            fn drains(&self) -> Vec<Drain> {
-                (**self).drains()
             }
         }
     };
@@ -244,9 +101,5 @@ impl Sink for Vec<Box<dyn Sink>> {
         if let Some(sink) = last {
             sink.emit(event);
         }
-    }
-
-    fn drains(&self) -> Vec<Drain> {
-        self.iter().flat_map(|s| s.drains()).collect()
     }
 }

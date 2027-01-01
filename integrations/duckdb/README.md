@@ -21,7 +21,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     let reader = db.try_clone()?;
     let sink = DuckDBSink::new(db, "events")?;
-    let app = monotelemetry::init("uploads", sink)?;
+    monotelemetry::init("uploads", sink.clone())?;
     {
         let _file = monotelemetry::Context::current()
             .with("project_id", "P7")
@@ -30,7 +30,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         monotelemetry::event!("file.uploaded", size_bytes = 4096);
         monotelemetry::event!("file.indexed", pages = 3);
     }
-    app.shutdown().await;
+    sink.shutdown().await;
     let count: i64 = reader.query_row(
         "SELECT count(*) FROM events
          WHERE context.project_id = 'P7' AND context.file_id = 'F42'",

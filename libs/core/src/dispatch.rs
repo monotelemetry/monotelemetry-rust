@@ -14,7 +14,7 @@
 
 //! Capture adapters use [`prepare`] to check the destination before building a record.
 //! Emitter implementations use [`Dispatch`], [`install`] and [`binding`] to supply that
-//! destination. Instrumented libraries can take a [`Scope`] and call [`emit`].
+//! destination.
 
 use std::cell::Cell;
 use std::sync::Arc;
@@ -29,7 +29,6 @@ use crate::Event;
 use crate::Scope;
 use crate::event::Body;
 use crate::event::Source;
-use crate::event::Value;
 
 static GLOBAL: OnceLock<Arc<dyn Dispatch>> = OnceLock::new();
 static LOCAL: Key<Arc<dyn Dispatch>> = Key::new();
@@ -118,6 +117,7 @@ pub trait Dispatch: Send + Sync + 'static {
 ///     assert!(dispatch::install(app));
 /// }
 /// ```
+#[must_use]
 pub fn install(emitter: Arc<dyn Dispatch>) -> bool {
     GLOBAL.set(emitter).is_ok()
 }
@@ -146,124 +146,92 @@ pub fn suppress<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
-/// Emits using the saved bindings, falling back to the process default when there is no
-/// local emitter. This call supplies no automatic component or code location.
+/// Checks the current emitter before evaluating fields. An accepted event keeps the
+/// current scope and destination until delivery.
 ///
 /// ```rust
-/// # use monotelemetry_core::{Scope, dispatch, event::Body};
-/// fn uploaded(file: &Scope, size: u64) {
-///     dispatch::emit(file, "file.uploaded", || {
-///         Body::from([("size_bytes", size.into())])
-///     });
+/// # use monotelemetry_core::{dispatch, event::Body};
+/// if let Some(log) = dispatch::prepare("log") {
+///     log.emit(|_, _| Body::from([("message", "done".into())]));
 /// }
 /// ```
-pub fn emit(scope: &Scope, name: &'static str, body: impl FnOnce() -> Body) {
-    if let Some(pending) = prepare(scope, name) {
-        pending.emit(None, None, |_| body());
-    }
-}
-
-/// Selects the local or default emitter before a capture adapter formats a record.
-/// Returns `None` when the record would be ignored.
-///
-/// ```rust
-/// # use monotelemetry_core::{event::Body, Scope, dispatch};
-/// let scope = Scope::current();
-/// if let Some(log) = dispatch::prepare(&scope, "log") {
-///     log.emit(Some("worker"), None, |_| {
-///         Body::from([("message", "done".into())])
-///     });
-/// }
-/// ```
-pub fn prepare<'a>(scope: &'a Scope, name: &'static str) -> Option<PendingEvent<'a>> {
-    let dispatch = scope.get(&LOCAL).or_else(|| GLOBAL.get())?;
-    PendingEvent::new(scope, name, dispatch.as_ref())
+#[inline]
+pub fn prepare(name: &'static str) -> Option<PendingEvent> {
+    PendingEvent::prepare(name, None)
 }
 
 /// A single accepted event bound to its original emitter and scope.
 ///
 /// ```rust
-/// use monotelemetry_core::Scope;
 /// use monotelemetry_core::dispatch;
 /// use monotelemetry_core::event::Body;
-///
-/// if let Some(event) = dispatch::prepare(&Scope::current(), "file.uploaded") {
-///     event.emit(Some("uploads"), None, |_| Body::default());
+/// if let Some(event) = dispatch::prepare("file.uploaded") {
+///     event.emit(|_, context| {
+///         context.insert("file_id", "F42");
+///         Body::default()
+///     });
 /// }
 /// ```
-pub struct PendingEvent<'a> {
+pub struct PendingEvent {
     name: &'static str,
-    dispatch: &'a dyn Dispatch,
-    scope: &'a Scope,
+    explicit: Option<Arc<dyn Dispatch>>,
+    scope: Scope,
 }
 
-impl<'a> PendingEvent<'a> {
+impl PendingEvent {
     /// Checks a specific destination without changing the scope's bindings.
     ///
     /// ```rust
-    /// # use monotelemetry_core::{Scope, dispatch::{Dispatch, PendingEvent}};
-    /// fn enabled(output: &dyn Dispatch) -> bool {
-    ///     PendingEvent::new(&Scope::current(), "file.uploaded", output).is_some()
+    /// # use std::sync::Arc;
+    /// # use monotelemetry_core::dispatch::{Dispatch, PendingEvent};
+    /// fn enabled(output: Arc<dyn Dispatch>) -> bool {
+    ///     PendingEvent::new("file.uploaded", output).is_some()
     /// }
     /// ```
-    pub fn new(scope: &'a Scope, name: &'static str, dispatch: &'a dyn Dispatch) -> Option<Self> {
-        let _guard = Emitting::enter()?;
-        if !dispatch.enabled(name) {
-            return None;
-        }
-        Some(Self {
-            name,
-            dispatch,
-            scope,
-        })
+    pub fn new(name: &'static str, dispatch: Arc<dyn Dispatch>) -> Option<Self> {
+        Self::prepare(name, Some(dispatch))
     }
 
-    #[doc(hidden)]
     #[inline]
-    pub fn emit_static<const N: usize>(
-        self,
-        component: &'static str,
-        location: &'static str,
-        fields: impl FnOnce() -> [(&'static str, Value); N],
-    ) {
-        self.deliver(
-            Some(Value::from_static(component)),
-            Some(Value::from_static(location)),
-            |_| Body::from_unique(fields()),
-        );
+    fn prepare(name: &'static str, explicit: Option<Arc<dyn Dispatch>>) -> Option<Self> {
+        let _guard = Emitting::enter()?;
+        let event = Self {
+            name,
+            explicit,
+            scope: Scope::current(),
+        };
+        event.dispatch()?.enabled(name).then_some(event)
     }
 
-    /// Supplies call site defaults and builds the body. Changes to the context
-    /// apply only to this event.
+    #[inline]
+    fn dispatch(&self) -> Option<&dyn Dispatch> {
+        self.explicit
+            .as_ref()
+            .or_else(|| self.scope.get(&LOCAL))
+            .or_else(|| GLOBAL.get())
+            .map(AsRef::as_ref)
+    }
+
+    /// Builds the body and delivers this event. Changes to source and context apply only to this
+    /// event.
     ///
     /// ```rust
     /// # use monotelemetry_core::{event::Body, dispatch::PendingEvent};
-    /// fn capture(event: PendingEvent<'_>, message: &str) {
-    ///     event.emit(None, None, |_| Body::from([("message", message.into())]));
+    /// fn capture(event: PendingEvent, message: &str) {
+    ///     event.emit(|_, _| Body::from([("message", message.into())]));
     /// }
     /// ```
-    pub fn emit(
-        self,
-        component: Option<&str>,
-        location: Option<String>,
-        body: impl FnOnce(&mut Context) -> Body,
-    ) {
-        self.deliver(component.map(Value::from), location.map(Value::from), body);
-    }
-
-    fn deliver(
-        self,
-        component: Option<Value>,
-        location: Option<Value>,
-        body: impl FnOnce(&mut Context) -> Body,
-    ) {
+    #[inline]
+    pub fn emit(self, body: impl FnOnce(&mut Source, &mut Context) -> Body) {
         let Some(_guard) = Emitting::enter() else {
             return;
         };
         let _scope = self.scope.enter();
-        let mut source = self.dispatch.source().clone();
-        source.set_defaults(component, location);
-        let mut context = Context::from(self.scope);
+        let Some(dispatch) = self.dispatch() else {
+            return;
+        };
+        let mut source = dispatch.source().clone();
+        let mut context = Context::from(&self.scope);
         let event = Event {
             time: match SystemTime::now().duration_since(SystemTime::UNIX_EPOCH) {
                 Ok(elapsed) => i64::try_from(elapsed.as_nanos()).unwrap_or(i64::MAX),
@@ -272,10 +240,10 @@ impl<'a> PendingEvent<'a> {
                 }
             },
             name: self.name.into(),
-            body: body(&mut context),
+            body: body(&mut source, &mut context),
             context,
             source,
         };
-        self.dispatch.emit(event);
+        dispatch.emit(event);
     }
 }

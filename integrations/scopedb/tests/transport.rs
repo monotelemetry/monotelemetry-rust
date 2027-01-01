@@ -30,7 +30,7 @@ async fn global_translators_do_not_recapture_the_transport() {
     let sink = ScopeDBSink::new(client.table("events")).unwrap();
     monotelemetry_log::install().unwrap();
     monotelemetry_tracing::install().unwrap();
-    let emitter = Emitter::builder().sink(sink).build();
+    let emitter = Emitter::builder().sink(sink.clone()).build();
     emitter.install().unwrap();
     monotelemetry::event!("comment.posted");
     log::warn!("moderation pending");
@@ -38,9 +38,9 @@ async fn global_translators_do_not_recapture_the_transport() {
     let reset =
         poll_fn(|cx| suppress(|| listener.poll_accept(cx).map(|result| drop(result.unwrap()))));
     tokio::time::timeout(Duration::from_secs(6), async {
-        tokio::join!(emitter.flush(), reset)
+        tokio::join!(sink.flush(), reset)
     })
     .await
     .unwrap();
-    emitter.shutdown().await;
+    sink.shutdown().await;
 }

@@ -32,7 +32,6 @@ use flume::TrySendError;
 use monotelemetry::Event;
 use monotelemetry::Sink;
 use monotelemetry::event::Value;
-use monotelemetry::sink::Drain;
 use monotelemetry::sink::suppress;
 use monotelemetry::sink::warn;
 
@@ -49,7 +48,6 @@ use monotelemetry::sink::warn;
 #[derive(Clone)]
 pub struct Batch {
     state: Arc<State>,
-    drain: Drain,
 }
 
 /// Limits a sink by event count and estimated bytes. Both limits must be positive.
@@ -189,31 +187,47 @@ impl Batch {
                 drop(done);
             });
         })?;
-        let drain = Drain::new(
-            state.clone(),
-            |state| async move {
-                let queue = state.queue.lock().unwrap().sender.clone();
-                let Some(queue) = queue else {
-                    let _ = state.finished.recv_async().await;
-                    return;
-                };
-                let (reply, result) = flume::bounded(1);
-                if queue.into_send_async(Message::Flush(reply)).await.is_err()
-                    || result.recv_async().await.is_err()
-                {
-                    warn(
-                        state.name,
-                        "writer stopped before finishing pending writes",
-                        "",
-                    );
-                }
-            },
-            |state| async move {
-                state.queue.lock().unwrap().sender.take();
-                let _ = state.finished.recv_async().await;
-            },
-        );
-        Ok(Self { state, drain })
+        Ok(Self { state })
+    }
+
+    /// Waits for pending writes and keeps the sink open.
+    ///
+    /// ```rust
+    /// # use monotelemetry_batch::Batch;
+    /// async fn checkpoint(sink: &Batch) {
+    ///     sink.flush().await;
+    /// }
+    /// ```
+    pub async fn flush(&self) {
+        let queue = self.state.queue.lock().unwrap().sender.clone();
+        let Some(queue) = queue else {
+            let _ = self.state.finished.recv_async().await;
+            return;
+        };
+        let (reply, result) = flume::bounded(1);
+        if queue.into_send_async(Message::Flush(reply)).await.is_err()
+            || result.recv_async().await.is_err()
+        {
+            warn(
+                self.state.name,
+                "writer stopped before finishing pending writes",
+                "",
+            );
+        }
+    }
+
+    /// Finishes pending writes and stops the worker for all clones. Finish producers first.
+    /// If the wait is cancelled, call this again to wait for completion.
+    ///
+    /// ```rust
+    /// # use monotelemetry_batch::Batch;
+    /// async fn finish(sink: &Batch) {
+    ///     sink.shutdown().await;
+    /// }
+    /// ```
+    pub async fn shutdown(&self) {
+        self.state.queue.lock().unwrap().sender.take();
+        let _ = self.state.finished.recv_async().await;
     }
 }
 
@@ -241,10 +255,6 @@ fn estimated_size(event: &Event) -> usize {
 }
 
 impl Sink for Batch {
-    fn drains(&self) -> Vec<Drain> {
-        vec![self.drain.clone()]
-    }
-
     fn emit(&self, event: Event) {
         let bytes = estimated_size(&event);
         let limit = self.state.max_buffered_bytes;

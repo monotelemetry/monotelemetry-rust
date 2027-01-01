@@ -65,12 +65,12 @@ async fn authentication_failures_keep_event_data_out_of_diagnostics() {
         return;
     }
     let sink = BigQuerySink::new("demo-project.app.events").unwrap();
-    let app = Emitter::builder().sink(sink).build();
+    let app = Emitter::builder().sink(sink.clone()).build();
     for _ in 0..2 {
         monotelemetry::event!(app, "private.event", text = "private data");
-        app.flush().await;
+        sink.flush().await;
     }
-    app.shutdown().await;
+    sink.shutdown().await;
 }
 
 #[tokio::test]
@@ -109,7 +109,7 @@ async fn round_trip(
     let sink = BigQuerySink::new(table)?;
     let app = Emitter::builder()
         .source("service", "rust")
-        .sink(sink)
+        .sink(sink.clone())
         .build();
     let key = Timestamp::now().as_nanosecond().to_string();
     {
@@ -119,7 +119,7 @@ async fn round_trip(
         monotelemetry::event!("oversized", payload = "x".repeat(10_000_000));
         monotelemetry::event!("comment.indexed", data = ("中文", true, 42));
     }
-    app.shutdown().await;
+    sink.shutdown().await;
 
     let query = format!(
         "SELECT name FROM `{table}`

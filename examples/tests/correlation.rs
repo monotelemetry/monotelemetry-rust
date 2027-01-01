@@ -85,7 +85,7 @@ fn only_wrapped_sinks_follow_the_current_unsampled_span() {
         );
         local = tracing::info_span!("lookup");
         let mut request = http::Request::new(());
-        monotelemetry_tower::inject_request(&mut request);
+        propagation_tower::client_layer().inject_request(&mut request);
         assert_eq!(request.headers()["baggage"], "file_id=F42");
         let _override = EventContext::current().with("trace_id", "local").bind();
         event!("explicit");

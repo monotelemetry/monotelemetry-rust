@@ -29,15 +29,14 @@ async fn global_emitter_is_only_used_outside_explicit_scopes() {
     let scoped = Emitter::builder()
         .sink(FilterSink::by_name(local.clone(), |name| name == "setup"))
         .build();
-    let app = {
+    {
         let _emitter = scoped.bind();
         let _scope = Context::current().with("request_id", "setup").bind();
-        let app = monotelemetry::init("api", global.clone()).unwrap();
+        monotelemetry::init("api", global.clone()).unwrap();
         assert_eq!(scoped.install(), Err(SetGlobalEmitterError));
         monotelemetry::event!("excluded.by.local");
         monotelemetry::event!("setup");
-        app
-    };
+    }
 
     {
         let _guard = Emitter::default().bind();
@@ -70,7 +69,6 @@ async fn global_emitter_is_only_used_outside_explicit_scopes() {
     .bind(request)
     .await;
     monotelemetry::event!("shutdown");
-    app.shutdown().await;
 
     let events = local.take();
     assert_eq!(events.len(), 1);

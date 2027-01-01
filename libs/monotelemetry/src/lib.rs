@@ -32,9 +32,8 @@
 //! # Ok::<(), monotelemetry::emitter::SetGlobalEmitterError>(())
 //! ```
 //!
-//! Use [`ScopedExt`] to carry a scope into a new task. For a buffered destination,
-//! keep the emitter returned by [`init`] and call [`Emitter::shutdown`] after the
-//! last producer finishes.
+//! Use [`ScopedExt`] to carry a scope into a new task. Keep a clone of each buffered
+//! sink and close it after its last producer finishes.
 //!
 //! The [Rust guide](https://monotelemetry.io/docs/sdk/rust) covers middleware,
 //! database sinks and OpenTelemetry export.
@@ -73,7 +72,6 @@ pub mod scope {
     pub use monotelemetry_core::scope::Scoped;
 }
 
-pub mod propagation;
 pub mod sink;
 
 mod delivery;
@@ -86,9 +84,8 @@ pub use self::pipeline::prepare as __prepare;
 mod diagnostic;
 mod input;
 
-/// Installs the process default and sets `source.service`. Keep the returned
-/// emitter to finish buffered writes at shutdown. For additional source fields
-/// or local routing use [`Emitter::builder`].
+/// Installs the process default and sets `source.service`. For additional source
+/// fields or local routing use [`Emitter::builder`].
 ///
 /// # Errors
 ///

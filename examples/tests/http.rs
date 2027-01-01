@@ -57,7 +57,7 @@ async fn response_frames_and_cancellation_keep_the_request_scope() {
         .build();
     let app = Router::new()
         .route("/", get(watch))
-        .layer(monotelemetry_tower::server_layer());
+        .layer(propagation_tower::server_layer());
     let request = Request::get("/")
         .header("baggage", "comment_id=C9,other=shared")
         .body(Body::empty())
@@ -95,7 +95,7 @@ async fn client_injects_before_the_buffer_dispatches_to_a_worker() {
         Ok::<_, Infallible>(response)
     });
     let client = ServiceBuilder::new()
-        .layer(monotelemetry_tower::client_layer())
+        .layer(propagation_tower::client_layer())
         .buffer(2)
         .service(echo);
     let call = || client.clone().oneshot(Request::new(()));
@@ -117,12 +117,12 @@ async fn client_injects_before_the_buffer_dispatches_to_a_worker() {
 
     let buffered = ServiceBuilder::new()
         .buffer(2)
-        .layer(monotelemetry_tower::client_layer())
+        .layer(propagation_tower::client_layer())
         .service(echo);
     let mut request = Request::new(());
     {
         let _scope = comment("C11").enter();
-        monotelemetry_tower::inject_request(&mut request);
+        propagation_tower::client_layer().inject_request(&mut request);
     }
     assert_eq!(
         buffered.oneshot(request).await.unwrap().headers()["baggage"],
@@ -138,7 +138,7 @@ async fn conditional_client_injects_at_dispatch_without_rebinding_the_response()
             Ok::<_, Infallible>((request.into_parts().0.headers, fields))
         });
         let mut client = ServiceBuilder::new()
-            .option_layer(trusted.then(monotelemetry_tower::client_layer))
+            .option_layer(trusted.then(propagation_tower::client_layer))
             .service(echo);
         let pending = {
             let _guard = Context::current().with("file_id", "F42").bind();

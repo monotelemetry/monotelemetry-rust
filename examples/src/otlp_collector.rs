@@ -20,12 +20,11 @@ use monotelemetry::Emitter;
 use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
 use monotelemetry::Sink;
-use monotelemetry::propagation;
-use monotelemetry::sink::TraceIdSink;
 use monotelemetry_opentelemetry::OpenTelemetrySink;
 use monotelemetry_opentelemetry::opentelemetry::Context;
 use monotelemetry_opentelemetry::opentelemetry_sdk::logs::SdkLoggerProvider;
 use monotelemetry_test::Recorder;
+use monotelemetry_tracecontext::TraceIdSink;
 use opentelemetry_otlp::Compression;
 use opentelemetry_otlp::LogExporter;
 use opentelemetry_otlp::WithExportConfig as _;
@@ -42,6 +41,7 @@ use tokio::io::BufReader;
 use tokio::net::TcpListener;
 use tokio::net::TcpStream;
 use tokio::sync::oneshot;
+use tracecontext::propagation;
 
 const TIMEOUT: Duration = Duration::from_secs(3);
 

@@ -639,10 +639,10 @@ dependencies = [
 
 [[package]]
 name = "baggage"
-version = "0.0.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b35f243fe83cba3d46ad6f9ed21c95f85894602d86698731b340a281b84b0a30"
+version = "0.0.4"
+source = "git+https://github.com/monotelemetry/baggage?rev=ac37b4f3b2480975e3e4da409cf9b430d26a30ac#ac37b4f3b2480975e3e4da409cf9b430d26a30ac"
 dependencies = [
+ "scopes",
  "serde",
 ]
 
@@ -1281,19 +1281,21 @@ dependencies = [
  "hyper-util",
  "log",
  "monotelemetry",
- "monotelemetry-actix",
  "monotelemetry-core",
  "monotelemetry-log",
  "monotelemetry-opentelemetry",
- "monotelemetry-poem",
- "monotelemetry-reqwest",
  "monotelemetry-test",
- "monotelemetry-tower",
+ "monotelemetry-tracecontext",
  "monotelemetry-tracing",
  "opentelemetry-otlp",
  "opentelemetry-proto",
  "opentelemetry_sdk",
  "poem",
+ "propagation",
+ "propagation-actix",
+ "propagation-poem",
+ "propagation-reqwest",
+ "propagation-tower",
  "prost",
  "reqwest",
  "reqwest-middleware",
@@ -1305,6 +1307,7 @@ dependencies = [
  "tonic",
  "tonic-health",
  "tower",
+ "tracecontext",
  "tracing",
  "tracing-subscriber",
 ]
@@ -2416,7 +2419,6 @@ version = "0.0.3"
 dependencies = [
  "async-trait",
  "baggage",
- "futures-util",
  "jiff",
  "monotelemetry-core",
  "monotelemetry-macros",
@@ -2427,20 +2429,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-stream",
- "tracecontext",
  "tracing",
-]
-
-[[package]]
-name = "monotelemetry-actix"
-version = "0.0.3"
-dependencies = [
- "actix-http",
- "actix-service",
- "actix-web",
- "awc",
- "monotelemetry",
- "pin-project-lite",
 ]
 
 [[package]]
@@ -2490,7 +2479,6 @@ dependencies = [
  "serde",
  "serde_json",
  "smallvec",
- "tracecontext",
 ]
 
 [[package]]
@@ -2535,6 +2523,7 @@ dependencies = [
  "monotelemetry-core",
  "monotelemetry-log",
  "monotelemetry-test",
+ "monotelemetry-tracecontext",
  "monotelemetry-tracing",
  "opentelemetry",
  "opentelemetry-otlp",
@@ -2543,20 +2532,10 @@ dependencies = [
  "prost",
  "serde",
  "serde_json",
+ "tracecontext",
  "tracing",
  "tracing-opentelemetry",
  "tracing-subscriber",
-]
-
-[[package]]
-name = "monotelemetry-poem"
-version = "0.0.3"
-dependencies = [
- "http 1.6.0",
- "http-body",
- "monotelemetry",
- "pin-project-lite",
- "poem",
 ]
 
 [[package]]
@@ -2570,17 +2549,6 @@ dependencies = [
  "serde_json",
  "sqlx",
  "tokio",
-]
-
-[[package]]
-name = "monotelemetry-reqwest"
-version = "0.0.3"
-dependencies = [
- "async-trait",
- "http 1.6.0",
- "monotelemetry",
- "reqwest",
- "reqwest-middleware",
 ]
 
 [[package]]
@@ -2626,16 +2594,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "monotelemetry-tower"
-version = "0.0.3"
+name = "monotelemetry-tracecontext"
+version = "0.0.1"
 dependencies = [
- "http 1.6.0",
- "http-body",
  "monotelemetry",
- "pin-project-lite",
- "tower",
- "tower-layer",
- "tower-service",
+ "tracecontext",
 ]
 
 [[package]]
@@ -3012,6 +2975,69 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "propagation"
+version = "0.0.1"
+source = "git+https://github.com/monotelemetry/propagation?rev=e3afafe4e6ae27b6531606fa14ac6bf7082584cc#e3afafe4e6ae27b6531606fa14ac6bf7082584cc"
+dependencies = [
+ "baggage",
+ "scopes",
+ "tracecontext",
+]
+
+[[package]]
+name = "propagation-actix"
+version = "0.0.1"
+source = "git+https://github.com/monotelemetry/propagation?rev=e3afafe4e6ae27b6531606fa14ac6bf7082584cc#e3afafe4e6ae27b6531606fa14ac6bf7082584cc"
+dependencies = [
+ "actix-http",
+ "actix-service",
+ "actix-web",
+ "awc",
+ "pin-project-lite",
+ "propagation",
+ "scopes",
+]
+
+[[package]]
+name = "propagation-poem"
+version = "0.0.1"
+source = "git+https://github.com/monotelemetry/propagation?rev=e3afafe4e6ae27b6531606fa14ac6bf7082584cc#e3afafe4e6ae27b6531606fa14ac6bf7082584cc"
+dependencies = [
+ "http 1.6.0",
+ "http-body",
+ "pin-project-lite",
+ "poem",
+ "propagation",
+ "scopes",
+]
+
+[[package]]
+name = "propagation-reqwest"
+version = "0.0.1"
+source = "git+https://github.com/monotelemetry/propagation?rev=e3afafe4e6ae27b6531606fa14ac6bf7082584cc#e3afafe4e6ae27b6531606fa14ac6bf7082584cc"
+dependencies = [
+ "async-trait",
+ "http 1.6.0",
+ "propagation",
+ "reqwest-middleware",
+ "scopes",
+]
+
+[[package]]
+name = "propagation-tower"
+version = "0.0.1"
+source = "git+https://github.com/monotelemetry/propagation?rev=e3afafe4e6ae27b6531606fa14ac6bf7082584cc#e3afafe4e6ae27b6531606fa14ac6bf7082584cc"
+dependencies = [
+ "http 1.6.0",
+ "http-body",
+ "pin-project-lite",
+ "propagation",
+ "scopes",
+ "tower-layer",
+ "tower-service",
 ]
 
 [[package]]
@@ -3451,7 +3477,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 [[package]]
 name = "scopes"
 version = "0.0.2"
-source = "git+https://github.com/monotelemetry/scopes?rev=c4987ebed375a9e12c4af254cb2be3af4d4bc845#c4987ebed375a9e12c4af254cb2be3af4d4bc845"
+source = "git+https://github.com/monotelemetry/scopes?rev=bd70703ba00ced1ce326f386e2463c781ba02838#bd70703ba00ced1ce326f386e2463c781ba02838"
 dependencies = [
  "futures-core",
 ]
@@ -4368,7 +4394,10 @@ checksum = "8df9b6e13f2d32c91b9bd719c00d1958837bc7dec474d94952798cc8e69eeec3"
 [[package]]
 name = "tracecontext"
 version = "0.0.2"
-source = "git+https://github.com/monotelemetry/tracecontext?rev=8c8cdda73a202027e0d2c1b33a06a6041955433d#8c8cdda73a202027e0d2c1b33a06a6041955433d"
+source = "git+https://github.com/monotelemetry/tracecontext?rev=b6b18b3b0610bf4f30f57d82d3ddc367889552d4#b6b18b3b0610bf4f30f57d82d3ddc367889552d4"
+dependencies = [
+ "scopes",
+]
 
 [[package]]
 name = "tracing"

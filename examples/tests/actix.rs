@@ -24,7 +24,7 @@ use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::ScopedExt;
 use monotelemetry::event;
-use monotelemetry::sink::TraceIdSink;
+use monotelemetry_tracecontext::TraceIdSink;
 mod common;
 use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest;
 use opentelemetry_proto::tonic::common::v1::any_value::Value;
@@ -46,12 +46,12 @@ async fn concurrent_actix_requests_reach_the_otlp_receiver() {
     .await
     .unwrap();
     let emitter = builder.sink(sink).build();
-    let client = monotelemetry_actix::client();
+    let client = propagation_actix::client().build();
     let server = HttpServer::new(move || {
         let tx = tx.clone();
         let emitter = emitter.clone();
         App::new()
-            .wrap(monotelemetry_actix::server())
+            .wrap(propagation_actix::server())
             .wrap_fn(move |request, service| {
                 let _emitter = emitter.bind();
                 let _fields = Context::current()
@@ -192,7 +192,7 @@ async fn streaming_and_cancelled_responses_keep_the_request_scope() {
     let emitter = Emitter::builder()
         .sink(TraceIdSink::new(memory.clone()))
         .build();
-    let app = test::init_service(App::new().wrap(monotelemetry_actix::server()).route(
+    let app = test::init_service(App::new().wrap(propagation_actix::server()).route(
         "/",
         web::get().to(|| async {
             let guard = Guard;

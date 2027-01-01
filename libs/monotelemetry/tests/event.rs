@@ -243,7 +243,8 @@ fn explicit_emitter_selects_one_event_without_rebinding_the_ambient_scope() {
         let _guard = Context::current().with("request_id", "R1").bind();
         event!(target, "audit", status = 200);
     }
-    dispatch::emit(saved.get().unwrap(), "later", Body::default);
+    let _scope = saved.get().unwrap().enter();
+    event!("later");
     let audited = audit.take();
     let regular = request.take();
     assert_eq!(audited.len(), 1);
@@ -352,7 +353,9 @@ fn name_filter_uses_the_event_name_before_evaluating_body_fields() {
     );
     event!("cache.miss", name = "miss");
     event!(app, "cache.miss", cache = "memory");
-    dispatch::emit(&scope, "cache.miss", Body::default);
+    dispatch::prepare("cache.miss")
+        .unwrap()
+        .emit(|_, _| Body::default());
 
     assert!(!evaluated);
     let events = records.take();

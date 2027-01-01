@@ -20,8 +20,7 @@ use monotelemetry::sink::JsonSink;
 use monotelemetry::sink::MapSink;
 use monotelemetry_test::Recorder;
 
-#[tokio::main(flavor = "current_thread")]
-async fn main() {
+fn main() {
     let all = Recorder::default();
     let audit = Recorder::default();
     let outputs: Vec<Box<dyn Sink>> = vec![
@@ -51,7 +50,6 @@ async fn main() {
             authorization = "private"
         );
     }
-    emitter.shutdown().await;
     let events = all.take();
     assert_eq!(events.len(), 2);
     assert_eq!(events[1].body.get("authorization").unwrap(), "[REDACTED]");

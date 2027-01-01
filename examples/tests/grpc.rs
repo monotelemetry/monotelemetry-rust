@@ -105,7 +105,7 @@ async fn grpc_isolates_concurrent_calls_and_reuses_the_channel() {
             .with(Context::current().with("tenant_id", "local"))
     };
     let server_layer = tower::layer::layer_fn(move |routes: tonic::service::Routes| {
-        let handler = monotelemetry_tower::server_layer().layer(routes);
+        let handler = propagation_tower::server_layer().layer(routes);
         let local = local.clone();
         tower::service_fn(move |request| handler.clone().oneshot(request).in_scope(local.clone()))
     });
@@ -120,7 +120,7 @@ async fn grpc_isolates_concurrent_calls_and_reuses_the_channel() {
             .serve_with_incoming(TcpListenerStream::new(listener)),
     );
     let channel = endpoint.connect().await.unwrap();
-    let client_layer = monotelemetry_tower::client_layer();
+    let client_layer = propagation_tower::client_layer();
     let client = HealthClient::new(client_layer.layer(channel));
     let check = |service: &'static str| {
         let mut client = client.clone();

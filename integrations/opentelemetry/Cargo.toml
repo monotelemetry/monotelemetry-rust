@@ -52,6 +52,7 @@ log = { workspace = true }
 monotelemetry-core = { workspace = true }
 monotelemetry-log = { workspace = true }
 monotelemetry-test = { workspace = true }
+monotelemetry-tracecontext.workspace = true
 opentelemetry-otlp = { workspace = true, features = [
   "reqwest-blocking-client",
 ] }
@@ -60,6 +61,7 @@ opentelemetry_sdk = { workspace = true, features = ["testing"] }
 prost = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
+tracecontext.workspace = true
 
 [lints]
 workspace = true

@@ -18,12 +18,13 @@ use monotelemetry_test::Recorder;
 
 mod library {
     use monotelemetry_core::Context;
-    use monotelemetry_core::Scope;
     use monotelemetry_core::dispatch;
     use monotelemetry_core::event::Body;
 
     pub fn record() {
-        dispatch::emit(&Scope::current(), "library.called", Body::default);
+        if let Some(event) = dispatch::prepare("library.called") {
+            event.emit(|_, _| Body::default());
+        }
     }
 
     pub fn call(f: impl FnOnce()) {

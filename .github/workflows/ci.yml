@@ -136,9 +136,9 @@ jobs:
           POSTGRES_MSRV: ${{ needs.msrv.outputs.postgres-msrv }}
         shell: bash
         run: |
-          cargo x test --no-capture --exclude monotelemetry-postgres --exclude monotelemetry-actix --exclude examples
+          cargo x test --no-capture --exclude monotelemetry-postgres --exclude examples
           rustup toolchain install "$EXAMPLES_MSRV" --profile minimal --no-self-update
-          cargo +"$EXAMPLES_MSRV" test --locked -p monotelemetry-actix -p examples --all-features -- --nocapture
+          cargo +"$EXAMPLES_MSRV" test --locked -p examples --all-features -- --nocapture
           rustup toolchain install "$POSTGRES_MSRV" --profile minimal --no-self-update
           cargo +"$POSTGRES_MSRV" test --locked -p monotelemetry-postgres -- --nocapture
 

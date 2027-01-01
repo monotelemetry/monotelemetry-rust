@@ -54,9 +54,8 @@ async fn preserves_typed_events_and_supports_field_queries() {
             .with("post_id", "P42"),
         body: Body::from([("mentions", 2.into()), ("stats", capture(&stats))]),
     };
-    let emitter = Emitter::builder().sink(sink.clone()).build();
     sink.emit(event.clone());
-    emitter.flush().await;
+    sink.flush().await;
     let stored: String = db
         .query_row(
             "SELECT to_json(e) FROM (
@@ -83,9 +82,9 @@ async fn preserves_typed_events_and_supports_field_queries() {
         )
         .unwrap();
     assert_eq!(mentions, 2);
-    emitter.shutdown().await;
+    sink.shutdown().await;
     sink.emit(event);
-    emitter.flush().await;
+    sink.flush().await;
 }
 
 #[tokio::test]
@@ -95,16 +94,16 @@ async fn rolls_back_the_whole_batch_and_accepts_later_events() {
     db.execute_batch("CREATE UNIQUE INDEX names ON events (name)")
         .unwrap();
     let sink = DuckDBSink::new(db.try_clone().unwrap(), "events").unwrap();
-    let emitter = Emitter::builder().sink(sink).build();
+    let emitter = Emitter::builder().sink(sink.clone()).build();
     {
         let _emitter = emitter.bind();
         monotelemetry::event!("first");
         monotelemetry::event!("duplicate");
         monotelemetry::event!("duplicate");
     }
-    emitter.flush().await;
+    sink.flush().await;
     monotelemetry::event!(emitter, "last");
-    emitter.shutdown().await;
+    sink.shutdown().await;
     let names: String = db
         .query_row("SELECT string_agg(name) FROM events", [], |row| row.get(0))
         .unwrap();
@@ -115,9 +114,9 @@ async fn rolls_back_the_whole_batch_and_accepts_later_events() {
 async fn reports_a_missing_table_without_creating_it() {
     let db = Connection::open_in_memory().unwrap();
     let sink = DuckDBSink::new(db.try_clone().unwrap(), "events").unwrap();
-    let emitter = Emitter::builder().sink(sink).build();
+    let emitter = Emitter::builder().sink(sink.clone()).build();
     monotelemetry::event!(emitter, "comment.posted");
-    emitter.shutdown().await;
+    sink.shutdown().await;
     db.execute_batch(SCHEMA).unwrap();
 }
 
@@ -145,18 +144,18 @@ fn writes_from_a_synchronous_program() {
     let sink = DuckDBSink::new(db.try_clone().unwrap(), "events").unwrap();
     let calls = AtomicUsize::new(0);
     let app = Emitter::builder()
-        .sink(FilterSink::by_event(sink, move |_| {
+        .sink(FilterSink::by_event(sink.clone(), move |_| {
             calls.fetch_add(1, Ordering::Relaxed).is_multiple_of(2)
         }))
         .build();
     for n in 1..=3 {
         monotelemetry::event!(app, "file.saved", n);
     }
-    pollster::block_on(app.flush());
+    pollster::block_on(sink.flush());
     for n in 4..=6 {
         monotelemetry::event!(app, "file.saved", n);
     }
-    pollster::block_on(app.shutdown());
+    pollster::block_on(sink.shutdown());
     let values: String = db
         .query_row(
             "SELECT string_agg(body.n::VARCHAR, ',' ORDER BY body.n) FROM events",
