@@ -17,11 +17,11 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
-use monotelemetry_core::ScopeGuard;
-use monotelemetry_core::Source;
 use monotelemetry_core::dispatch;
 use monotelemetry_core::dispatch::Dispatch;
 use monotelemetry_core::dispatch::PendingEvent;
+use monotelemetry_core::event::Source;
+use monotelemetry_core::scope::ScopeGuard;
 use serde::Serialize;
 
 use crate::Event;
@@ -222,7 +222,7 @@ impl EmitterBuilder {
     /// assert_eq!(builder.as_ref().get("region").unwrap().as_str(), Some("us"));
     /// ```
     pub fn source(mut self, key: impl Into<String>, value: impl Serialize) -> Self {
-        self.source.insert(key.into().into(), capture(&value));
+        self.source.insert(key.into(), capture(&value));
         self
     }
 

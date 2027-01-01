@@ -165,11 +165,11 @@ impl Sink for ScopeDBSink {
     }
 
     fn emit(&self, mut row: Event) {
-        for value in row.body.values_mut() {
+        for (_, value) in row.body.iter_mut() {
             encode_integers(value);
         }
         if row.source.iter().any(|(_, value)| needs_encoding(value)) {
-            for value in row.source.values_mut() {
+            for (_, value) in row.source.iter_mut() {
                 encode_integers(value);
             }
         }

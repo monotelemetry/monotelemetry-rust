@@ -87,7 +87,7 @@ impl<S: Sink> Sink for TraceIdSink<S> {
         {
             event
                 .context
-                .insert("trace_id".into(), trace.trace_id().to_owned().into());
+                .insert("trace_id", trace.trace_id().to_owned().into());
         }
         self.0.emit(event);
     }

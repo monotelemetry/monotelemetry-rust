@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use monotelemetry_core::Value;
+use monotelemetry_core::event::Value;
 use serde::Serialize;
 
 use crate::diagnostic::warn;

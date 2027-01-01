@@ -59,15 +59,18 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 actix-web = { workspace = true, features = ["macros"] }
+awc = { workspace = true }
 http = { workspace = true }
 http-body = { workspace = true }
 http-body-util = { workspace = true }
 monotelemetry-actix = { workspace = true, features = ["awc"] }
+monotelemetry-core = { workspace = true }
 monotelemetry-poem = { workspace = true }
 monotelemetry-reqwest = { workspace = true }
 monotelemetry-test = { workspace = true }
 opentelemetry_sdk = { workspace = true, features = ["testing"] }
 poem = { workspace = true, features = ["server"] }
+reqwest-middleware = { workspace = true }
 tokio-stream = { workspace = true, features = ["net"] }
 tonic = { workspace = true, features = ["router", "transport"] }
 tonic-health = { workspace = true }

@@ -108,8 +108,8 @@ impl Scope {
         self.0.get(&CONTEXT)?.get(key)
     }
 
-    /// Activates this snapshot on the current thread until the guard drops. Keep the guard in a
-    /// binding and drop it before `.await`.
+    /// Activates the entire snapshot, including keys from other libraries. Keys missing
+    /// from it stay hidden until the guard drops. Drop the guard before `.await`.
     ///
     /// ```rust
     /// # use monotelemetry_core::Scope;

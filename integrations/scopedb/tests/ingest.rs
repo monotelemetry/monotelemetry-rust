@@ -95,7 +95,7 @@ async fn sends_active_trace_ids_without_overwriting_explicit_context() {
             if context.is_valid() && event.context.get("trace_id").is_none() {
                 event
                     .context
-                    .insert("trace_id".into(), context.trace_id().to_string().into());
+                    .insert("trace_id", context.trace_id().to_string().into());
             }
             event
         }))

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use monotelemetry_core::Body;
+use monotelemetry_core::event::Body;
 
 #[test]
 fn consuming_both_ends_keeps_the_remaining_body_fields_in_sync() {

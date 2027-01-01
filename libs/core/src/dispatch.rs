@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Connect an application emitter to the scopes used by instrumented libraries.
+//! Capture adapters use [`prepare`] to check the destination before building a record.
+//! Emitter implementations use [`Dispatch`], [`install`], [`bind`] and [`scope`] to supply that
+//! destination. Instrumented libraries can take a [`Scope`] and call [`emit`].
 
 use std::cell::Cell;
 use std::sync::Arc;
@@ -22,12 +24,12 @@ use std::time::SystemTime;
 use scopes::Key;
 use scopes::ScopeGuard;
 
-use crate::Body;
 use crate::Context;
 use crate::Event;
 use crate::Scope;
-use crate::Source;
-use crate::Value;
+use crate::event::Body;
+use crate::event::Source;
+use crate::event::Value;
 
 static GLOBAL: OnceLock<Arc<dyn Dispatch>> = OnceLock::new();
 static LOCAL: Key<Arc<dyn Dispatch>> = Key::new();
@@ -53,12 +55,13 @@ impl Drop for Emitting {
     }
 }
 
-/// The part of an application emitter that libraries need to record events.
+/// Delivery contract for emitter implementations. Applications can pass `emitter.scope()` to
+/// libraries that accept a [`Scope`].
 ///
 /// ```rust
 /// use monotelemetry_core::Event;
-/// use monotelemetry_core::Source;
 /// use monotelemetry_core::dispatch::Dispatch;
+/// use monotelemetry_core::event::Source;
 ///
 /// struct Output(Source);
 /// impl Dispatch for Output {
@@ -158,22 +161,20 @@ pub fn suppress<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
-impl Scope {
-    /// Emits using the saved bindings, falling back to the process default when there is no
-    /// local emitter. This call supplies no automatic component or code location.
-    ///
-    /// ```rust
-    /// # use monotelemetry_core::{Scope, Body};
-    /// fn uploaded(file: &Scope, size: u64) {
-    ///     file.emit("file.uploaded", || {
-    ///         Body::from([("size_bytes", size.into())])
-    ///     });
-    /// }
-    /// ```
-    pub fn emit(&self, name: &'static str, body: impl FnOnce() -> Body) {
-        if let Some(pending) = prepare(self, name) {
-            pending.emit(None, None, |_| body());
-        }
+/// Emits using the saved bindings, falling back to the process default when there is no
+/// local emitter. This call supplies no automatic component or code location.
+///
+/// ```rust
+/// # use monotelemetry_core::{Scope, dispatch, event::Body};
+/// fn uploaded(file: &Scope, size: u64) {
+///     dispatch::emit(file, "file.uploaded", || {
+///         Body::from([("size_bytes", size.into())])
+///     });
+/// }
+/// ```
+pub fn emit(scope: &Scope, name: &'static str, body: impl FnOnce() -> Body) {
+    if let Some(pending) = prepare(scope, name) {
+        pending.emit(None, None, |_| body());
     }
 }
 
@@ -181,7 +182,7 @@ impl Scope {
 /// Returns `None` when the record would be ignored.
 ///
 /// ```rust
-/// # use monotelemetry_core::{Body, Scope, dispatch};
+/// # use monotelemetry_core::{event::Body, Scope, dispatch};
 /// let scope = Scope::current();
 /// if let Some(log) = dispatch::prepare(&scope, "log") {
 ///     log.emit(Some("worker"), None, |_| {
@@ -197,9 +198,9 @@ pub fn prepare<'a>(scope: &'a Scope, name: &'static str) -> Option<PendingEvent<
 /// A single accepted event bound to its original emitter and scope.
 ///
 /// ```rust
-/// use monotelemetry_core::Body;
 /// use monotelemetry_core::Scope;
 /// use monotelemetry_core::dispatch;
+/// use monotelemetry_core::event::Body;
 ///
 /// if let Some(event) = dispatch::prepare(&Scope::current(), "file.uploaded") {
 ///     event.emit(Some("uploads"), None, |_| Body::default());
@@ -251,7 +252,7 @@ impl<'a> PendingEvent<'a> {
     /// apply only to this event.
     ///
     /// ```rust
-    /// # use monotelemetry_core::{Body, dispatch::PendingEvent};
+    /// # use monotelemetry_core::{event::Body, dispatch::PendingEvent};
     /// fn capture(event: PendingEvent<'_>, message: &str) {
     ///     event.emit(None, None, |_| Body::from([("message", message.into())]));
     /// }

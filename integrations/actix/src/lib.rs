@@ -35,6 +35,8 @@ pub use self::server::ScopedBody;
 
 #[cfg(feature = "awc")]
 mod client;
+#[cfg(feature = "awc")]
+pub use self::client::ClientPropagation;
 
 #[cfg(feature = "actix-web")]
 /// Extracts W3C Baggage and Trace Context for each inbound request.
@@ -88,5 +90,8 @@ impl Propagator {
 /// ```
 #[cfg(feature = "awc")]
 pub fn client() -> awc::Client {
-    client::build()
+    awc::Client::builder()
+        .disable_redirects()
+        .wrap(ClientPropagation::default())
+        .finish()
 }

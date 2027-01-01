@@ -109,7 +109,7 @@ tonic-health = { version = "0.14.6" }
 tower = { version = "0.5.3", default-features = false }
 tower-layer = { version = "0.3.3" }
 tower-service = { version = "0.3.3" }
-tracecontext = { version = "0.0.1" }
+tracecontext = { version = "0.0.2", git = "https://github.com/monotelemetry/tracecontext", rev = "8c8cdda73a202027e0d2c1b33a06a6041955433d" }
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 tracing-core = { version = "0.1.36", default-features = false, features = [
   "std",

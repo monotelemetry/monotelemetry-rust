@@ -21,7 +21,6 @@ use std::slice;
 use serde::Serialize;
 use serde::Serializer;
 
-use crate::Text;
 use crate::Value;
 
 /// An ordered sequence. Build a batch with `collect` or `Vec::into` to avoid repeated resizing.
@@ -133,6 +132,15 @@ impl<'a> IntoIterator for &'a mut Array {
     }
 }
 
+impl IntoIterator for Array {
+    type Item = Value;
+    type IntoIter = std::vec::IntoIter<Value>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_vec().into_iter()
+    }
+}
+
 impl From<Vec<Value>> for Array {
     fn from(items: Vec<Value>) -> Self {
         Self(items.into_boxed_slice())
@@ -147,7 +155,7 @@ impl FromIterator<Value> for Array {
 
 /// A JSON object with unique keys. Collecting duplicate keys keeps the last value.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct Object(Box<[(Text, Value)]>);
+pub struct Object(Box<[(Cow<'static, str>, Value)]>);
 
 impl Serialize for Object {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -156,8 +164,8 @@ impl Serialize for Object {
 }
 
 impl Object {
-    pub(crate) fn from_fields(mut fields: Vec<(Text, Value)>) -> Self {
-        fields.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+    pub(crate) fn from_fields(mut fields: Vec<(Cow<'static, str>, Value)>) -> Self {
+        fields.sort_by(|a, b| a.0.cmp(&b.0));
         fields.dedup_by(|later, earlier| {
             if later.0 != earlier.0 {
                 return false;
@@ -169,7 +177,7 @@ impl Object {
     }
 
     fn position(&self, key: &str) -> Result<usize, usize> {
-        self.0.binary_search_by(|(k, _)| k.as_str().cmp(key))
+        self.0.binary_search_by(|(k, _)| k.as_ref().cmp(key))
     }
 
     /// Borrows a field by name.
@@ -213,17 +221,14 @@ impl Object {
     /// ```rust
     /// # use monotelemetry_value::Object;
     /// let mut file = Object::default();
-    /// assert_eq!(file.insert("pages".into(), 3.into()), None);
-    /// assert_eq!(file.insert("pages".into(), 4.into()), Some(3.into()));
+    /// assert_eq!(file.insert("pages", 3.into()), None);
+    /// assert_eq!(file.insert("pages", 4.into()), Some(3.into()));
     /// ```
-    pub fn insert(&mut self, key: Cow<'static, str>, value: Value) -> Option<Value> {
+    pub fn insert(&mut self, key: impl Into<Cow<'static, str>>, value: Value) -> Option<Value> {
+        let key = key.into();
         match self.position(&key) {
             Ok(index) => Some(mem::replace(&mut self.0[index].1, value)),
             Err(index) => {
-                let key = match key {
-                    Cow::Borrowed(key) => Text::from_static(key),
-                    Cow::Owned(key) => Text::from(key),
-                };
                 insert(&mut self.0, index, (key, value));
                 None
             }
@@ -254,7 +259,7 @@ impl Object {
     /// assert!(!file.contains_key("token"));
     /// ```
     pub fn retain(&mut self, mut keep: impl FnMut(&str, &mut Value) -> bool) {
-        retain(&mut self.0, |(key, value)| keep(key.as_str(), value));
+        retain(&mut self.0, |(key, value)| keep(key.as_ref(), value));
     }
 
     /// Borrows each field name and value.
@@ -269,7 +274,7 @@ impl Object {
         reason = "rustdoc omits the item type on re-exports without an explicit Iterator bound"
     )]
     pub fn iter(&self) -> impl Iterator<Item = (&str, &Value)> + ExactSizeIterator {
-        self.0.iter().map(|(key, value)| (key.as_str(), value))
+        self.0.iter().map(|(key, value)| (key.as_ref(), value))
     }
 
     /// Borrows each field for editing while keeping its key fixed.
@@ -287,7 +292,7 @@ impl Object {
         reason = "rustdoc omits the item type on re-exports without an explicit Iterator bound"
     )]
     pub fn iter_mut(&mut self) -> impl Iterator<Item = (&str, &mut Value)> + ExactSizeIterator {
-        self.0.iter_mut().map(|(key, value)| (key.as_str(), value))
+        self.0.iter_mut().map(|(key, value)| (&**key, value))
     }
 
     /// Counts the distinct keys.
@@ -312,11 +317,20 @@ impl Object {
     }
 }
 
-impl<K: AsRef<str>> FromIterator<(K, Value)> for Object {
+impl IntoIterator for Object {
+    type Item = (Cow<'static, str>, Value);
+    type IntoIter = std::vec::IntoIter<Self::Item>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_vec().into_iter()
+    }
+}
+
+impl<K: Into<Cow<'static, str>>> FromIterator<(K, Value)> for Object {
     fn from_iter<I: IntoIterator<Item = (K, Value)>>(iter: I) -> Self {
         let fields = iter
             .into_iter()
-            .map(|(key, value)| (Text::from(key.as_ref()), value))
+            .map(|(key, value)| (key.into(), value))
             .collect();
         Self::from_fields(fields)
     }

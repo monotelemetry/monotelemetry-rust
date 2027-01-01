@@ -54,13 +54,13 @@ pub mod emitter {
 
 /// The fields that make up an [`Event`].
 pub mod event {
-    pub use monotelemetry_core::Array;
-    pub use monotelemetry_core::Body;
-    pub use monotelemetry_core::Number;
-    pub use monotelemetry_core::Object;
-    pub use monotelemetry_core::Source;
-    pub use monotelemetry_core::Text;
-    pub use monotelemetry_core::Value;
+    pub use monotelemetry_core::event::Array;
+    pub use monotelemetry_core::event::Body;
+    pub use monotelemetry_core::event::Number;
+    pub use monotelemetry_core::event::Object;
+    pub use monotelemetry_core::event::Source;
+    pub use monotelemetry_core::event::Text;
+    pub use monotelemetry_core::event::Value;
 
     pub use crate::input::capture;
 }
@@ -68,8 +68,8 @@ pub mod event {
 /// Scope guards and scoped futures.
 pub mod scope {
     #[doc(no_inline)]
-    pub use monotelemetry_core::ScopeGuard;
-    pub use monotelemetry_core::Scoped;
+    pub use monotelemetry_core::scope::ScopeGuard;
+    pub use monotelemetry_core::scope::Scoped;
 }
 
 pub mod propagation;

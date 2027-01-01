@@ -101,8 +101,28 @@ fn retaining_fields_preserves_lookup_and_value_edits() {
     });
     assert!(!fields.contains_key("m"));
     assert_eq!(fields.remove("a"), Some(Value::Bool(true)));
-    assert_eq!(fields.insert("m".into(), Value::Null), None);
+    assert_eq!(fields.insert("m", Value::Null), None);
     assert_eq!(fields.get("z"), Some(&Value::from(1)));
     fields.retain(|_, _| false);
     assert!(fields.is_empty());
+}
+
+#[test]
+fn consuming_nested_values_preserves_owned_and_static_keys() {
+    let key = String::from("attachments");
+    let address = key.as_ptr();
+    let object: Object = [(key, Value::from(vec!["report".into()]))]
+        .into_iter()
+        .collect();
+    let (key, value) = object.into_iter().next().unwrap();
+    assert_eq!(key.as_ptr(), address);
+    let Value::Array(entries) = value else {
+        panic!()
+    };
+    let fields: Object = [("file", entries.into_iter().next().unwrap())]
+        .into_iter()
+        .collect();
+    let (key, value) = fields.into_iter().next().unwrap();
+    assert!(matches!(key, std::borrow::Cow::Borrowed("file")));
+    assert_eq!(value, "report");
 }

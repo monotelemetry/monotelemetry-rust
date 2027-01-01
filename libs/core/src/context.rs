@@ -24,9 +24,9 @@ use serde::Serialize;
 /// ```rust
 /// # use monotelemetry_core::Context;
 /// let mut project = Context::default();
-/// project.insert("project_id".into(), "P7".into());
+/// project.insert("project_id", "P7".into());
 /// let mut file = project.clone();
-/// file.insert("file_id".into(), "F42".into());
+/// file.insert("file_id", "F42".into());
 /// assert_eq!(file.get("project_id"), Some("P7"));
 /// assert_eq!(project.get("file_id"), None);
 /// ```
@@ -47,7 +47,7 @@ impl Context {
     /// ```rust
     /// # use monotelemetry_core::Context;
     /// let mut ids = Context::default();
-    /// ids.insert("region".into(), "".into());
+    /// ids.insert("region", "".into());
     /// assert_eq!(ids.get("region"), Some(""));
     /// assert_eq!(ids.get("Region"), None);
     /// ```
@@ -60,7 +60,7 @@ impl Context {
     /// ```rust
     /// # use monotelemetry_core::Context;
     /// let mut ids = Context::default();
-    /// ids.insert("region".into(), "".into());
+    /// ids.insert("region", "".into());
     /// assert!(ids.contains_key("region"));
     /// ```
     pub fn contains_key(&self, key: &str) -> bool {
@@ -73,16 +73,17 @@ impl Context {
     /// ```rust
     /// # use monotelemetry_core::Context;
     /// let mut ids = Context::default();
-    /// ids.insert("file_id".into(), "F42".into());
-    /// let old = ids.insert("file_id".into(), "F43".into());
+    /// ids.insert("file_id", "F42".into());
+    /// let old = ids.insert("file_id", "F43".into());
     /// assert_eq!(old.as_deref(), Some("F42"));
     /// assert_eq!(ids.get("file_id"), Some("F43"));
     /// ```
     pub fn insert(
         &mut self,
-        key: Cow<'static, str>,
+        key: impl Into<Cow<'static, str>>,
         value: Cow<'static, str>,
     ) -> Option<Cow<'static, str>> {
+        let key = key.into();
         if key.is_empty() {
             return None;
         }
@@ -94,7 +95,7 @@ impl Context {
     /// ```rust
     /// # use monotelemetry_core::Context;
     /// let mut ids = Context::default();
-    /// ids.insert("user_id".into(), "U7".into());
+    /// ids.insert("user_id", "U7".into());
     /// assert_eq!(ids.remove("user_id").as_deref(), Some("U7"));
     /// assert!(ids.is_empty());
     /// ```
@@ -102,13 +103,26 @@ impl Context {
         self.0.remove(key)
     }
 
+    /// Keeps matching IDs and their Baggage properties.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::Context;
+    /// let mut ids = Context::default();
+    /// ids.insert("user_id", "U7".into());
+    /// ids.retain(|name, _| name != "user_id");
+    /// assert!(ids.is_empty());
+    /// ```
+    pub fn retain(&mut self, keep: impl FnMut(&str, &str) -> bool) {
+        self.0.retain(keep);
+    }
+
     /// Counts distinct context keys.
     ///
     /// ```rust
     /// # use monotelemetry_core::Context;
     /// let mut ids = Context::default();
-    /// ids.insert("file_id".into(), "F42".into());
-    /// ids.insert("file_id".into(), "F43".into());
+    /// ids.insert("file_id", "F42".into());
+    /// ids.insert("file_id", "F43".into());
     /// assert_eq!(ids.len(), 1);
     /// ```
     pub fn len(&self) -> usize {
@@ -130,7 +144,7 @@ impl Context {
     /// ```rust
     /// # use monotelemetry_core::Context;
     /// let mut ids = Context::default();
-    /// ids.insert("file_id".into(), "F42".into());
+    /// ids.insert("file_id", "F42".into());
     /// assert_eq!(ids.iter().next(), Some(("file_id", "F42")));
     /// ```
     #[expect(

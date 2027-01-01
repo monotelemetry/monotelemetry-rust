@@ -268,7 +268,21 @@ fn reqwest_and_awc_forward_to_actix_with_redirect_and_header_boundaries() {
                 format!("alice domain {PARENT}")
             );
 
-            let client = monotelemetry_actix::client();
+            let client = reqwest_middleware::ClientBuilder::new(plain)
+                .with(monotelemetry_reqwest::ClientPropagation)
+                .build();
+            let response = client.get(&url).send().await.unwrap();
+            assert_eq!(response.status(), 302);
+            assert_eq!(
+                response.text().await.unwrap(),
+                format!("alice domain {PARENT}")
+            );
+
+            let client = awc::Client::builder()
+                .disable_redirects()
+                .timeout(std::time::Duration::from_secs(5))
+                .wrap(monotelemetry_actix::ClientPropagation::default())
+                .finish();
             let frozen = client
                 .get(&url)
                 .insert_header(("baggage", "user=bob"))

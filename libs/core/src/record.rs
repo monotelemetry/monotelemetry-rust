@@ -24,16 +24,16 @@ use serde::Serializer;
 use smallvec::SmallVec;
 
 use crate::Context;
-use crate::Value;
+use crate::event::Value;
 
 type InlineFields = [(Cow<'static, str>, Value); 4];
 
 /// Owned JSON fields describing one event.
 ///
 /// ```rust
-/// # use monotelemetry_core::Body;
+/// # use monotelemetry_core::event::Body;
 /// let mut body = Body::default();
-/// body.insert("size_bytes".into(), 4096.into());
+/// body.insert("size_bytes", 4096.into());
 /// assert_eq!(body.get("size_bytes").unwrap(), 4096);
 /// ```
 #[derive(Debug, Clone, Default, Eq)]
@@ -54,9 +54,9 @@ impl Body {
     /// Borrows a field, returning `None` for a missing key.
     ///
     /// ```rust
-    /// # use monotelemetry_core::Body;
+    /// # use monotelemetry_core::event::Body;
     /// let mut body = Body::default();
-    /// body.insert("size_bytes".into(), 4096.into());
+    /// body.insert("size_bytes", 4096.into());
     /// assert_eq!(body.get("size_bytes").unwrap().as_u64(), Some(4096));
     /// ```
     pub fn get(&self, key: &str) -> Option<&Value> {
@@ -66,9 +66,9 @@ impl Body {
     /// Borrows a field for editing without creating a missing key.
     ///
     /// ```rust
-    /// # use monotelemetry_core::Body;
+    /// # use monotelemetry_core::event::Body;
     /// let mut body = Body::default();
-    /// body.insert("size_bytes".into(), 4096.into());
+    /// body.insert("size_bytes", 4096.into());
     /// if let Some(size) = body.get_mut("size_bytes") {
     ///     *size = 8192.into();
     /// }
@@ -81,10 +81,10 @@ impl Body {
     /// Checks whether the key exists, including fields set to JSON null.
     ///
     /// ```rust
-    /// # use monotelemetry_core::{Body, Value};
+    /// # use monotelemetry_core::{event::Body, event::Value};
     /// let mut body = Body::default();
-    /// body.insert("size_bytes".into(), 4096.into());
-    /// body.insert("checksum".into(), Value::Null);
+    /// body.insert("size_bytes", 4096.into());
+    /// body.insert("checksum", Value::Null);
     /// assert!(body.contains_key("checksum"));
     /// ```
     pub fn contains_key(&self, key: &str) -> bool {
@@ -94,13 +94,14 @@ impl Body {
     /// Sets a field and returns its previous value, if any.
     ///
     /// ```rust
-    /// # use monotelemetry_core::Body;
+    /// # use monotelemetry_core::event::Body;
     /// let mut body = Body::default();
-    /// body.insert("size_bytes".into(), 4096.into());
-    /// let old = body.insert("size_bytes".into(), 8192.into());
+    /// body.insert("size_bytes", 4096.into());
+    /// let old = body.insert("size_bytes", 8192.into());
     /// assert_eq!(old, Some(4096.into()));
     /// ```
-    pub fn insert(&mut self, key: Cow<'static, str>, value: Value) -> Option<Value> {
+    pub fn insert(&mut self, key: impl Into<Cow<'static, str>>, value: Value) -> Option<Value> {
+        let key = key.into();
         if let Some(old) = self.get_mut(&key) {
             return Some(std::mem::replace(old, value));
         }
@@ -111,9 +112,9 @@ impl Body {
     /// Removes a field and returns its value.
     ///
     /// ```rust
-    /// # use monotelemetry_core::Body;
+    /// # use monotelemetry_core::event::Body;
     /// let mut body = Body::default();
-    /// body.insert("size_bytes".into(), 4096.into());
+    /// body.insert("size_bytes", 4096.into());
     /// assert_eq!(body.remove("size_bytes"), Some(4096.into()));
     /// assert!(body.is_empty());
     /// ```
@@ -125,9 +126,9 @@ impl Body {
     /// Borrows each key and JSON value.
     ///
     /// ```rust
-    /// # use monotelemetry_core::Body;
+    /// # use monotelemetry_core::event::Body;
     /// let mut body = Body::default();
-    /// body.insert("size_bytes".into(), 4096.into());
+    /// body.insert("size_bytes", 4096.into());
     /// let keys: Vec<_> = body.iter().map(|(key, _)| key).collect();
     /// assert_eq!(keys, ["size_bytes"]);
     /// ```
@@ -142,24 +143,36 @@ impl Body {
     /// Borrows each value for editing while keeping the keys.
     ///
     /// ```rust
-    /// # use monotelemetry_core::{Body, Value};
+    /// # use monotelemetry_core::{event::Body, event::Value};
     /// let mut body = Body::default();
-    /// body.insert("size_bytes".into(), 4096.into());
-    /// for value in body.values_mut() {
+    /// body.insert("size_bytes", 4096.into());
+    /// for (_, value) in body.iter_mut() {
     ///     *value = Value::Null;
     /// }
     /// assert_eq!(body.get("size_bytes"), Some(&Value::Null));
     /// ```
-    pub fn values_mut(&mut self) -> impl Iterator<Item = &mut Value> {
-        self.0.iter_mut().map(|(_, v)| v)
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = (&str, &mut Value)> {
+        self.0.iter_mut().map(|(key, value)| (&**key, value))
+    }
+
+    /// Keeps matching fields and allows their values to be edited.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::event::Body;
+    /// let mut body = Body::from([("pages", 3.into()), ("token", "secret".into())]);
+    /// body.retain(|key, _| key != "token");
+    /// assert_eq!(body.len(), 1);
+    /// ```
+    pub fn retain(&mut self, mut keep: impl FnMut(&str, &mut Value) -> bool) {
+        self.0.retain(|(key, value)| keep(key, value));
     }
 
     /// Counts fields on this event.
     ///
     /// ```rust
-    /// # use monotelemetry_core::Body;
+    /// # use monotelemetry_core::event::Body;
     /// let mut body = Body::default();
-    /// body.insert("size_bytes".into(), 4096.into());
+    /// body.insert("size_bytes", 4096.into());
     /// assert_eq!(body.len(), 1);
     /// ```
     pub fn len(&self) -> usize {
@@ -169,7 +182,7 @@ impl Body {
     /// Checks whether the event has any body fields.
     ///
     /// ```rust
-    /// # use monotelemetry_core::Body;
+    /// # use monotelemetry_core::event::Body;
     /// assert!(Body::default().is_empty());
     /// ```
     pub fn is_empty(&self) -> bool {
@@ -258,14 +271,14 @@ impl<K: Into<Cow<'static, str>>> FromIterator<(K, Value)> for Body {
 /// automatic `component` and `code_location` values.
 ///
 /// ```rust
-/// # use monotelemetry_core::Source;
+/// # use monotelemetry_core::event::Source;
 /// let mut source = Source::default();
-/// source.insert("service".into(), "uploads".into());
+/// source.insert("service", "uploads".into());
 /// assert_eq!(source.get("service").unwrap(), "uploads");
 /// ```
 #[derive(Debug, Clone, Default)]
 pub struct Source {
-    fields: Arc<BTreeMap<String, Value>>,
+    fields: Arc<BTreeMap<Cow<'static, str>, Value>>,
     component: Option<Value>,
     location: Option<Value>,
 }
@@ -283,9 +296,9 @@ impl Source {
     /// Borrows a configured or automatic field, including JSON `null`.
     ///
     /// ```rust
-    /// # use monotelemetry_core::Source;
+    /// # use monotelemetry_core::event::Source;
     /// let mut source = Source::default();
-    /// source.insert("node".into(), 42.into());
+    /// source.insert("node", 42.into());
     /// assert_eq!(source.get("node").unwrap().as_u64(), Some(42));
     /// ```
     pub fn get(&self, key: &str) -> Option<&Value> {
@@ -302,9 +315,9 @@ impl Source {
     /// Borrows a configured or automatic field for editing without creating a missing key.
     ///
     /// ```rust
-    /// # use monotelemetry_core::Source;
+    /// # use monotelemetry_core::event::Source;
     /// let mut source = Source::default();
-    /// source.insert("node".into(), "worker-1".into());
+    /// source.insert("node", "worker-1".into());
     /// if let Some(node) = source.get_mut("node") {
     ///     *node = "redacted".into();
     /// }
@@ -322,9 +335,9 @@ impl Source {
     /// Checks both configured and automatic fields.
     ///
     /// ```rust
-    /// # use monotelemetry_core::Source;
+    /// # use monotelemetry_core::event::Source;
     /// let mut source = Source::default();
-    /// source.insert("service".into(), "uploads".into());
+    /// source.insert("service", "uploads".into());
     /// assert!(source.contains_key("service"));
     /// ```
     pub fn contains_key(&self, key: &str) -> bool {
@@ -334,15 +347,15 @@ impl Source {
     /// Borrows each source field once, including automatic fields.
     ///
     /// ```rust
-    /// # use monotelemetry_core::Source;
+    /// # use monotelemetry_core::event::Source;
     /// let mut source = Source::default();
-    /// source.insert("service".into(), "uploads".into());
+    /// source.insert("service", "uploads".into());
     /// assert_eq!(source.iter().next().unwrap().0, "service");
     /// ```
     pub fn iter(&self) -> impl Iterator<Item = (&str, &Value)> {
         self.fields
             .iter()
-            .map(|(k, v)| (k.as_str(), v))
+            .map(|(k, v)| (k.as_ref(), v))
             .chain(self.component.as_ref().map(|v| ("component", v)))
             .chain(self.location.as_ref().map(|v| ("code_location", v)))
     }
@@ -350,46 +363,75 @@ impl Source {
     /// Borrows each source value for editing, including automatic fields.
     ///
     /// ```rust
-    /// # use monotelemetry_core::Source;
+    /// # use monotelemetry_core::event::Source;
     /// let mut source = Source::default();
-    /// source.insert("region".into(), "EU".into());
-    /// for value in source.values_mut() {
+    /// source.insert("region", "EU".into());
+    /// for (_, value) in source.iter_mut() {
     ///     if let Some(text) = value.as_str() {
     ///         *value = text.to_ascii_lowercase().into();
     ///     }
     /// }
     /// assert_eq!(source.get("region").unwrap(), "eu");
     /// ```
-    pub fn values_mut(&mut self) -> impl Iterator<Item = &mut Value> {
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = (&str, &mut Value)> {
         Arc::make_mut(&mut self.fields)
-            .values_mut()
-            .chain(self.component.iter_mut())
-            .chain(self.location.iter_mut())
+            .iter_mut()
+            .map(|(key, value)| (key.as_ref(), value))
+            .chain(self.component.as_mut().map(|v| ("component", v)))
+            .chain(self.location.as_mut().map(|v| ("code_location", v)))
+    }
+
+    /// Keeps matching fields, including automatic fields, and allows their values to be edited.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::event::Source;
+    /// let mut source = Source::default();
+    /// source.insert("service", "uploads".into());
+    /// source.retain(|key, _| key == "service");
+    /// assert!(source.contains_key("service"));
+    /// ```
+    pub fn retain(&mut self, mut keep: impl FnMut(&str, &mut Value) -> bool) {
+        Arc::make_mut(&mut self.fields).retain(|key, value| keep(key, value));
+        if self
+            .component
+            .as_mut()
+            .is_some_and(|v| !keep("component", v))
+        {
+            self.component = None;
+        }
+        if self
+            .location
+            .as_mut()
+            .is_some_and(|v| !keep("code_location", v))
+        {
+            self.location = None;
+        }
     }
 
     /// Replaces a configured or automatic value and returns the old value. The new field counts as
     /// configured.
     ///
     /// ```rust
-    /// # use monotelemetry_core::Source;
+    /// # use monotelemetry_core::event::Source;
     /// let mut source = Source::default();
-    /// source.insert("service".into(), "uploads".into());
-    /// let old = source.insert("service".into(), "indexer".into());
+    /// source.insert("service", "uploads".into());
+    /// let old = source.insert("service", "indexer".into());
     /// assert_eq!(old, Some("uploads".into()));
     /// ```
-    pub fn insert(&mut self, key: Cow<'static, str>, value: Value) -> Option<Value> {
+    pub fn insert(&mut self, key: impl Into<Cow<'static, str>>, value: Value) -> Option<Value> {
+        let key = key.into();
         let automatic = self.take_automatic(&key);
         Arc::make_mut(&mut self.fields)
-            .insert(key.into_owned(), value)
+            .insert(key, value)
             .or(automatic)
     }
 
     /// Removes a field, including one supplied by the call site.
     ///
     /// ```rust
-    /// # use monotelemetry_core::Source;
+    /// # use monotelemetry_core::event::Source;
     /// let mut source = Source::default();
-    /// source.insert("service".into(), "uploads".into());
+    /// source.insert("service", "uploads".into());
     /// assert_eq!(source.remove("service"), Some("uploads".into()));
     /// assert!(!source.contains_key("service"));
     /// ```
@@ -414,9 +456,9 @@ impl Source {
     /// Counts configured and automatic fields.
     ///
     /// ```rust
-    /// # use monotelemetry_core::Source;
+    /// # use monotelemetry_core::event::Source;
     /// let mut source = Source::default();
-    /// source.insert("service".into(), "uploads".into());
+    /// source.insert("service", "uploads".into());
     /// assert_eq!(source.len(), 1);
     /// ```
     pub fn len(&self) -> usize {
@@ -428,7 +470,7 @@ impl Source {
     /// Checks whether the source has any fields.
     ///
     /// ```rust
-    /// # use monotelemetry_core::Source;
+    /// # use monotelemetry_core::event::Source;
     /// assert!(Source::default().is_empty());
     /// ```
     pub fn is_empty(&self) -> bool {
@@ -444,7 +486,7 @@ impl PartialEq for Source {
 
 impl Eq for Source {}
 
-impl<K: Into<String>> FromIterator<(K, Value)> for Source {
+impl<K: Into<Cow<'static, str>>> FromIterator<(K, Value)> for Source {
     fn from_iter<T: IntoIterator<Item = (K, Value)>>(iter: T) -> Self {
         let fields = iter.into_iter().map(|(k, v)| (k.into(), v)).collect();
         Self {
@@ -464,7 +506,7 @@ impl Serialize for Source {
 /// An owned record of one occurrence, ready for delivery to a sink.
 ///
 /// ```rust
-/// # use monotelemetry_core::{Event, Body, Source, Scope};
+/// # use monotelemetry_core::{Event, event::Body, event::Source, Scope};
 /// let event = Event {
 ///     time: 0,
 ///     name: "file.uploaded".into(),

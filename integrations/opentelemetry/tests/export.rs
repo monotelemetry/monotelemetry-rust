@@ -25,6 +25,7 @@ use monotelemetry::event::Value;
 use monotelemetry::propagation;
 use monotelemetry::sink::MapSink;
 use monotelemetry::sink::TraceIdSink;
+use monotelemetry_core::dispatch;
 use monotelemetry_opentelemetry::OpenTelemetrySink;
 use monotelemetry_opentelemetry::SpanContextSink;
 use monotelemetry_test::Recorder;
@@ -81,7 +82,7 @@ fn group(record: &SdkLogRecord, name: &str) -> HashMap<String, AnyValue> {
 fn explicit_log_fields_override_the_native_level_and_message() {
     let records = capture(|ctx| {
         let _guard = ctx.enter();
-        monotelemetry_log::Translator.log(
+        monotelemetry_log::Translator::default().log(
             &log::Record::builder()
                 .level(log::Level::Warn)
                 .args(format_args!("retry"))
@@ -351,11 +352,11 @@ fn locations_preserve_drive_letters_and_skip_incomplete_coordinates() {
         let emitter = Emitter::builder()
             .source("component", "driver")
             .source("code_location", location);
-        emitter
-            .sink(sink.clone())
-            .build()
-            .scope()
-            .emit("query", Body::default);
+        dispatch::emit(
+            &emitter.sink(sink.clone()).build().scope(),
+            "query",
+            Body::default,
+        );
     }
     let logs = exporter.get_emitted_logs().unwrap();
     let attrs = attributes(&logs[0].record);
@@ -507,7 +508,7 @@ fn native_events_and_captured_logs_use_the_same_fields() {
         (log::Level::Warn, Severity::Warn),
         (log::Level::Error, Severity::Error),
     ];
-    let translator = monotelemetry_log::Translator;
+    let translator = monotelemetry_log::Translator::default();
     let records = capture(|ctx| {
         let _scope = ctx.enter();
         for (level, _) in levels {
@@ -564,7 +565,7 @@ fn unrecognized_log_fields_remain_attributes() {
 
 #[test]
 fn direct_and_captured_errors_use_the_same_body_field() {
-    let translator = monotelemetry_log::Translator;
+    let translator = monotelemetry_log::Translator::default();
     let records = capture(|scope| {
         let _scope = scope.enter();
         let error = std::io::Error::other("offline");
@@ -615,12 +616,13 @@ fn direct_and_captured_errors_use_the_same_body_field() {
 #[test]
 fn direct_emission_uses_the_native_name_and_preserves_invalid_ids_and_large_integers() {
     let records = capture(|ctx| {
-        ctx.with("trace_id", "00".repeat(16))
-            .with("span_id", "22".repeat(8))
-            .with("trace_flags", "01")
-            .emit("db.pool", || {
-                Body::from([("total", u64::MAX.into()), ("missing", Value::Null)])
-            });
+        dispatch::emit(
+            &ctx.with("trace_id", "00".repeat(16))
+                .with("span_id", "22".repeat(8))
+                .with("trace_flags", "01"),
+            "db.pool",
+            || Body::from([("total", u64::MAX.into()), ("missing", Value::Null)]),
+        );
         {
             let _scope = ctx.enter();
             monotelemetry::event!("db.pool");
@@ -645,13 +647,16 @@ fn direct_emission_uses_the_native_name_and_preserves_invalid_ids_and_large_inte
 fn name_and_callsite_attributes_are_exported_verbatim() {
     let records = capture(|ctx| {
         let callsite = serde_json::json!({"file":"db.rs","line":10});
-        ctx.with("monotelemetry.event.name", "context")
-            .emit("db.pool", || {
+        dispatch::emit(
+            &ctx.with("monotelemetry.event.name", "context"),
+            "db.pool",
+            || {
                 Body::from([
                     ("event.name", "query".into()),
                     ("callsite", event::capture(&callsite)),
                 ])
-            });
+            },
+        );
     });
     assert_eq!(records[0].event_name(), Some("db.pool"));
     let attrs = attributes(&records[0]);
@@ -695,7 +700,7 @@ fn rewritten_logs_only_export_the_remaining_error_field() {
     {
         let _emitter = app.bind();
         let error = std::io::Error::other("offline");
-        monotelemetry_log::Translator.log(
+        monotelemetry_log::Translator::default().log(
             &log::Record::builder()
                 .level(log::Level::Error)
                 .key_values(&[("error", log::kv::Value::from_dyn_error(&error))])
@@ -719,7 +724,9 @@ fn rewritten_logs_only_export_the_remaining_error_field() {
 #[test]
 fn an_application_event_named_span_event_keeps_its_own_body() {
     let records = capture(|ctx| {
-        ctx.emit("span.event", || Body::from([("event_name", "user".into())]));
+        dispatch::emit(ctx, "span.event", || {
+            Body::from([("event_name", "user".into())])
+        });
     });
     let record = &records[0];
     assert_eq!(record.event_name(), Some("span.event"));
@@ -862,7 +869,7 @@ fn a_runtime_thread_name_does_not_disable_application_events() {
 #[test]
 fn nested_values_and_large_integers_preserve_their_export_types() {
     let records = capture(|ctx| {
-        ctx.emit("measure", || {
+        dispatch::emit(ctx, "measure", || {
             Body::from([
                 ("exact", ((1u64 << 53) + 1).into()),
                 ("max", i64::MAX.into()),

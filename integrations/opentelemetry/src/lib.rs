@@ -19,6 +19,7 @@
 use std::borrow::Cow;
 
 use monotelemetry::Context;
+use monotelemetry::Emitter;
 use monotelemetry::Event;
 use monotelemetry::Sink;
 use monotelemetry::event::Source;
@@ -69,7 +70,36 @@ pub fn tracing_layer<S>(otel: impl Layer<S>) -> impl Layer<S>
 where
     S: Subscriber + for<'a> LookupSpan<'a> + 'static,
 {
-    monotelemetry_tracing::layer_with_span_context(|id, dispatch, fields| {
+    capture_layer(otel, None)
+}
+
+/// Routes captured events to a separate emitter while leaving the native
+/// OpenTelemetry layer and the active MonoTelemetry scope unchanged.
+///
+/// ```rust
+/// use monotelemetry_opentelemetry::opentelemetry;
+/// use monotelemetry_opentelemetry::tracing_layer_for;
+/// use monotelemetry_opentelemetry::tracing_opentelemetry;
+/// use tracing_subscriber::layer::SubscriberExt;
+///
+/// let logs = monotelemetry::Emitter::builder()
+///     .sink(monotelemetry::sink::TerminalSink::new())
+///     .build();
+/// let otel = tracing_opentelemetry::layer().with_tracer(opentelemetry::global::tracer("uploads"));
+/// let subscriber = tracing_subscriber::registry().with(tracing_layer_for(otel, logs));
+/// ```
+pub fn tracing_layer_for<S>(otel: impl Layer<S>, emitter: Emitter) -> impl Layer<S>
+where
+    S: Subscriber + for<'a> LookupSpan<'a> + 'static,
+{
+    capture_layer(otel, Some(emitter))
+}
+
+fn capture_layer<S>(otel: impl Layer<S>, emitter: Option<Emitter>) -> impl Layer<S>
+where
+    S: Subscriber + for<'a> LookupSpan<'a> + 'static,
+{
+    monotelemetry_tracing::layer_with_span_context(emitter, |id, dispatch, fields| {
         if let Some(context) = tracing_opentelemetry::get_otel_context(id, dispatch) {
             fill_span_ids(fields, context.span().span_context());
         }
@@ -89,10 +119,10 @@ fn fill_span_ids(fields: &mut Context, span: &SpanContext) {
         return;
     }
     if !fields.contains_key("trace_id") {
-        fields.insert("trace_id".into(), trace_id.into());
+        fields.insert("trace_id", trace_id.into());
     }
     if !fields.contains_key("span_id") {
-        fields.insert("span_id".into(), span_id.into());
+        fields.insert("span_id", span_id.into());
     }
 }
 

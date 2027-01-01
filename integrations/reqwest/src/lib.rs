@@ -21,7 +21,7 @@ use http::Extensions;
 use http::HeaderValue;
 use monotelemetry::Scope;
 use monotelemetry::propagation;
-pub use reqwest_middleware::ClientWithMiddleware;
+use reqwest_middleware::ClientWithMiddleware;
 use reqwest_middleware::Middleware;
 use reqwest_middleware::Next;
 use reqwest_middleware::Result;
@@ -58,15 +58,30 @@ pub fn client(
     });
     let client = builder.redirect(policy).build()?;
     Ok(reqwest_middleware::ClientBuilder::new(client)
-        .with(Inject)
+        .with(ClientPropagation)
         .build())
 }
 
-struct Inject;
+/// Injects W3C headers after preceding middleware has run. When building the
+/// client yourself, disable redirects or limit them to the same origin.
+///
+/// ```rust
+/// use reqwest_middleware::ClientBuilder;
+///
+/// let http = reqwest::Client::builder()
+///     .redirect(reqwest::redirect::Policy::none())
+///     .build()?;
+/// let client = ClientBuilder::new(http)
+///     .with(monotelemetry_reqwest::ClientPropagation)
+///     .build();
+/// # Ok::<(), reqwest::Error>(())
+/// ```
+#[derive(Clone, Copy)]
+pub struct ClientPropagation;
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-impl Middleware for Inject {
+impl Middleware for ClientPropagation {
     async fn handle(
         &self,
         mut request: Request,

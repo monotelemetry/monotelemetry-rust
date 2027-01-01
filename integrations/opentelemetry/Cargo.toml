@@ -49,6 +49,7 @@ tracing-subscriber = { workspace = true }
 
 [dev-dependencies]
 log = { workspace = true }
+monotelemetry-core = { workspace = true }
 monotelemetry-log = { workspace = true }
 monotelemetry-test = { workspace = true }
 opentelemetry-otlp = { workspace = true, features = [

@@ -35,6 +35,7 @@ use monotelemetry::sink::JsonSink;
 use monotelemetry::sink::MapSink;
 use monotelemetry::sink::TerminalSink;
 use monotelemetry::sink::suppress;
+use monotelemetry_core::dispatch;
 use monotelemetry_test::Recorder;
 use serde::Serialize;
 use serde::ser::SerializeSeq as _;
@@ -379,7 +380,7 @@ fn suppression_keeps_context_and_restores_emission_after_nested_calls() {
             assert_eq!(Scope::current().get("tenant"), Some("acme"));
             suppress(|| monotelemetry::event!("nested"));
             monotelemetry::event!(emitter, "explicit");
-            request.emit("direct", Body::default);
+            dispatch::emit(&request, "direct", Body::default);
             let mut evaluated = false;
             monotelemetry::event!(
                 "suppressed",
@@ -413,8 +414,8 @@ fn name_filters_suppress_recursive_events() {
     {
         let _emitter = emitter.bind();
         let ctx = Scope::current();
-        ctx.emit("ignored", Body::default);
-        ctx.emit("db.read", Body::default);
+        dispatch::emit(&ctx, "ignored", Body::default);
+        dispatch::emit(&ctx, "db.read", Body::default);
     }
     let events = memory.take();
     assert_eq!(events.len(), 1);
@@ -480,7 +481,7 @@ fn source_keys_include_automatic_fields_and_respect_redaction() {
     assert_eq!(source.get("code_location").unwrap(), location.as_str());
     let mut edited = source.clone();
     assert_eq!(
-        edited.insert("component".into(), Field::Null),
+        edited.insert("component", Field::Null),
         Some(module_path!().into())
     );
     assert_eq!(edited.remove("code_location"), Some(location.into()));
@@ -521,7 +522,7 @@ fn configured_source_fields_take_precedence_over_the_callsite() {
             code_location = "east"
         );
         monotelemetry::event!("query");
-        scope.emit("query", Body::default);
+        dispatch::emit(&scope, "query", Body::default);
     }
     let events = memory.take();
     let first = &events[0].source;
@@ -1344,9 +1345,9 @@ fn a_map_can_rewrite_all_fields_without_affecting_siblings() {
         event.time = 0;
         event.name = "public".into();
         event.body.remove("secret");
-        event.source.insert("service".into(), "external".into());
+        event.source.insert("service", "external".into());
         event.context.remove("user_id");
-        event.context.insert("redacted".into(), "yes".into());
+        event.context.insert("redacted", "yes".into());
         event
     });
     let app = Emitter::builder()

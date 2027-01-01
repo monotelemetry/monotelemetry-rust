@@ -17,6 +17,7 @@
 #![forbid(unsafe_code)]
 #![doc = include_str!("../README.md")]
 
+use std::borrow::Cow;
 use std::fmt;
 use std::ops::Index;
 
@@ -32,6 +33,8 @@ pub use self::number::Number;
 
 #[cfg(feature = "capture")]
 mod ser;
+#[cfg(feature = "capture")]
+pub use self::ser::CaptureError;
 #[cfg(feature = "capture")]
 pub use self::ser::to_value;
 
@@ -251,7 +254,7 @@ impl From<Vec<Value>> for Value {
     }
 }
 
-impl<K: AsRef<str>> FromIterator<(K, Value)> for Value {
+impl<K: Into<Cow<'static, str>>> FromIterator<(K, Value)> for Value {
     fn from_iter<I: IntoIterator<Item = (K, Value)>>(iter: I) -> Self {
         Self::Object(iter.into_iter().collect())
     }

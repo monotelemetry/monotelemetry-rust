@@ -20,6 +20,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use log::kv;
+use monotelemetry::Emitter;
 use monotelemetry::Scope;
 use monotelemetry::event::Body;
 use monotelemetry::event::Value;
@@ -31,11 +32,38 @@ use monotelemetry_core::dispatch::prepare;
 /// Routes log records through the active MonoTelemetry emitter.
 ///
 /// ```rust
-/// let translator = monotelemetry_log::Translator;
+/// let translator = monotelemetry_log::Translator::default();
 /// let logger: &dyn log::Log = &translator;
 /// ```
-#[derive(Clone, Copy, Default)]
-pub struct Translator;
+#[derive(Clone, Default)]
+pub struct Translator {
+    emitter: Option<Emitter>,
+}
+
+impl Translator {
+    /// Sends captured logs to this emitter with the IDs active at each call.
+    ///
+    /// ```rust
+    /// # use monotelemetry::Emitter;
+    /// # use monotelemetry_log::Translator;
+    /// let output = Emitter::builder()
+    ///     .sink(monotelemetry::sink::TerminalSink::new())
+    ///     .build();
+    /// let logger = Translator::new(output);
+    /// ```
+    pub fn new(emitter: Emitter) -> Self {
+        Self {
+            emitter: Some(emitter),
+        }
+    }
+
+    fn scope(&self) -> Scope {
+        match &self.emitter {
+            Some(emitter) => emitter.scope(),
+            None => Scope::current(),
+        }
+    }
+}
 
 /// Installs the global logger and sets the runtime level filter to `Trace`. Returns an error if
 /// a logger is already installed.
@@ -46,18 +74,19 @@ pub struct Translator;
 /// log::warn!("retrying upload");
 /// ```
 pub fn install() -> Result<(), log::SetLoggerError> {
-    log::set_logger(&Translator)?;
+    static LOGGER: Translator = Translator { emitter: None };
+    log::set_logger(&LOGGER)?;
     log::set_max_level(log::LevelFilter::Trace);
     Ok(())
 }
 
 impl log::Log for Translator {
     fn enabled(&self, _: &log::Metadata<'_>) -> bool {
-        prepare(&Scope::current(), "log").is_some()
+        prepare(&self.scope(), "log").is_some()
     }
 
     fn log(&self, record: &log::Record<'_>) {
-        let scope = Scope::current();
+        let scope = self.scope();
         let Some(pending) = prepare(&scope, "log") else {
             return;
         };
@@ -81,13 +110,10 @@ impl log::Log for Translator {
             })
             .collect();
         if !body.contains_key("level") {
-            body.insert(
-                "level".into(),
-                record.level().as_str().to_ascii_lowercase().into(),
-            );
+            body.insert("level", record.level().as_str().to_ascii_lowercase().into());
         }
         if let Some(message) = message {
-            body.insert("message".into(), message);
+            body.insert("message", message);
         }
         let (target, module) = (record.target(), record.module_path());
         let (file, line) = (record.file(), record.line());

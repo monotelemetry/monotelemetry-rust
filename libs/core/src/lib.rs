@@ -17,26 +17,36 @@
 #![forbid(unsafe_code)]
 #![doc = include_str!("../README.md")]
 
-pub use monotelemetry_value::Array;
-pub use monotelemetry_value::Number;
-pub use monotelemetry_value::Object;
-pub use monotelemetry_value::Text;
-pub use monotelemetry_value::Value;
-#[doc(no_inline)]
-pub use scopes::ScopeGuard;
-pub use scopes::Scoped;
 pub use scopes::ScopedExt;
 
 pub mod dispatch;
 pub mod trace;
 
+/// Body and source fields, and the values they contain.
+pub mod event {
+    pub use monotelemetry_value::Array;
+    pub use monotelemetry_value::Number;
+    pub use monotelemetry_value::Object;
+    pub use monotelemetry_value::Text;
+    pub use monotelemetry_value::Value;
+
+    pub use crate::record::Body;
+    pub use crate::record::BodyIntoIter;
+    pub use crate::record::Source;
+}
+
+/// Guards and futures that carry a scope.
+pub mod scope {
+    #[doc(no_inline)]
+    pub use scopes::ScopeGuard;
+    pub use scopes::Scoped;
+}
+
+mod bindings;
+pub use self::bindings::Scope;
+
 mod context;
 pub use self::context::Context;
 
-mod event;
-pub use self::event::Body;
-pub use self::event::Event;
-pub use self::event::Source;
-
-mod scope;
-pub use self::scope::Scope;
+mod record;
+pub use self::record::Event;

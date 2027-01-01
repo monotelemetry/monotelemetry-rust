@@ -22,6 +22,7 @@ use std::sync::OnceLock;
 use std::time::Instant;
 
 use monotelemetry::Context;
+use monotelemetry::Emitter;
 use monotelemetry::Scope;
 use monotelemetry::event::Body;
 use monotelemetry::event::Value;
@@ -57,7 +58,29 @@ pub fn layer<S>() -> impl Layer<S>
 where
     S: Subscriber + for<'a> LookupSpan<'a> + 'static,
 {
-    TranslationLayer::default().with_filter(dynamic_filter_fn(|meta, _| enabled(meta)))
+    TranslationLayer::default().filtered()
+}
+
+/// Routes tracing events and span summaries to a fixed emitter, preserving the
+/// IDs active at each event or span close.
+///
+/// ```rust
+/// use tracing_subscriber::layer::SubscriberExt;
+///
+/// let logs = monotelemetry::Emitter::builder()
+///     .sink(monotelemetry::sink::TerminalSink::new())
+///     .build();
+/// let subscriber = tracing_subscriber::registry().with(monotelemetry_tracing::layer_for(logs));
+/// ```
+pub fn layer_for<S>(emitter: Emitter) -> impl Layer<S>
+where
+    S: Subscriber + for<'a> LookupSpan<'a> + 'static,
+{
+    TranslationLayer {
+        emitter: Some(emitter),
+        ..Default::default()
+    }
+    .filtered()
 }
 
 /// Adds fields to the completion event using the closing span’s ID and subscriber.
@@ -66,24 +89,26 @@ where
 /// ```rust
 /// use tracing_subscriber::layer::SubscriberExt;
 ///
-/// let capture = monotelemetry_tracing::layer_with_span_context(|_, _, fields| {
+/// let capture = monotelemetry_tracing::layer_with_span_context(None, |_, _, fields| {
 ///     if let Some(name) = std::thread::current().name() {
-///         fields.insert("closing_thread".into(), name.to_owned().into());
+///         fields.insert("closing_thread", name.to_owned().into());
 ///     }
 /// });
 /// let subscriber = tracing_subscriber::registry().with(capture);
 /// ```
 pub fn layer_with_span_context<S>(
+    emitter: Option<Emitter>,
     enrich: impl Fn(&span::Id, &Dispatch, &mut Context) + Send + Sync + 'static,
 ) -> impl Layer<S>
 where
     S: Subscriber + for<'a> LookupSpan<'a> + 'static,
 {
     TranslationLayer {
+        emitter,
         enrich: Some(Box::new(enrich)),
         dispatch: OnceLock::new(),
     }
-    .with_filter(dynamic_filter_fn(|meta, _| enabled(meta)))
+    .filtered()
 }
 
 /// Installs the translator on a global registry. Returns an error if a
@@ -97,12 +122,19 @@ where
 pub fn install() -> Result<(), SetGlobalDefaultError> {
     let subscriber = tracing_subscriber::registry()
         .with(TranslationLayer::default())
-        .with(dynamic_filter_fn(|meta, _| enabled(meta)));
+        .with(dynamic_filter_fn(|meta, _| enabled(meta, None)));
     tracing_core::dispatcher::set_global_default(Dispatch::new(subscriber))
 }
 
-fn enabled(meta: &Metadata<'_>) -> bool {
-    meta.is_span() || prepare(&Scope::current(), event_name(meta)).is_some()
+fn scope(emitter: Option<&Emitter>) -> Scope {
+    match emitter {
+        Some(emitter) => emitter.scope(),
+        None => Scope::current(),
+    }
+}
+
+fn enabled(meta: &Metadata<'_>, emitter: Option<&Emitter>) -> bool {
+    meta.is_span() || prepare(&scope(emitter), event_name(meta)).is_some()
 }
 
 #[derive(Default)]
@@ -141,9 +173,9 @@ impl Recorded {
             .is_some()
             && let Some(message) = self.values.remove("otel.status_message")
         {
-            body.insert("status_message".into(), message);
+            body.insert("status_message", message);
         }
-        body.insert("attributes".into(), self.values.into_iter().collect());
+        body.insert("attributes", self.values.into_iter().collect());
         body
     }
 
@@ -226,8 +258,21 @@ type Enrich = dyn Fn(&span::Id, &Dispatch, &mut Context) + Send + Sync;
 
 #[derive(Default)]
 struct TranslationLayer {
+    emitter: Option<Emitter>,
     enrich: Option<Box<Enrich>>,
     dispatch: OnceLock<WeakDispatch>,
+}
+
+impl TranslationLayer {
+    fn filtered<S>(self) -> impl Layer<S>
+    where
+        S: Subscriber + for<'a> LookupSpan<'a> + 'static,
+    {
+        let emitter = self.emitter.clone();
+        self.with_filter(dynamic_filter_fn(move |meta, _| {
+            enabled(meta, emitter.as_ref())
+        }))
+    }
 }
 
 impl<S> Layer<S> for TranslationLayer
@@ -262,7 +307,7 @@ where
         let Some(active) = span.extensions_mut().remove::<ActiveSpan>() else {
             return;
         };
-        let scope = Scope::current();
+        let scope = scope(self.emitter.as_ref());
         let Some(pending) = prepare(&scope, "span") else {
             return;
         };
@@ -290,7 +335,7 @@ where
     }
 
     fn on_event(&self, event: &tracing_core::Event<'_>, _: layer::Context<'_, S>) {
-        let scope = Scope::current();
+        let scope = scope(self.emitter.as_ref());
         let normalized = event.normalized_metadata();
         let meta = normalized.as_ref().unwrap_or_else(|| event.metadata());
         let Some(pending) = prepare(&scope, event_name(meta)) else {

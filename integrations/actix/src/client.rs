@@ -21,26 +21,32 @@ use awc::ConnectRequest;
 use monotelemetry::Scope;
 use monotelemetry::propagation;
 
-pub fn build() -> awc::Client {
-    awc::Client::builder()
-        .disable_redirects()
-        .wrap(Inject { inner: () })
-        .finish()
-}
-
-struct Inject<S = ()> {
+/// Injects W3C headers when an awc request runs. Disable redirects on the builder
+/// so a redirect cannot forward these headers to a different origin.
+///
+/// ```rust
+/// let client = awc::Client::builder()
+///     .timeout(std::time::Duration::from_secs(5))
+///     .disable_redirects()
+///     .wrap(monotelemetry_actix::ClientPropagation::default())
+///     .finish();
+/// ```
+#[derive(Default)]
+pub struct ClientPropagation<S = ()> {
     inner: S,
 }
 
-impl<S: Service<ConnectRequest>> awc::middleware::Transform<S, ConnectRequest> for Inject {
-    type Transform = Inject<S>;
+impl<S: Service<ConnectRequest>> awc::middleware::Transform<S, ConnectRequest>
+    for ClientPropagation
+{
+    type Transform = ClientPropagation<S>;
 
     fn new_transform(self, service: S) -> Self::Transform {
-        Inject { inner: service }
+        ClientPropagation { inner: service }
     }
 }
 
-impl<S: Service<ConnectRequest>> Service<ConnectRequest> for Inject<S> {
+impl<S: Service<ConnectRequest>> Service<ConnectRequest> for ClientPropagation<S> {
     type Response = S::Response;
     type Error = S::Error;
     type Future = S::Future;

@@ -1271,6 +1271,7 @@ name = "examples"
 version = "0.0.0"
 dependencies = [
  "actix-web",
+ "awc",
  "axum",
  "baggage",
  "flate2",
@@ -1281,6 +1282,7 @@ dependencies = [
  "log",
  "monotelemetry",
  "monotelemetry-actix",
+ "monotelemetry-core",
  "monotelemetry-log",
  "monotelemetry-opentelemetry",
  "monotelemetry-poem",
@@ -1294,6 +1296,7 @@ dependencies = [
  "poem",
  "prost",
  "reqwest",
+ "reqwest-middleware",
  "serde",
  "serde_json",
  "tokio",
@@ -2528,6 +2531,7 @@ version = "0.0.3"
 dependencies = [
  "log",
  "monotelemetry",
+ "monotelemetry-core",
  "monotelemetry-log",
  "monotelemetry-test",
  "monotelemetry-tracing",
@@ -4363,9 +4367,8 @@ checksum = "8df9b6e13f2d32c91b9bd719c00d1958837bc7dec474d94952798cc8e69eeec3"
 
 [[package]]
 name = "tracecontext"
-version = "0.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "665c969e1e8f3e0378c5652bfe5141f3a22aca93849689144ca30e63a5be0e33"
+version = "0.0.2"
+source = "git+https://github.com/monotelemetry/tracecontext?rev=8c8cdda73a202027e0d2c1b33a06a6041955433d#8c8cdda73a202027e0d2c1b33a06a6041955433d"
 
 [[package]]
 name = "tracing"

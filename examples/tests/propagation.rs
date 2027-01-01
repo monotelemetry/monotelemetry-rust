@@ -27,6 +27,7 @@ use monotelemetry::ScopedExt;
 use monotelemetry::event::Body;
 use monotelemetry::propagation;
 use monotelemetry::sink::TraceIdSink;
+use monotelemetry_core::dispatch;
 use monotelemetry_test::Recorder;
 use tower::Layer;
 use tower::ServiceExt;
@@ -169,8 +170,8 @@ fn trace_id_sink_reads_the_explicit_event_scope() {
         (name == "traceparent").then_some(PARENT.as_bytes())
     })
     .enter();
-    remote.emit("other", Body::default);
-    base.emit("local", Body::default);
+    dispatch::emit(&remote, "other", Body::default);
+    dispatch::emit(&base, "local", Body::default);
     {
         let _inner = Scope::current().with("trace_id", "").enter();
         monotelemetry::event!("explicit");

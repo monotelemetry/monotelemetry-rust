@@ -24,6 +24,7 @@ use monotelemetry::event::Body;
 use monotelemetry::event::Value;
 use monotelemetry::sink::FilterSink;
 use monotelemetry::sink::MapSink;
+use monotelemetry_core::dispatch;
 use monotelemetry_test::Recorder;
 use serde::Serialize;
 use serde_json::json;
@@ -189,14 +190,8 @@ fn nested_object_edits_keep_other_fields_and_outputs_intact() {
                 .as_object_mut()
                 .unwrap();
             assert_eq!(headers.remove("authorization"), Some("secret".into()));
-            assert_eq!(
-                headers.insert("region".into(), "eu".into()),
-                Some(Value::Null)
-            );
-            assert_eq!(
-                headers.insert(String::from("cached").into(), true.into()),
-                None
-            );
+            assert_eq!(headers.insert("region", "eu".into()), Some(Value::Null));
+            assert_eq!(headers.insert(String::from("cached"), true.into()), None);
             assert_eq!(headers.get("region").unwrap(), "eu");
             assert_eq!(headers.remove("authorization"), None);
             event
@@ -221,7 +216,7 @@ fn object_edits_preserve_the_value_kind() {
     let object = value.as_object_mut().unwrap();
     assert_eq!(object.remove("old"), Some(Value::Null));
     assert_eq!(json!(object), json!({}));
-    assert_eq!(object.insert("new".into(), 1.into()), None);
+    assert_eq!(object.insert("new", 1.into()), None);
     assert_eq!(object.get("new"), Some(&1.into()));
 
     for mut original in [Value::Null, "text".into(), vec![Value::Null].into()] {
@@ -246,7 +241,7 @@ fn explicit_emitter_selects_one_event_without_rebinding_the_ambient_scope() {
         let _guard = app.scope().with("request_id", "R1").enter();
         event!(target, "audit", status = 200);
     }
-    saved.get().unwrap().emit("later", Body::default);
+    dispatch::emit(saved.get().unwrap(), "later", Body::default);
     let audited = audit.take();
     let regular = request.take();
     assert_eq!(audited.len(), 1);
@@ -313,7 +308,7 @@ fn source_edits_cover_configured_and_automatic_fields_once_per_event() {
     assert!(source.get_mut("missing").is_none());
     *source.get_mut("component").unwrap() = 0.into();
     *source.get_mut("service").unwrap() = 1.into();
-    for value in source.values_mut() {
+    for (_, value) in source.iter_mut() {
         *value = vec![value.clone()].into();
     }
     let location = original.get("code_location").unwrap().as_str().unwrap();
@@ -352,7 +347,7 @@ fn name_filter_uses_the_event_name_before_evaluating_body_fields() {
     );
     event!("cache.miss", name = "miss");
     event!(app, "cache.miss", cache = "memory");
-    scope.emit("cache.miss", Body::default);
+    dispatch::emit(&scope, "cache.miss", Body::default);
 
     assert!(!evaluated);
     let events = records.take();
@@ -424,4 +419,39 @@ fn filtering_nested_items_is_local_to_one_sink_in_either_order() {
         );
         assert_eq!(events[2].body.get("items").unwrap(), "invalid");
     }
+}
+
+#[test]
+fn redaction_covers_all_fields_without_editing_shared_snapshots() {
+    let output = Recorder::default();
+    let app = Emitter::builder()
+        .source("region", "eu")
+        .source("api_token", "secret")
+        .sink(output.clone())
+        .build();
+    let _guard = app
+        .scope()
+        .with("tenant", "acme")
+        .with("token", "auth")
+        .enter();
+    event!("upload", user_token = "secret", pages = 3);
+    let original = output.take().pop().unwrap();
+    let mut row = original.clone();
+    row.body.retain(|key, _| !key.ends_with("_token"));
+    row.source.retain(|key, value| {
+        if key == "component" {
+            *value = "hidden".into();
+        }
+        !key.ends_with("_token") && key != "code_location"
+    });
+    row.context.retain(|key, _| key != "token");
+    assert_eq!(json!(row.body), json!({"pages":3}));
+    assert_eq!(
+        json!(row.source),
+        json!({"component":"hidden","region":"eu"})
+    );
+    assert_eq!(json!(row.context), json!({"tenant":"acme"}));
+    assert_eq!(original.source.len(), 4);
+    assert_eq!(original.body.len(), 2);
+    assert_eq!(Scope::current().get("token"), Some("auth"));
 }

@@ -36,14 +36,11 @@ fn editing_context_only_clears_properties_of_the_affected_members() {
             .unwrap();
     let original = Context::from(input.clone());
     let mut edited = original.clone();
-    assert_eq!(edited.insert("".into(), "ignored".into()), None);
-    assert_eq!(
-        edited.insert("region".into(), "us".into()).as_deref(),
-        Some("")
-    );
+    assert_eq!(edited.insert("", "ignored".into()), None);
+    assert_eq!(edited.insert("region", "us".into()).as_deref(), Some(""));
     assert_eq!(edited.remove("user_id").as_deref(), Some("U7"));
     assert_eq!(edited.remove("user_id"), None);
-    assert_eq!(edited.insert("file_id".into(), "".into()), None);
+    assert_eq!(edited.insert("file_id", "".into()), None);
     assert_eq!(edited.get("file_id"), Some(""));
     assert!(!edited.contains_key(""));
     let fields = Baggage::from(edited);

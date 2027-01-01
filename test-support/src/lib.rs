@@ -27,12 +27,12 @@ use monotelemetry::Sink;
 ///
 /// ```rust
 /// use monotelemetry::Emitter;
-/// use monotelemetry::event::Body;
+/// use monotelemetry::event;
 /// use monotelemetry_test::Recorder;
 ///
 /// let output = Recorder::default();
 /// let app = Emitter::builder().sink(output.clone()).build();
-/// app.scope().emit("file.uploaded", Body::default);
+/// event!(app, "file.uploaded");
 /// assert_eq!(output.take()[0].name, "file.uploaded");
 /// ```
 #[derive(Clone, Default)]
@@ -43,12 +43,12 @@ impl Recorder {
     ///
     /// ```rust
     /// use monotelemetry::Emitter;
-    /// use monotelemetry::event::Body;
+    /// use monotelemetry::event;
     /// use monotelemetry_test::Recorder;
     ///
     /// let output = Recorder::default();
     /// let app = Emitter::builder().sink(output.clone()).build();
-    /// app.scope().emit("file.indexed", Body::default);
+    /// event!(app, "file.indexed");
     /// assert_eq!(output.take().len(), 1);
     /// assert!(output.take().is_empty());
     /// ```

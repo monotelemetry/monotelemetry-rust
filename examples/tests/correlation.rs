@@ -76,7 +76,7 @@ fn only_wrapped_sinks_follow_the_current_unsampled_span() {
         event!("cache.miss");
         tracing::info!("miss");
         log::Log::log(
-            &monotelemetry_log::Translator,
+            &monotelemetry_log::Translator::default(),
             &log::Record::builder()
                 .level(log::Level::Warn)
                 .args(format_args!("retry"))
@@ -201,7 +201,7 @@ fn replay_uses_the_delivered_fields_after_capture() {
         .with_simple_exporter(exporter.clone())
         .build();
     let sink = OpenTelemetrySink::new(logs.clone());
-    captured.body.insert("message".into(), "later".into());
+    captured.body.insert("message", "later".into());
     sink.emit(captured.clone());
     captured.body.remove("message");
     captured.body.remove("level");
@@ -607,11 +607,9 @@ fn replayed_span_uses_only_the_delivered_id_pair() {
         sink.emit(summary.clone());
         summary.context.remove("span_id");
         sink.emit(summary.clone());
-        summary
-            .context
-            .insert("span_id".into(), "0000000000000000".into());
+        summary.context.insert("span_id", "0000000000000000".into());
         sink.emit(summary.clone());
-        summary.context.insert("span_id".into(), "bad".into());
+        summary.context.insert("span_id", "bad".into());
         sink.emit(summary);
         assert_eq!(
             Context::current().span().span_context(),

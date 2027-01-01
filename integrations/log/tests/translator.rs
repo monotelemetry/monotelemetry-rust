@@ -104,7 +104,7 @@ fn typed_records_respect_native_severity_name_and_context() {
 fn file_and_line_are_independent() {
     let memory = Recorder::default();
     let ctx = Emitter::builder().sink(memory.clone()).build().scope();
-    let translator = Translator;
+    let translator = Translator::default();
     {
         let _scope = ctx.enter();
         translator.log(&log::Record::builder().file(Some("pool.rs")).build());
@@ -130,7 +130,7 @@ fn file_and_line_are_independent() {
 fn all_levels_reach_sinks_and_preserve_conflicting_fields() {
     let memory = Recorder::default();
     let selected = Recorder::default();
-    let translator = Translator;
+    let translator = Translator::default();
     {
         let _emitter = Emitter::builder()
             .sink(FilterSink::by_event(selected.clone(), |event| {
@@ -190,7 +190,7 @@ fn filtering_and_formatting_cannot_emit_additional_events() {
 
     let probe = Probe(Cell::new(0));
     let memory = Recorder::default();
-    let translator = Translator;
+    let translator = Translator::default();
     let entries = [("status", kv::Value::from_display(&probe))];
     let args = format_args!("pool {probe}");
     let record = log::Record::builder()
@@ -243,7 +243,7 @@ fn explicit_empty_values_block_log_defaults() {
         (kv::Value::null(), kv::Value::from(false)),
         (kv::Value::from(0), kv::Value::from("")),
     ] {
-        Translator.log(
+        Translator::default().log(
             &log::Record::builder()
                 .level(Level::Warn)
                 .args(format_args!("retry"))
@@ -280,7 +280,7 @@ fn failing_formatter_preserves_structured_message() {
         ("message", kv::Value::from(42)),
         ("level", kv::Value::from("custom")),
     ];
-    Translator.log(
+    Translator::default().log(
         &log::Record::builder()
             .args(format_args!("{Broken}"))
             .key_values(&fields)
