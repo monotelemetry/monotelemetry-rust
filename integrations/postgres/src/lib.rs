@@ -20,15 +20,14 @@ use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
+use monotelemetry::Event;
+use monotelemetry::Sink;
+use monotelemetry::event::Value;
+use monotelemetry::sink::warn;
 use monotelemetry_batch::Batch;
 pub use monotelemetry_batch::QueueConfig;
 use monotelemetry_batch::write_error;
-use monotelemetry_core::__private::warn;
-use monotelemetry_core::Drain;
-use monotelemetry_core::Event;
-use monotelemetry_core::Sink;
 use pqb::query::Insert;
-use serde_json::Value;
 pub use sqlx;
 use sqlx::AssertSqlSafe;
 use sqlx::PgPool;
@@ -44,9 +43,11 @@ use tokio::time::timeout;
 /// use monotelemetry_postgres::PostgresSink;
 ///
 /// async fn record(output: PostgresSink) {
-///     let app = monotelemetry::Emitter::builder().sink(output).build();
+///     let app = monotelemetry::Emitter::builder()
+///         .sink(output.clone())
+///         .build();
 ///     monotelemetry::event!(app, "file.uploaded", size_bytes = 4096);
-///     app.shutdown().await;
+///     output.shutdown().await;
 /// }
 /// ```
 #[derive(Clone)]
@@ -137,16 +138,36 @@ impl PostgresSink {
         })?;
         Ok(Self { batch })
     }
+
+    /// Waits for pending writes and keeps the sink open.
+    ///
+    /// ```rust
+    /// # use monotelemetry_postgres::PostgresSink;
+    /// async fn checkpoint(sink: &PostgresSink) {
+    ///     sink.flush().await;
+    /// }
+    /// ```
+    pub async fn flush(&self) {
+        self.batch.flush().await;
+    }
+
+    /// Finishes pending writes and stops the worker for all clones. Finish producers first.
+    /// If the wait is cancelled, call this again to wait for completion.
+    ///
+    /// ```rust
+    /// # use monotelemetry_postgres::PostgresSink;
+    /// async fn finish(sink: &PostgresSink) {
+    ///     sink.shutdown().await;
+    /// }
+    /// ```
+    pub async fn shutdown(&self) {
+        self.batch.shutdown().await;
+    }
 }
 
 impl Sink for PostgresSink {
-    fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
-        self.batch.drain(drain);
-    }
-
     fn emit(&self, event: Event) {
         if event.name.contains('\0')
-            || event.source.callsite().any(|(_, text)| text.contains('\0'))
             || event
                 .context
                 .iter()
@@ -154,18 +175,13 @@ impl Sink for PostgresSink {
             || event
                 .body
                 .iter()
-                .chain(
-                    event
-                        .source
-                        .configured_fields()
-                        .iter()
-                        .map(|(k, v)| (k.as_str(), v)),
-                )
+                .chain(event.source.iter())
                 .any(|(key, value)| key.contains('\0') || has_nul(value))
         {
             warn(
                 "PostgresSink",
                 "dropped an invalid event (NUL in JSON string)",
+                "",
             );
             return;
         }
@@ -175,11 +191,9 @@ impl Sink for PostgresSink {
 
 fn has_nul(value: &Value) -> bool {
     match value {
-        Value::String(text) => text.contains('\0'),
+        Value::String(s) => s.as_str().contains('\0'),
         Value::Array(items) => items.iter().any(has_nul),
-        Value::Object(fields) => fields
-            .iter()
-            .any(|(key, value)| key.contains('\0') || has_nul(value)),
+        Value::Object(fields) => fields.iter().any(|(k, v)| k.contains('\0') || has_nul(v)),
         _ => false,
     }
 }

@@ -21,7 +21,9 @@ use axum::body::Bytes;
 use axum::http::Uri;
 use axum::routing::post;
 use monotelemetry::Emitter;
-use monotelemetry::Scope;
+use monotelemetry::sink::FilterSink;
+use monotelemetry::sink::suppress;
+use monotelemetry_test::Recorder;
 mod common;
 use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest;
 use opentelemetry_proto::tonic::common::v1::any_value::Value;
@@ -29,7 +31,7 @@ use prost::Message;
 use tokio::sync::oneshot;
 
 #[test]
-fn exporter_traffic_does_not_generate_more_events() {
+fn global_otlp_output_filters_verbose_transport_logs() {
     if std::env::var_os("MTEL_COLLECTOR_TEST").is_none() {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .env("MTEL_COLLECTOR_TEST", "1")
@@ -38,7 +40,10 @@ fn exporter_traffic_does_not_generate_more_events() {
                 "OTEL_RESOURCE_ATTRIBUTES",
                 "service.name=other,cloud.region=west",
             )
-            .args(["--exact", "exporter_traffic_does_not_generate_more_events"])
+            .args([
+                "--exact",
+                "global_otlp_output_filters_verbose_transport_logs",
+            ])
             .status()
             .unwrap();
         assert!(status.success());
@@ -53,7 +58,7 @@ fn exporter_traffic_does_not_generate_more_events() {
     let (events, observed) = mpsc::channel();
     let (stop, stopped) = oneshot::channel();
     let receiver = std::thread::spawn(move || {
-        Scope::suppress(|| {
+        suppress(|| {
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -96,21 +101,44 @@ fn exporter_traffic_does_not_generate_more_events() {
     });
     let app = Emitter::builder()
         .source("service", "comments")
+        .source("component", "api")
         .source("cloud_region", "east")
         .source("service_version", "1");
     let (sink, provider) = common::collector(&app, &endpoint);
-    app.sink(sink).build().install().unwrap();
-    monotelemetry_tracing::Translator::new().install().unwrap();
-    monotelemetry_log::Translator::new().install().unwrap();
+    let local = Recorder::default();
+    let export = FilterSink::by_event(sink, |event| {
+        !matches!(
+            event.body.get("level").and_then(|level| level.as_str()),
+            Some("trace" | "debug")
+        )
+    });
+    app.sink(export)
+        .sink(local.clone())
+        .build()
+        .install()
+        .unwrap();
+    monotelemetry_tracing::install().unwrap();
+    monotelemetry_log::install().unwrap();
+    tracing::debug!(name: "comment.lookup", "looking up comment");
     monotelemetry::event!("comment.posted");
+    log::info!(target: "reqwest::connect", "connection ready");
+    tracing::warn!(name: "comment.retry", target: "hyper", "retry");
     provider.force_flush().unwrap();
-    assert_eq!(
-        observed.recv_timeout(Duration::from_secs(3)).unwrap(),
-        "comment.posted"
-    );
+    let mut names = Vec::new();
+    for _ in 0..3 {
+        names.push(observed.recv_timeout(Duration::from_secs(3)).unwrap());
+    }
+    names.sort();
+    assert_eq!(names, ["comment.posted", "comment.retry", "log"]);
     provider.force_flush().unwrap();
     provider.shutdown().unwrap();
     stop.send(()).unwrap();
     receiver.join().unwrap();
     assert_eq!(observed.into_iter().count(), 0);
+    assert!(
+        local
+            .take()
+            .iter()
+            .any(|event| event.name == "comment.lookup")
+    );
 }

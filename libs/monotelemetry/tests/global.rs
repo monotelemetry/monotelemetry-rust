@@ -12,11 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use monotelemetry::Context;
 use monotelemetry::Emitter;
-use monotelemetry::FilterSink;
 use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
-use monotelemetry::SetGlobalEmitterError;
+use monotelemetry::emitter::SetGlobalEmitterError;
+use monotelemetry::sink::FilterSink;
+use monotelemetry::sink::suppress;
 use monotelemetry_test::Recorder;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -27,17 +29,29 @@ async fn global_emitter_is_only_used_outside_explicit_scopes() {
     let scoped = Emitter::builder()
         .sink(FilterSink::by_name(local.clone(), |name| name == "setup"))
         .build();
-    let app = {
-        let _scope = scoped.scope().with("request_id", "setup").enter();
-        let app = monotelemetry::init("api", global.clone()).unwrap();
+    {
+        let _emitter = scoped.bind();
+        let _scope = Context::current().with("request_id", "setup").bind();
+        monotelemetry::init("api", global.clone()).unwrap();
         assert_eq!(scoped.install(), Err(SetGlobalEmitterError));
         monotelemetry::event!("excluded.by.local");
         monotelemetry::event!("setup");
-        app
-    };
+    }
 
+    {
+        let _guard = Emitter::default().bind();
+        let mut evaluated = false;
+        monotelemetry::event!(
+            "disabled",
+            value = {
+                evaluated = true;
+                1
+            }
+        );
+        assert!(!evaluated);
+    }
     monotelemetry::event!("startup");
-    let request = Scope::current().with("request_id", "q42");
+    let request = Context::current().with("request_id", "q42");
     async {
         tokio::spawn(async { monotelemetry::event!("background") })
             .await
@@ -48,14 +62,13 @@ async fn global_emitter_is_only_used_outside_explicit_scopes() {
         {
             let _scope = Scope::default().enter();
             monotelemetry::event!("unscoped");
-            Scope::suppress(|| monotelemetry::event!("suppressed"));
+            suppress(|| monotelemetry::event!("suppressed"));
         }
         monotelemetry::event!("request");
     }
-    .in_scope(request)
+    .bind(request)
     .await;
     monotelemetry::event!("shutdown");
-    app.shutdown().await;
 
     let events = local.take();
     assert_eq!(events.len(), 1);
@@ -73,7 +86,7 @@ async fn global_emitter_is_only_used_outside_explicit_scopes() {
         "shutdown",
     ]) {
         assert_eq!(event.name, name);
-        assert_eq!(event.source.get_str("service").unwrap(), "api");
+        assert_eq!(event.source.get("service").unwrap(), "api");
         assert_eq!(
             event.context.get("request_id"),
             (name == "request").then_some("q42")

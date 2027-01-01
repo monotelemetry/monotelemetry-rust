@@ -43,12 +43,13 @@ pub fn expand(
     item: proc_macro::TokenStream,
 ) -> Result<TokenStream> {
     let sdk = sdk();
-    let mut bindings = quote!(#sdk::Scope::current());
+    let mut updates = TokenStream::new();
     for (name, value) in parse_fields.parse(fields)? {
-        bindings = quote!(#bindings.with(#name,&(#value)));
+        updates.extend(quote!(.with(#name, &(#value))));
     }
     let mut function: ItemFn = parse(item)?;
-    let local = Ident::new("__monotelemetry_scope", Span::mixed_site());
+    let local = Ident::new("__monotelemetry_context", Span::mixed_site());
+    let context = quote!(#sdk::Context::current() #updates);
     if function.sig.asyncness.is_some() {
         let body = &mut function.block;
         if let ReturnType::Type(_, output) = &function.sig.output
@@ -63,8 +64,8 @@ pub fn expand(
             });
         }
         *body = parse_quote!({
-            let #local = #bindings;
-            #sdk::ScopedExt::in_scope(async move #body, #local).await
+            let #local = #context;
+            #sdk::ScopedExt::bind(async move #body, #local).await
         });
     } else if let Some(body) = async_trait_body(&function.sig, &mut function.block) {
         let mut params = TraitParams::default();
@@ -81,23 +82,23 @@ pub fn expand(
         *body = parse_quote!({
             let #local = {
                 #(#params)*
-                #bindings
+                #context
             };
-            #sdk::ScopedExt::in_scope(async move #body, #local).await
+            #sdk::ScopedExt::bind(async move #body, #local).await
         });
     } else if returns_future(&function.sig.output) {
         let body = &function.block;
         let guard = Ident::new("__monotelemetry_guard", Span::mixed_site());
         function.block = parse_quote!({
-            let #local = #bindings;
-            let #guard = #local.enter();
-            #sdk::ScopedExt::in_scope((move || #body)(), #local)
+            let #local = #context;
+            let #guard = #local.clone().bind();
+            #sdk::ScopedExt::bind((move || #body)(), #local)
         });
     } else {
         function
             .block
             .stmts
-            .insert(0, parse_quote!(let #local = #bindings.enter();));
+            .insert(0, parse_quote!(let #local = #context.bind();));
     }
     Ok(quote!(#function))
 }

@@ -14,9 +14,10 @@
 
 use std::io;
 
+use jiff::Timestamp;
+use monotelemetry::Context;
 use monotelemetry::Emitter;
-use monotelemetry::Sink as _;
-use monotelemetry::Timestamp;
+use monotelemetry::Scope;
 use monotelemetry_postgres::PostgresSink;
 use monotelemetry_postgres::sqlx;
 use serde_json::Value;
@@ -77,12 +78,13 @@ async fn postgres_round_trip() {
         .await
         .unwrap();
     let sink = PostgresSink::new(pool.clone(), "pg_temp.events").unwrap();
-    let scope = Emitter::builder()
+    let emitter = Emitter::builder()
         .source("service", "comments")
         .sink(sink.clone())
-        .build()
-        .scope()
-        .with("user_id", "U7");
+        .build();
+    let scope = Scope::current()
+        .with(&emitter)
+        .with(Context::current().with("user_id", "U7"));
     {
         let _scope = scope.enter();
         monotelemetry::event!("comment.posted", data = ("O'Brien 的评论", true, 42));
@@ -118,7 +120,7 @@ async fn postgres_round_trip() {
     monotelemetry::event!(emitter, "index.raw", files = ["a\0b"]);
     monotelemetry::event!(emitter, "index.finished", text = r"\u0000");
     sink.flush().await;
-    emitter.shutdown().await;
+    sink.shutdown().await;
     let rows: Vec<(String, Option<String>)> = sqlx::query_as(
         "SELECT name, body->>'text' FROM pg_temp.events WHERE name LIKE 'index.%' ORDER BY name",
     )
@@ -137,9 +139,9 @@ async fn postgres_round_trip() {
         .execute(&pool)
         .await
         .unwrap();
-    let missing = PostgresSink::new(pool.clone(), "pg_temp.events").unwrap();
-    let emitter = Emitter::builder().sink(missing.clone()).build();
+    let sink = PostgresSink::new(pool.clone(), "pg_temp.events").unwrap();
+    let emitter = Emitter::builder().sink(sink.clone()).build();
     monotelemetry::event!(emitter, "missing");
-    missing.shutdown().await;
+    sink.shutdown().await;
     pool.close().await;
 }

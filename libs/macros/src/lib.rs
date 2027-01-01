@@ -72,32 +72,30 @@ fn parse_fields(input: ParseStream) -> Result<Punctuated<(LitStr, Expr), Token![
 /// `serde::Serialize`. Each expression is evaluated once in source order. Only the
 /// last value of a repeated key is recorded.
 ///
-/// A `String` moves into the event. Use `name = &name` to keep using the original.
-/// Other serializable values are borrowed during capture.
+/// Fields are borrowed during capture. Each event owns the resulting values.
 ///
-/// An explicit `Emitter` takes precedence over the local emitter and then
-/// the process default. If no emitter is available or every sink rejects
+/// Pass an `Emitter` or `&Emitter` before the name to route just this event.
+/// The call borrows the emitter and keeps the current IDs. Without an explicit
+/// emitter, the local emitter takes precedence over the process default.
+/// If no emitter is available or every sink rejects
 /// the name, body expressions are skipped. Keep side effects outside the macro.
 ///
 /// ```rust
+/// use monotelemetry::Context;
 /// use monotelemetry::Emitter;
-/// use monotelemetry::Scope;
-/// use monotelemetry::TerminalSink;
 /// use monotelemetry::event;
+/// use monotelemetry::sink::TerminalSink;
 ///
 /// monotelemetry::init("uploads", TerminalSink::new())?;
-/// let _file = Scope::current().with("file_id", "F42").enter();
+/// let _file = Context::current().with("file_id", "F42").bind();
 /// let size_bytes = 4096;
-/// event!(
-///     "file.uploaded",
-///     size_bytes,
-///     content_type = "pdf",
-///     page_count = 3
-/// );
+/// event!("file.uploaded", size_bytes, content_type = "pdf", pages = 3);
 ///
 /// let indexer = Emitter::builder().sink(TerminalSink::new()).build();
 /// event!(indexer, "file.indexed", "index.tags" = ["pdf", "public"]);
-/// # Ok::<(), monotelemetry::SetGlobalEmitterError>(())
+/// let err = std::io::Error::other("disk full");
+/// event!(&indexer, "file.failed", error = format_args!("{err}"));
+/// # Ok::<(), monotelemetry::emitter::SetGlobalEmitterError>(())
 /// ```
 #[proc_macro]
 pub fn event(input: TokenStream) -> TokenStream {
@@ -109,22 +107,23 @@ pub fn event(input: TokenStream) -> TokenStream {
 /// Use parameter names or `key = expression`. Values are borrowed and formatted
 /// with `Display`. Later fields shadow earlier ones. An async function inherits
 /// the context when first polled. A function returning `impl Future` captures
-/// the scope at invocation and carries it into the returned future.
+/// the shared fields at invocation and carries them into the returned future.
+/// The emitter and other scope bindings follow the caller at each poll.
 ///
 /// On an `async_trait` implementation, annotate the method. Put `#[scope]`
 /// closest to the method to include records from enclosing instrumentation.
 ///
 /// ```rust
-/// use monotelemetry::TerminalSink;
+/// use monotelemetry::sink::TerminalSink;
 ///
 /// #[monotelemetry::scope(project_id, file_id = id)]
 /// fn index(project_id: &str, id: u64) {
-///     monotelemetry::event!("file.indexed", page_count = 3);
+///     monotelemetry::event!("file.indexed", pages = 3);
 /// }
 ///
 /// monotelemetry::init("indexer", TerminalSink::new())?;
 /// index("P7", 42);
-/// # Ok::<(), monotelemetry::SetGlobalEmitterError>(())
+/// # Ok::<(), monotelemetry::emitter::SetGlobalEmitterError>(())
 /// ```
 #[proc_macro_attribute]
 pub fn scope(fields: TokenStream, item: TokenStream) -> TokenStream {

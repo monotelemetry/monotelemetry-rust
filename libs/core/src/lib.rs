@@ -12,53 +12,38 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![deny(missing_docs)]
 #![forbid(unsafe_code)]
 #![doc = include_str!("../README.md")]
 
-pub use jiff::Timestamp;
-pub use scopes::ScopeGuard;
-pub use scopes::Scoped;
+pub use scopes::Scope;
 pub use scopes::ScopedExt;
-pub use tracecontext::TraceContext;
 
-pub mod propagation;
+pub mod dispatch;
 
-#[doc(hidden)]
-pub mod __private {
-    pub use crate::emitter::SPAN_CONTEXT;
-    pub use crate::emitter::event_context;
-    pub use crate::scope::CAPTURE_SPAN;
-    pub use crate::scope::Origin;
-    pub use crate::scope::SpanIds;
-    pub use crate::scope::current_or_parent;
-    pub use crate::scope::origin;
-    pub use crate::sink::Route;
-    pub use crate::sink::warn;
-    pub use crate::sink::warn_with_detail;
-    pub use crate::visit::Input;
-    pub use crate::visit::to_json;
+/// Body and source fields, and the values they contain.
+pub mod event {
+    pub use monotelemetry_value::Array;
+    pub use monotelemetry_value::Number;
+    pub use monotelemetry_value::Object;
+    pub use monotelemetry_value::Text;
+    pub use monotelemetry_value::Value;
+
+    pub use crate::record::Body;
+    pub use crate::record::Source;
+}
+
+/// Bindings, guards and scoped futures.
+pub mod scope {
+    pub use scopes::Binding;
+    #[doc(no_inline)]
+    pub use scopes::ScopeGuard;
+    pub use scopes::Scoped;
 }
 
 mod context;
 pub use self::context::Context;
 
-mod emitter;
-pub use self::emitter::Emitter;
-pub use self::emitter::EmitterBuilder;
-pub use self::emitter::SetGlobalEmitterError;
-
-mod event;
-pub use self::event::Body;
-pub use self::event::Event;
-pub use self::event::Source;
-
-mod scope;
-pub use self::scope::Scope;
-
-mod sink;
-pub use self::sink::Drain;
-pub use self::sink::Sink;
-pub use self::sink::TraceIdSink;
-
-mod visit;
+mod record;
+pub use self::record::Event;

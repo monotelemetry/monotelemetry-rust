@@ -12,47 +12,37 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use monotelemetry::Drain;
+use monotelemetry::Context;
 use monotelemetry::Emitter;
-use monotelemetry::Event;
-use monotelemetry::FilterSink;
-use monotelemetry::JsonSink;
-use monotelemetry::Scope;
 use monotelemetry::Sink;
+use monotelemetry::sink::FilterSink;
+use monotelemetry::sink::JsonSink;
+use monotelemetry::sink::MapSink;
 use monotelemetry_test::Recorder;
-
-struct Redact<S>(S);
-
-impl<S: Sink> Sink for Redact<S> {
-    fn enabled(&self, name: &str) -> bool {
-        self.0.enabled(name)
-    }
-
-    fn emit(&self, mut event: Event) {
-        if let Some(secret) = event.body.get_mut("authorization") {
-            *secret = "[REDACTED]".into();
-        }
-        self.0.emit(event);
-    }
-
-    fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
-        self.0.drain(drain);
-    }
-}
 
 fn main() {
     let all = Recorder::default();
     let audit = Recorder::default();
+    let outputs: Vec<Box<dyn Sink>> = vec![
+        Box::new(all.clone()),
+        Box::new(JsonSink::default()),
+        Box::new(FilterSink::by_name(audit.clone(), |name| {
+            name == "payment.finished"
+        })),
+    ];
+    let redacted = MapSink::new(outputs, |mut event| {
+        if let Some(secret) = event.body.get_mut("authorization") {
+            *secret = "[REDACTED]".into();
+        }
+        event
+    });
     let emitter = Emitter::builder()
         .source("service", "billing")
-        .sink(Redact((all.clone(), JsonSink::default())))
-        .sink(Redact(FilterSink::by_name(audit.clone(), |name| {
-            name == "payment.finished"
-        })))
+        .sink(redacted)
         .build();
     emitter.install().unwrap();
     {
-        let _scope = Scope::current().with("order_id", "ord-42").enter();
+        let _scope = Context::current().with("order_id", "ord-42").bind();
         monotelemetry::event!("payment.retry", attempt = 2);
         monotelemetry::event!(
             "payment.finished",
@@ -62,6 +52,6 @@ fn main() {
     }
     let events = all.take();
     assert_eq!(events.len(), 2);
-    assert_eq!(events[1].body["authorization"], "[REDACTED]");
+    assert_eq!(events[1].body.get("authorization").unwrap(), "[REDACTED]");
     assert_eq!(audit.take(), events[1..]);
 }

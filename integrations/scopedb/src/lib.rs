@@ -17,24 +17,22 @@
 #![doc = include_str!("../README.md")]
 
 use std::io;
-use std::sync::Arc;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
+use monotelemetry::Event;
+use monotelemetry::Sink;
+use monotelemetry::event::Value;
+use monotelemetry::sink::suppress;
+use monotelemetry::sink::warn;
 pub use monotelemetry_batch::QueueConfig;
-use monotelemetry_core::__private::warn;
-use monotelemetry_core::Drain;
-use monotelemetry_core::Event;
-use monotelemetry_core::Scope;
-use monotelemetry_core::Sink;
 pub use scopedb_client;
 use scopedb_client::AppendFailurePolicy;
 use scopedb_client::AppendOutcome;
 use scopedb_client::AppendStream;
 use scopedb_client::AppendTrySendError;
 use scopedb_client::Table;
-use serde_json::Value as Json;
 use tokio::runtime::Builder;
 
 /// Appends events to a ScopeDB table through a buffered stream. Clones share one writer. Delivery
@@ -44,15 +42,15 @@ use tokio::runtime::Builder;
 /// use monotelemetry_scopedb::ScopeDBSink;
 ///
 /// async fn record(output: ScopeDBSink) {
-///     let app = monotelemetry::Emitter::builder().sink(output).build();
+///     let app = monotelemetry::Emitter::builder()
+///         .sink(output.clone())
+///         .build();
 ///     monotelemetry::event!(app, "file.uploaded", size_bytes = 4096);
-///     app.shutdown().await;
+///     output.shutdown().await;
 /// }
 /// ```
 #[derive(Clone)]
-pub struct ScopeDBSink(Arc<Writer>);
-
-struct Writer {
+pub struct ScopeDBSink {
     stream: AppendStream,
     stop: tokio::sync::mpsc::Sender<()>,
 }
@@ -103,9 +101,9 @@ impl ScopeDBSink {
                     _ => "could not confirm the batch write",
                 };
                 if let Some(status) = failure.error.http_status() {
-                    warn("ScopeDB", format_args!("{reason} (HTTP {status})"));
+                    warn("ScopeDB", format_args!("{reason} (HTTP {status})"), "");
                 } else {
-                    warn("ScopeDB", reason);
+                    warn("ScopeDB", reason, "");
                 }
             });
         let (ready, started) = mpsc::sync_channel(1);
@@ -113,7 +111,7 @@ impl ScopeDBSink {
         thread::Builder::new()
             .name("monotelemetry-scopedb".into())
             .spawn(move || {
-                Scope::suppress(|| {
+                suppress(|| {
                     let runtime = match Builder::new_current_thread().enable_all().build() {
                         Ok(runtime) => runtime,
                         Err(error) => {
@@ -133,39 +131,55 @@ impl ScopeDBSink {
                             stopping.recv().await;
                         }
                         if stream.shutdown().await.is_err() {
-                            warn("ScopeDB", "shutdown failed");
+                            warn("ScopeDB", "shutdown failed", "");
                         }
                     });
                 })
             })?;
         let stream = started.recv().map_err(io::Error::other)??;
-        Ok(Self(Arc::new(Writer { stream, stop })))
+        Ok(Self { stream, stop })
+    }
+
+    /// Waits for pending writes and keeps the sink open.
+    ///
+    /// ```rust
+    /// # use monotelemetry_scopedb::ScopeDBSink;
+    /// async fn checkpoint(sink: &ScopeDBSink) {
+    ///     sink.flush().await;
+    /// }
+    /// ```
+    pub async fn flush(&self) {
+        if self.stream.flush().await.is_err() {
+            warn("ScopeDB", "flush failed", "");
+        }
+    }
+
+    /// Finishes pending writes and stops the worker for all clones. Finish producers first.
+    /// If the wait is cancelled, call this again to wait for completion.
+    ///
+    /// ```rust
+    /// # use monotelemetry_scopedb::ScopeDBSink;
+    /// async fn finish(sink: &ScopeDBSink) {
+    ///     sink.shutdown().await;
+    /// }
+    /// ```
+    pub async fn shutdown(&self) {
+        let _ = self.stop.try_send(());
+        self.stop.closed().await;
     }
 }
 
 impl Sink for ScopeDBSink {
-    fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
-        let writer = self.0.as_ref();
-        drain.add(writer, |shutdown| async move {
-            if shutdown {
-                let _ = writer.stop.try_send(());
-                writer.stop.closed().await;
-            } else if writer.stream.flush().await.is_err() {
-                warn("ScopeDB", "flush failed");
-            }
-        });
-    }
-
     fn emit(&self, mut row: Event) {
-        for value in row.body.values_mut() {
+        for (_, value) in row.body.iter_mut() {
             encode_integers(value);
         }
-        if row.source.configured_fields().values().any(needs_encoding) {
-            for value in row.source.configured_values_mut() {
+        if row.source.iter().any(|(_, value)| needs_encoding(value)) {
+            for (_, value) in row.source.iter_mut() {
                 encode_integers(value);
             }
         }
-        if let Err(error) = self.0.stream.try_send(&row) {
+        if let Err(error) = self.stream.try_send(&row) {
             report_rejection(error);
         }
     }
@@ -177,29 +191,35 @@ fn report_rejection(error: AppendTrySendError) {
         AppendTrySendError::Closed => "dropped an event because the stream is closed",
         _ => "dropped an invalid or oversized event",
     };
-    warn("ScopeDB", reason);
+    warn("ScopeDB", reason, "");
 }
 
-fn needs_encoding(value: &Json) -> bool {
+fn needs_encoding(value: &Value) -> bool {
     match value {
-        Json::Number(n) => n.is_u64() && !n.is_i64(),
-        Json::Array(values) => values.iter().any(needs_encoding),
-        Json::Object(fields) => fields.values().any(needs_encoding),
+        Value::Array(items) => items.iter().any(needs_encoding),
+        Value::Object(fields) => fields.iter().any(|(_, v)| needs_encoding(v)),
+        Value::Number(n) => n.as_u64().is_some_and(|u| u > i64::MAX as u64),
         _ => false,
     }
 }
 
-fn encode_integers(value: &mut Json) {
+fn encode_integers(value: &mut Value) {
     match value {
-        Json::Number(n) if n.is_u64() && !n.is_i64() => *value = Json::String(n.to_string()),
-        Json::Array(values) => {
-            for item in values {
+        Value::Array(items) => {
+            for item in items {
                 encode_integers(item);
             }
         }
-        Json::Object(fields) => {
-            for field in fields.values_mut() {
+        Value::Object(fields) => {
+            for (_, field) in fields.iter_mut() {
                 encode_integers(field);
+            }
+        }
+        Value::Number(n) => {
+            if let Some(u) = n.as_u64()
+                && u > i64::MAX as u64
+            {
+                *value = u.to_string().into();
             }
         }
         _ => {}

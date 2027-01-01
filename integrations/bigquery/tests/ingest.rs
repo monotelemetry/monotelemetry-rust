@@ -14,6 +14,8 @@
 
 use std::io;
 
+use jiff::Timestamp;
+use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry_bigquery::BigQuerySink;
 use monotelemetry_bigquery::QueueConfig;
@@ -63,12 +65,12 @@ async fn authentication_failures_keep_event_data_out_of_diagnostics() {
         return;
     }
     let sink = BigQuerySink::new("demo-project.app.events").unwrap();
-    let app = Emitter::builder().sink(sink).build();
+    let app = Emitter::builder().sink(sink.clone()).build();
     for _ in 0..2 {
         monotelemetry::event!(app, "private.event", text = "private data");
-        app.flush().await;
+        sink.flush().await;
     }
-    app.shutdown().await;
+    sink.shutdown().await;
 }
 
 #[tokio::test]
@@ -107,16 +109,17 @@ async fn round_trip(
     let sink = BigQuerySink::new(table)?;
     let app = Emitter::builder()
         .source("service", "rust")
-        .sink(sink)
+        .sink(sink.clone())
         .build();
-    let key = monotelemetry::Timestamp::now().as_nanosecond().to_string();
+    let key = Timestamp::now().as_nanosecond().to_string();
     {
-        let _scope = app.scope().with("request_id", &key).enter();
+        let _emitter = app.bind();
+        let _scope = Context::current().with("request_id", &key).bind();
         monotelemetry::event!("comment.posted", data = ("中文", true, 42));
         monotelemetry::event!("oversized", payload = "x".repeat(10_000_000));
         monotelemetry::event!("comment.indexed", data = ("中文", true, 42));
     }
-    app.shutdown().await;
+    sink.shutdown().await;
 
     let query = format!(
         "SELECT name FROM `{table}`

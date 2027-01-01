@@ -25,11 +25,12 @@ use axum::http::Uri;
 use axum::response::IntoResponse;
 use axum::response::Redirect;
 use axum::response::Response;
-use monotelemetry::Body;
+use jiff::Timestamp;
 use monotelemetry::Context;
 use monotelemetry::Event;
 use monotelemetry::Sink;
-use monotelemetry::Timestamp;
+use monotelemetry::event::Body;
+use monotelemetry::event::capture;
 use monotelemetry_snowflake::SnowflakeConfig;
 use monotelemetry_snowflake::SnowflakeSink;
 use serde_json::Value as Json;
@@ -78,10 +79,10 @@ fn config(endpoint: &str) -> SnowflakeConfig<'_> {
 
 fn event() -> Event {
     Event {
-        time: Timestamp::from_nanosecond(-1).unwrap(),
+        time: -1,
         name: "comment.posted".into(),
         source: Default::default(),
-        context: Context::new(),
+        context: Context::default(),
         body: Default::default(),
     }
 }
@@ -99,16 +100,19 @@ async fn binds_the_table_and_typed_events_in_one_insert() {
         json!({"ids": [u64::MAX, -17, null], "enabled": true, "ratio": 0.125, "tag": "中文\n'?"});
     let time: Timestamp = "2026-01-02T03:04:05.123456789+08:00".parse().unwrap();
     sink.emit(Event {
-        time,
+        time: time.as_nanosecond().try_into().unwrap(),
         name: "comment.'posted?".into(),
-        source: serde_json::Map::from_iter([
-            ("service".into(), "comments".into()),
-            ("service_version".into(), "v2".into()),
-            ("node".into(), nested.clone()),
-        ])
-        .into(),
-        context: Context::new().with("user_id", "U7").with("post_id", "P42"),
-        body: Body::from([("mentions", 3.into()), ("nested", nested.clone())]),
+        source: [
+            ("service", "comments".into()),
+            ("service_version", "v2".into()),
+            ("node", capture(&nested)),
+        ]
+        .into_iter()
+        .collect(),
+        context: Context::default()
+            .with("user_id", "U7")
+            .with("post_id", "P42"),
+        body: Body::from([("mentions", 3.into()), ("nested", capture(&nested))]),
     });
     sink.clone().emit(event());
     sink.flush().await;

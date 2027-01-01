@@ -24,6 +24,7 @@ rust-version = "1.95.0"
 
 [dependencies]
 axum = { workspace = true, features = ["http1", "tokio"] }
+baggage.workspace = true
 flate2 = { workspace = true }
 hyper-util = { workspace = true, features = [
   "client-legacy",
@@ -34,13 +35,14 @@ log = { workspace = true, features = ["kv", "std"] }
 monotelemetry = { workspace = true }
 monotelemetry-log = { workspace = true }
 monotelemetry-opentelemetry = { workspace = true }
-monotelemetry-tower = { workspace = true }
+monotelemetry-tracecontext.workspace = true
 monotelemetry-tracing = { workspace = true }
 opentelemetry-otlp = { workspace = true, features = [
   "gzip-http",
   "reqwest-blocking-client",
 ] }
 opentelemetry-proto = { workspace = true }
+propagation-tower = { workspace = true }
 prost = { workspace = true }
 reqwest = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
@@ -54,20 +56,26 @@ tokio = { workspace = true, features = [
   "time",
 ] }
 tower = { workspace = true, features = ["buffer", "util"] }
+tracecontext.workspace = true
 tracing = { workspace = true }
 
 [dev-dependencies]
+propagation.workspace = true
+
 actix-web = { workspace = true, features = ["macros"] }
+awc = { workspace = true }
 http = { workspace = true }
 http-body = { workspace = true }
 http-body-util = { workspace = true }
-monotelemetry-actix = { workspace = true, features = ["awc"] }
-monotelemetry-opentelemetry = { workspace = true, features = ["trace"] }
-monotelemetry-poem = { workspace = true }
-monotelemetry-reqwest = { workspace = true }
+monotelemetry-core = { workspace = true }
 monotelemetry-test = { workspace = true }
 opentelemetry_sdk = { workspace = true, features = ["testing"] }
 poem = { workspace = true, features = ["server"] }
+propagation-actix = { workspace = true, features = ["awc"] }
+propagation-poem = { workspace = true }
+propagation-reqwest = { workspace = true }
+reqwest-middleware = { workspace = true }
+scopes = { workspace = true }
 tokio-stream = { workspace = true, features = ["net"] }
 tonic = { workspace = true, features = ["router", "transport"] }
 tonic-health = { workspace = true }

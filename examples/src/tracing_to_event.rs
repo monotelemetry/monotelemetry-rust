@@ -12,11 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use monotelemetry::Context;
 use monotelemetry::Emitter;
-use monotelemetry::FilterSink;
-use monotelemetry::Scope;
-use monotelemetry::TerminalSink;
-use monotelemetry_tracing::Translator;
+use monotelemetry::sink::FilterSink;
+use monotelemetry::sink::TerminalSink;
 
 fn acquire() {
     let _span = tracing::info_span!("acquire", pool = "orders").entered();
@@ -35,8 +34,8 @@ fn main() {
         }))
         .build();
     emitter.install().unwrap();
-    Translator::new().install().unwrap();
-    let _scope = Scope::current().with("request_id", "req-1").enter();
+    monotelemetry_tracing::install().unwrap();
+    let _scope = Context::current().with("request_id", "req-1").bind();
     acquire();
     monotelemetry::event!("order.started", order_id = 42);
 }

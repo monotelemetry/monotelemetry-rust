@@ -20,9 +20,9 @@ use axum::http::Method;
 use axum::http::StatusCode;
 use axum::http::Uri;
 use axum::routing::post;
+use monotelemetry::Context as EventContext;
 use monotelemetry::Emitter;
-use monotelemetry::MapSink;
-use monotelemetry::Sink as _;
+use monotelemetry::sink::MapSink;
 use monotelemetry_scopedb::QueueConfig;
 use monotelemetry_scopedb::ScopeDBSink;
 use monotelemetry_scopedb::scopedb_client::CatalogTable;
@@ -88,19 +88,21 @@ async fn receiver() -> (Table, mpsc::UnboundedReceiver<Vec<Value>>) {
 async fn sends_active_trace_ids_without_overwriting_explicit_context() {
     let (table, mut received) = receiver().await;
     let sink = ScopeDBSink::new(table).unwrap();
-    let scope = Emitter::builder()
+    let emitter = Emitter::builder()
         .sink(MapSink::new(sink.clone(), |mut event| {
             let current = Context::current();
             let span = current.span();
             let context = span.span_context();
             if context.is_valid() && event.context.get("trace_id").is_none() {
-                event.context = event.context.with("trace_id", context.trace_id());
+                event
+                    .context
+                    .insert("trace_id", context.trace_id().to_string());
             }
             event
         }))
-        .build()
-        .scope();
+        .build();
     {
+        let _emitter = emitter.bind();
         let span = SpanContext::new(
             TraceId::from(42_u128),
             SpanId::from(7_u64),
@@ -109,17 +111,14 @@ async fn sends_active_trace_ids_without_overwriting_explicit_context() {
             TraceState::default(),
         );
         let _guard = Context::new().with_remote_span_context(span).attach();
+        monotelemetry::event!("comment.posted");
         {
-            let _scope = scope.enter();
-            monotelemetry::event!("comment.posted");
-        }
-        {
-            let _scope = scope.with("trace_id", "own").enter();
+            let _scope = EventContext::current().with("trace_id", "own").bind();
             monotelemetry::event!("comment.hidden");
         }
     }
     {
-        let _scope = scope.enter();
+        let _emitter = emitter.bind();
         monotelemetry::event!("comment.restored");
     }
     sink.shutdown().await;
@@ -138,17 +137,16 @@ async fn writes_typed_events_and_isolates_oversized_integers() {
     let (table, mut received) = receiver().await;
     let sink = ScopeDBSink::new(table).unwrap();
     let memory = Recorder::default();
-    let scope = Emitter::builder()
+    let emitter = Emitter::builder()
         .source("service", "comments")
         .source("node", u64::MAX)
         .source("workers", json!({"ids": [0, i64::MAX, u64::MAX]}))
         .sink(sink.clone())
         .sink(memory.clone())
-        .build()
-        .scope()
-        .with("post_id", "P42");
+        .build();
     {
-        let _scope = scope.enter();
+        let _emitter = emitter.bind();
+        let _scope = EventContext::current().with("post_id", "P42").bind();
         monotelemetry::event!("comment.posted", count = 1, role = "owner");
         let stats = json!({"score": 0.125, "delta": -2, "ids": [7, u64::MAX]});
         monotelemetry::event!("comment.ranked", stats, id = u64::MAX, max = i64::MAX);
@@ -163,9 +161,12 @@ async fn writes_typed_events_and_isolates_oversized_integers() {
         json!([0, i64::MAX, u64::MAX.to_string()])
     );
     assert_eq!(rows[1]["source"]["node"], u64::MAX.to_string());
-    assert_eq!(originals[0].source.configured_fields()["node"], u64::MAX);
     assert_eq!(
-        originals[0].source.configured_fields()["workers"]["ids"][2],
+        originals[0].source.get("node").unwrap().as_u64(),
+        Some(u64::MAX)
+    );
+    assert_eq!(
+        originals[0].source.get("workers").unwrap()["ids"][2],
         u64::MAX
     );
     assert_eq!(rows[0]["body"], json!({"count": 1, "role": "owner"}));
@@ -179,7 +180,7 @@ async fn writes_typed_events_and_isolates_oversized_integers() {
             "stats": {"score": 0.125, "delta": -2, "ids": [7, u64::MAX.to_string()]}
         })
     );
-    assert_eq!(originals[1].body["stats"]["ids"][1], u64::MAX);
+    assert_eq!(originals[1].body.get("stats").unwrap()["ids"][1], u64::MAX);
     sink.shutdown().await;
     assert!(received.try_recv().is_err());
 }

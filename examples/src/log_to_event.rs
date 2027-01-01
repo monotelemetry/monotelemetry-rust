@@ -12,11 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use monotelemetry::Context;
 use monotelemetry::Emitter;
-use monotelemetry::FilterSink;
-use monotelemetry::Scope;
-use monotelemetry::TerminalSink;
-use monotelemetry_log::Translator;
+use monotelemetry::sink::FilterSink;
+use monotelemetry::sink::TerminalSink;
 
 fn query() {
     log::debug!(target: "db::pool", "acquired connection");
@@ -28,12 +27,15 @@ fn main() {
     let emitter = Emitter::builder()
         .source("service", "api")
         .sink(FilterSink::by_event(TerminalSink::new(), |event| {
-            event.source.get_str("component") != Some("db::wire")
+            event
+                .source
+                .get("component")
+                .is_none_or(|v| v != "db::wire")
         }))
         .build();
     emitter.install().unwrap();
-    Translator::new().install().unwrap();
-    let _scope = Scope::current().with("request_id", "req-1").enter();
+    monotelemetry_log::install().unwrap();
+    let _scope = Context::current().with("request_id", "req-1").bind();
     query();
     monotelemetry::event!("order.loaded", order_id = 42);
 }

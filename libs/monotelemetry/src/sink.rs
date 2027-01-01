@@ -12,21 +12,22 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//! Built-in outputs, event routing and buffered delivery.
+
 use std::cell::Cell;
 use std::io;
 use std::io::IsTerminal as _;
 use std::io::Write as _;
+use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::PoisonError;
 
-use monotelemetry_core::__private::Route;
-use monotelemetry_core::__private::warn;
-use monotelemetry_core::__private::warn_with_detail;
+use jiff::Timestamp;
+pub use monotelemetry_core::dispatch::suppress;
 
-use crate::Drain;
 use crate::Event;
-use crate::Scope;
 use crate::Sink;
+pub use crate::diagnostic::warn;
 
 thread_local! {
     static SCRATCH: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
@@ -45,8 +46,8 @@ fn with_buffer(write: impl FnOnce(&mut Vec<u8>)) {
 /// an event filter to inspect their fields.
 ///
 /// ```rust
-/// use monotelemetry::FilterSink;
-/// use monotelemetry::TerminalSink;
+/// use monotelemetry::sink::FilterSink;
+/// use monotelemetry::sink::TerminalSink;
 /// let files = FilterSink::by_name(TerminalSink::new(), |name| name.starts_with("file."));
 /// monotelemetry::init("uploads", files).unwrap();
 /// ```
@@ -58,10 +59,12 @@ pub struct FilterSink<S, F, const BY_NAME: bool> {
 
 impl<S: Sink, F: Fn(&str) -> bool + Send + Sync + 'static> FilterSink<S, F, true> {
     /// Checks the name before evaluating body expressions. Other sinks can still request the event.
+    /// The predicate can run more than once. Keep it free of side effects and use
+    /// [`FilterSink::by_event`] for sampling or rate limiting.
     ///
     /// ```rust
-    /// use monotelemetry::FilterSink;
-    /// use monotelemetry::TerminalSink;
+    /// use monotelemetry::sink::FilterSink;
+    /// use monotelemetry::sink::TerminalSink;
     /// let sink = FilterSink::by_name(TerminalSink::new(), |name| name != "file.scanned");
     /// monotelemetry::init("uploads", sink).unwrap();
     /// monotelemetry::event!("file.uploaded", size_bytes = 4096);
@@ -81,36 +84,25 @@ impl<S: Sink, F: Fn(&str) -> bool + Send + Sync + 'static> Sink for FilterSink<S
             self.sink.emit(event);
         }
     }
-
-    fn select(&self, name: &str, route: &mut Route) -> bool {
-        (self.accepts)(name) && self.sink.select(name, route)
-    }
-
-    fn deliver(&self, event: Event, route: &mut Route) {
-        self.sink.deliver(event, route);
-    }
-
-    fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
-        self.sink.drain(drain);
-    }
 }
 
 impl<S: Sink, F: Fn(&Event) -> bool + Send + Sync + 'static> FilterSink<S, F, false> {
-    /// Checks the complete event, including context, source and body.
+    /// Checks the complete event once per delivery to this filter. Sampling here
+    /// still evaluates the fields of events that the predicate rejects.
     ///
     /// ```rust
-    /// use monotelemetry::FilterSink;
-    /// use monotelemetry::TerminalSink;
+    /// use monotelemetry::sink::FilterSink;
+    /// use monotelemetry::sink::TerminalSink;
     /// let sink = FilterSink::by_event(TerminalSink::new(), |event| {
     ///     event
     ///         .body
-    ///         .get("page_count")
+    ///         .get("pages")
     ///         .and_then(|v| v.as_u64())
     ///         .unwrap_or(0)
     ///         > 10
     /// });
     /// monotelemetry::init("uploads", sink).unwrap();
-    /// monotelemetry::event!("file.indexed", page_count = 12);
+    /// monotelemetry::event!("file.indexed", pages = 12);
     /// ```
     pub fn by_event(sink: S, accepts: F) -> Self {
         Self { sink, accepts }
@@ -127,29 +119,17 @@ impl<S: Sink, F: Fn(&Event) -> bool + Send + Sync + 'static> Sink for FilterSink
             self.sink.emit(event);
         }
     }
-
-    fn select(&self, name: &str, route: &mut Route) -> bool {
-        self.sink.select(name, route)
-    }
-
-    fn deliver(&self, event: Event, route: &mut Route) {
-        if (self.accepts)(&event) {
-            self.sink.deliver(event, route);
-        }
-    }
-
-    fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
-        self.sink.drain(drain);
-    }
 }
 
-/// Transforms an owned event for one output. Sibling outputs receive the original event.
+/// Transforms an event for one output. Sibling outputs receive the original event.
 ///
 /// ```rust
-/// use monotelemetry::MapSink;
-/// use monotelemetry::TerminalSink;
+/// use monotelemetry::sink::MapSink;
+/// use monotelemetry::sink::TerminalSink;
 /// let sink = MapSink::new(TerminalSink::new(), |mut event| {
 ///     event.body.remove("path");
+///     event.source.remove("code_location");
+///     event.context.remove("user_id");
 ///     event
 /// });
 /// monotelemetry::init("uploads", sink).unwrap();
@@ -165,9 +145,9 @@ impl<S: Sink, F: Fn(Event) -> Event + Send + Sync + 'static> MapSink<S, F> {
     /// updated name.
     ///
     /// ```rust
-    /// use monotelemetry::FilterSink;
-    /// use monotelemetry::MapSink;
-    /// use monotelemetry::TerminalSink;
+    /// use monotelemetry::sink::FilterSink;
+    /// use monotelemetry::sink::MapSink;
+    /// use monotelemetry::sink::TerminalSink;
     /// let files = FilterSink::by_name(TerminalSink::new(), |name| name == "file.uploaded");
     /// let sink = MapSink::new(files, |mut event| {
     ///     if event.name == "upload.completed" {
@@ -185,30 +165,30 @@ impl<S: Sink, F: Fn(Event) -> Event + Send + Sync + 'static> MapSink<S, F> {
 
 impl<S: Sink, F: Fn(Event) -> Event + Send + Sync + 'static> Sink for MapSink<S, F> {
     fn emit(&self, event: Event) {
-        self.deliver(event, &mut Route::default());
-    }
-
-    fn deliver(&self, event: Event, route: &mut Route) {
         let event = (self.map)(event);
-        if self.sink.select(&event.name, route) {
-            self.sink.deliver(event, route);
+        if self.sink.enabled(&event.name) {
+            self.sink.emit(event);
         }
-    }
-
-    fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
-        self.sink.drain(drain);
     }
 }
 
 /// Writes one complete event per line as JSON. The default writer is standard output.
 ///
 /// ```rust
-/// use monotelemetry::JsonSink;
+/// use monotelemetry::sink::JsonSink;
 /// monotelemetry::init("uploads", JsonSink::default()).unwrap();
 /// monotelemetry::event!("file.uploaded", size_bytes = 4096);
 /// ```
 pub struct JsonSink<W = io::Stdout> {
-    writer: Mutex<W>,
+    writer: Arc<Mutex<W>>,
+}
+
+impl<W> Clone for JsonSink<W> {
+    fn clone(&self) -> Self {
+        Self {
+            writer: self.writer.clone(),
+        }
+    }
 }
 
 impl Default for JsonSink {
@@ -218,48 +198,35 @@ impl Default for JsonSink {
 }
 
 impl<W: io::Write + Send + 'static> JsonSink<W> {
-    /// Takes ownership of the writer. Writes are synchronous. Flushing or shutting down
-    /// the emitter flushes the writer, which is dropped with the sink.
+    /// Takes ownership of the writer. Clones share the same synchronous writer.
     ///
     /// ```rust
-    /// use monotelemetry::JsonSink;
+    /// use monotelemetry::sink::JsonSink;
     /// let sink = JsonSink::new(std::io::stdout());
     /// let app = monotelemetry::init("uploads", sink).unwrap();
     /// monotelemetry::event!(app, "file.uploaded", size_bytes = 4096);
     /// ```
     pub fn new(writer: W) -> Self {
         Self {
-            writer: Mutex::new(writer),
+            writer: Arc::new(Mutex::new(writer)),
         }
     }
-}
 
-impl<W: io::Write + Send + 'static> Sink for JsonSink<W> {
-    fn emit(&self, event: Event) {
-        with_buffer(|line| {
-            if serde_json::to_writer(&mut *line, &event).is_err() {
-                warn("JsonSink", "dropped an event because JSON encoding failed");
-                return;
-            }
-            line.push(b'\n');
-            Scope::suppress(|| {
-                let mut writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
-                if let Err(error) = writer.write_all(line) {
-                    warn_with_detail(
-                        "JsonSink",
-                        "write failed",
-                        format_args!(" ({})", error.kind()),
-                    );
-                }
-            });
-        });
-    }
-
-    fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
-        drain.add(self, |_| async {
+    /// Flushes this writer without closing it.
+    ///
+    /// ```rust
+    /// # use monotelemetry::sink::JsonSink;
+    /// let output = JsonSink::new(std::io::BufWriter::new(std::io::stdout()));
+    /// let app = monotelemetry::init("uploads", output.clone())?;
+    /// monotelemetry::event!(app, "file.uploaded");
+    /// output.flush();
+    /// # Ok::<(), monotelemetry::emitter::SetGlobalEmitterError>(())
+    /// ```
+    pub fn flush(&self) {
+        suppress(|| {
             let mut writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
             if let Err(error) = writer.flush() {
-                warn_with_detail(
+                warn(
                     "JsonSink",
                     "flush failed",
                     format_args!(" ({})", error.kind()),
@@ -269,10 +236,36 @@ impl<W: io::Write + Send + 'static> Sink for JsonSink<W> {
     }
 }
 
+impl<W: io::Write + Send + 'static> Sink for JsonSink<W> {
+    fn emit(&self, event: Event) {
+        with_buffer(|line| {
+            if serde_json::to_writer(&mut *line, &event).is_err() {
+                warn(
+                    "JsonSink",
+                    "dropped an event because JSON encoding failed",
+                    "",
+                );
+                return;
+            }
+            line.push(b'\n');
+            suppress(|| {
+                let mut writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Err(error) = writer.write_all(line) {
+                    warn(
+                        "JsonSink",
+                        "write failed",
+                        format_args!(" ({})", error.kind()),
+                    );
+                }
+            });
+        });
+    }
+}
+
 /// Writes UTC time, event name, body and context fields to standard error.
 ///
 /// ```rust
-/// use monotelemetry::TerminalSink;
+/// use monotelemetry::sink::TerminalSink;
 /// monotelemetry::init("uploads", TerminalSink::new()).unwrap();
 /// monotelemetry::event!("file.uploaded", size_bytes = 4096);
 /// ```
@@ -292,7 +285,7 @@ impl TerminalSink {
     /// Hides source fields. Uses color on terminals unless `NO_COLOR` is set.
     ///
     /// ```rust
-    /// use monotelemetry::TerminalSink;
+    /// use monotelemetry::sink::TerminalSink;
     /// let output = TerminalSink::new();
     /// monotelemetry::init("uploads", output).unwrap();
     /// ```
@@ -306,7 +299,7 @@ impl TerminalSink {
     /// Overrides automatic detection of terminal colors.
     ///
     /// ```rust
-    /// let plain = monotelemetry::TerminalSink::new().color(false);
+    /// let plain = monotelemetry::sink::TerminalSink::new().color(false);
     /// ```
     pub const fn color(mut self, color: bool) -> Self {
         self.color = color;
@@ -316,7 +309,7 @@ impl TerminalSink {
     /// Includes all source fields, such as the service and code location, when enabled.
     ///
     /// ```rust
-    /// let output = monotelemetry::TerminalSink::new().show_source(true);
+    /// let output = monotelemetry::sink::TerminalSink::new().show_source(true);
     /// monotelemetry::init("uploads", output).unwrap();
     /// monotelemetry::event!("file.uploaded");
     /// ```
@@ -331,33 +324,29 @@ impl TerminalSink {
         } else {
             ("", "", "")
         };
-        let _ = write!(line, "{dim}{:.3}{reset} {accent}", event.time);
+        let time = Timestamp::from_nanosecond(i128::from(event.time)).unwrap();
+        let _ = write!(line, "{dim}{time:.3}{reset} {accent}");
         write_label(line, &event.name);
         line.extend_from_slice(reset.as_bytes());
 
-        let write_key = |line: &mut Vec<u8>, name: &str| {
+        let source = self
+            .show_source
+            .then(|| event.source.iter())
+            .into_iter()
+            .flatten();
+        let write_key = |line: &mut Vec<u8>, key: &str| {
             let _ = write!(line, " {dim}");
-            write_label(line, name);
+            write_label(line, key);
             line.push(b'=');
             line.extend_from_slice(reset.as_bytes());
         };
-        for (key, value) in event.body.iter() {
+        for (key, value) in event.body.iter().chain(source) {
             write_key(line, key);
             let _ = serde_json::to_writer(&mut *line, value);
         }
-        if self.show_source {
-            for (key, value) in event.source.configured_fields() {
-                write_key(line, key);
-                let _ = serde_json::to_writer(&mut *line, value);
-            }
-            for (key, value) in event.source.callsite() {
-                write_key(line, key);
-                let _ = serde_json::to_writer(&mut *line, value.as_ref());
-            }
-        }
         for (key, value) in event.context.iter() {
             write_key(line, key);
-            let _ = write!(line, "{value:?}");
+            let _ = serde_json::to_writer(&mut *line, value);
         }
         line.push(b'\n');
     }

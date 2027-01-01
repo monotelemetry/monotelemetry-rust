@@ -12,43 +12,57 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::TcpListener;
 use std::pin::Pin;
-use std::task::Context;
+use std::task::Context as TaskContext;
 use std::task::Poll;
 
 use actix_web::App;
 use actix_web::HttpResponse;
 use actix_web::HttpServer;
+use actix_web::test as actix;
 use actix_web::web;
 use http::Request;
 use http::Response;
 use http_body::Body;
 use http_body::Frame;
 use http_body_util::BodyExt;
+use monotelemetry::Context;
+use monotelemetry::Emitter;
 use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
-use monotelemetry::TraceContext;
+use monotelemetry_test::Recorder;
 use poem::Endpoint;
 use poem::EndpointExt;
+use propagation::Protocols;
+use scopes::Key;
 use tower::Layer;
 use tower::Service;
 
 const PARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
 
 fn client_scope() -> Scope {
-    Scope::default()
-        .with("user", "alice")
-        .with("trace_id", "domain")
-        .with_trace_context(TraceContext::from_headers(PARENT, Some("example=1")).unwrap())
+    Protocols::default().receive(
+        &Scope::default().with(
+            Context::default()
+                .with("user", "alice")
+                .with("trace_id", "domain"),
+        ),
+        |name| match name {
+            "traceparent" => Some(PARENT.as_bytes()),
+            "tracestate" => Some("example=1".as_bytes()),
+            _ => None,
+        },
+    )
 }
 
 #[test]
 fn tower_merges_baggage_and_preserves_explicit_trace_headers() {
     let _guard = client_scope().enter();
     let mut request = Request::new(());
-    monotelemetry_tower::propagate().inject_request(&mut request);
+    propagation_tower::client_layer().inject_request(&mut request);
     let headers = request.headers();
     assert_eq!(headers.len(), 3);
     assert!(headers["baggage"].is_sensitive());
@@ -57,7 +71,6 @@ fn tower_merges_baggage_and_preserves_explicit_trace_headers() {
     assert_eq!(headers["tracestate"], "example=1");
     assert!(headers["tracestate"].is_sensitive());
 
-    let both = monotelemetry_tower::propagate();
     for (explicit, missing) in [("traceparent", "tracestate"), ("tracestate", "traceparent")] {
         let mut request = Request::builder()
             .header("baggage", "user=bob;priority")
@@ -65,8 +78,8 @@ fn tower_merges_baggage_and_preserves_explicit_trace_headers() {
             .header(explicit, "explicit")
             .body(())
             .unwrap();
-        both.inject_request(&mut request);
-        both.inject_request(&mut request);
+        propagation_tower::client_layer().inject_request(&mut request);
+        propagation_tower::client_layer().inject_request(&mut request);
         let headers = request.headers();
         assert_eq!(headers[explicit], "explicit");
         assert!(!headers.contains_key(missing));
@@ -84,9 +97,8 @@ fn tower_combines_existing_fields_without_local_additions() {
         .header("baggage", "note=a%3db;flag")
         .body(())
         .unwrap();
-    let adapter = monotelemetry_tower::propagate();
-    adapter.inject_request(&mut request);
-    adapter.inject_request(&mut request);
+    propagation_tower::client_layer().inject_request(&mut request);
+    propagation_tower::client_layer().inject_request(&mut request);
     let fields = request.headers().get_all("baggage");
     assert_eq!(fields.iter().count(), 1);
     assert_eq!(
@@ -95,15 +107,20 @@ fn tower_combines_existing_fields_without_local_additions() {
     );
 }
 
+fn outgoing_headers() -> HashMap<&'static str, String> {
+    Protocols::default()
+        .inject(&Scope::current(), |_| None)
+        .into_iter()
+        .map(|(name, value)| (name, value.into_owned()))
+        .collect()
+}
+
 fn check_request_scope() {
-    let scope = Scope::current();
-    assert_eq!(scope.get("tenant"), Some("verified"));
-    assert_eq!(scope.get("user"), Some("alice"));
-    assert_eq!(scope.get("trace_id"), Some("domain"));
-    assert_eq!(
-        scope.trace_context().unwrap().tracestate(),
-        Some("example=1")
-    );
+    let fields = Context::current();
+    assert_eq!(fields.get("tenant"), Some("verified"));
+    assert_eq!(fields.get("user"), Some("alice"));
+    assert_eq!(fields.get("trace_id"), Some("domain"));
+    assert_eq!(outgoing_headers()["tracestate"], "example=1");
 }
 
 struct CheckBody;
@@ -114,7 +131,7 @@ impl Body for CheckBody {
 
     fn poll_frame(
         self: Pin<&mut Self>,
-        _: &mut Context<'_>,
+        _: &mut TaskContext<'_>,
     ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
         check_request_scope();
         Poll::Ready(None)
@@ -127,10 +144,73 @@ impl Drop for CheckBody {
     }
 }
 
+#[actix_web::test]
+async fn inbound_requests_preserve_local_ids_and_bindings_and_replace_the_trace() {
+    static TENANT: Key<&str> = Key::new();
+
+    async fn handle() -> &'static str {
+        tokio::task::yield_now().await;
+        assert_eq!(TENANT.get(), Some("current"));
+        assert!(!outgoing_headers().contains_key("traceparent"));
+        monotelemetry::event!("request.handled");
+        "ok"
+    }
+
+    let mut service =
+        propagation_tower::server_layer().layer(tower::service_fn(|_: Request<()>| async {
+            handle().await;
+            Ok::<_, Infallible>(Response::new(http_body_util::Empty::<web::Bytes>::new()))
+        }));
+    let endpoint = poem::endpoint::make(|_| handle()).with(propagation_poem::server());
+    let app = actix::init_service(
+        App::new()
+            .wrap(propagation_actix::server())
+            .default_service(web::to(handle)),
+    )
+    .await;
+
+    let events = Recorder::default();
+    let emitter = Emitter::builder().sink(events.clone()).build();
+    let outer = {
+        let _tenant = TENANT.value("current").bind();
+        let _emitter = emitter.bind();
+        Protocols::default().receive(
+            &Scope::current().with(Context::current().with("user", "outer")),
+            |name| (name == "traceparent").then_some(PARENT.as_bytes()),
+        )
+    };
+    async {
+        let request = Request::builder()
+            .header("baggage", "file=1,user=remote")
+            .body(())
+            .unwrap();
+        service.call(request).await.unwrap();
+        let request = poem::Request::builder()
+            .header("baggage", "file=2,user=remote")
+            .finish();
+        endpoint.call(request).await.unwrap();
+        let request = actix::TestRequest::get()
+            .insert_header(("baggage", "file=3,user=remote"))
+            .to_request();
+        actix::call_service(&app, request).await;
+        assert_eq!(Context::current().get("user"), Some("outer"));
+        assert_eq!(outgoing_headers()["traceparent"], PARENT);
+    }
+    .in_scope(outer)
+    .await;
+    assert_eq!(TENANT.get(), None);
+    let events = events.take();
+    assert_eq!(events.len(), 3);
+    for (event, file) in events.iter().zip(["1", "2", "3"]) {
+        assert_eq!(event.context.get("file"), Some(file));
+        assert_eq!(event.context.get("user"), Some("outer"));
+        assert_eq!(event.context.len(), 2);
+    }
+}
+
 #[tokio::test]
 async fn tower_scopes_service_dispatch_and_response_body_even_on_cancellation() {
-    let local = Scope::default().with("tenant", "verified");
-    let propagation = monotelemetry_tower::propagate().with_scope(local);
+    let local = Scope::default().with(Context::default().with("tenant", "verified"));
     let handler = tower::service_fn(|_: Request<()>| {
         check_request_scope();
         async {
@@ -139,41 +219,40 @@ async fn tower_scopes_service_dispatch_and_response_body_even_on_cancellation() 
             Ok::<_, Infallible>(Response::new(CheckBody))
         }
     });
-    let mut service = propagation
-        .client_layer()
-        .layer(propagation.server_layer().layer(handler));
+    let mut service = propagation_tower::server_layer().layer(handler);
     for consume in [true, false] {
-        let request = Request::builder()
+        let mut request = Request::builder()
             .header("baggage", "tenant=unverified")
             .body(())
             .unwrap();
-        let future = {
+        {
             let _client = client_scope().enter();
+            propagation_tower::client_layer().inject_request(&mut request);
+        }
+        let future = {
+            let _local = local.enter();
             service.call(request)
         };
         let mut body = future.await.unwrap().into_body();
-        assert!(Scope::current().context().is_empty());
+        assert!(Context::current().is_empty());
         if consume {
             assert!(body.frame().await.is_none());
         }
         drop(body);
-        assert!(Scope::current().trace_context().is_none());
+        assert!(!outgoing_headers().contains_key("traceparent"));
     }
 }
 
 #[tokio::test]
-async fn poem_extracts_both_protocols_into_an_independent_request_scope() {
+async fn poem_preserves_local_fields_and_replaces_incoming_trace_state() {
     let handler = poem::endpoint::make_sync(move |_| {
-        let scope = Scope::current();
-        assert_eq!(scope.get("user"), Some("bob"));
-        assert_eq!(scope.get("trace_id"), None);
-        assert_eq!(
-            scope.trace_context().and_then(TraceContext::tracestate),
-            Some("a=1,b=2")
-        );
+        let fields = Context::current();
+        assert_eq!(fields.get("user"), Some("alice"));
+        assert_eq!(fields.get("trace_id"), Some("domain"));
+        assert_eq!(outgoing_headers()["tracestate"], "a=1,b=2");
         "ok"
     })
-    .with(monotelemetry_poem::propagate());
+    .with(propagation_poem::server());
     let mut request = poem::Request::builder()
         .header("baggage", "user=bob")
         .header("traceparent", PARENT)
@@ -193,15 +272,13 @@ async fn poem_extracts_both_protocols_into_an_independent_request_scope() {
 async fn poem_isolates_requests_and_rejects_multiple_parents() {
     let app = poem::endpoint::make(|_| async {
         tokio::task::yield_now().await;
-        let scope = Scope::current();
-        assert!(scope.trace_context().is_none());
-        assert_eq!(scope.get("user"), Some("alice"));
-        assert_eq!(scope.get("trace_id"), None);
+        let fields = Context::current();
+        assert!(!outgoing_headers().contains_key("traceparent"));
+        assert_eq!(fields.get("user"), Some("alice"));
+        assert_eq!(fields.get("trace_id"), Some("domain"));
         "ok"
     })
-    .with(monotelemetry_poem::propagate().with_scope(
-        Scope::default().with_trace_context(TraceContext::from_headers(PARENT, None).unwrap()),
-    ));
+    .with(propagation_poem::server());
     let mut request = poem::Request::builder()
         .header("baggage", "user=alice")
         .finish();
@@ -212,7 +289,7 @@ async fn poem_isolates_requests_and_rejects_multiple_parents() {
         .headers_mut()
         .append("traceparent", PARENT.parse().unwrap());
     app.call(request).in_scope(client_scope()).await.unwrap();
-    assert!(Scope::current().trace_context().is_none());
+    assert!(!outgoing_headers().contains_key("traceparent"));
 }
 
 #[test]
@@ -221,13 +298,14 @@ fn reqwest_and_awc_forward_to_actix_with_redirect_and_header_boundaries() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/", listener.local_addr().unwrap());
         let server = HttpServer::new(|| {
-            App::new().wrap(monotelemetry_actix::propagate()).route(
+            App::new().wrap(propagation_actix::server()).route(
                 "/",
                 web::get().to(|| async {
-                    let scope = Scope::current();
-                    let user = scope.get("user").unwrap_or("-");
-                    let trace_id = scope.get("trace_id").unwrap_or("-");
-                    let parent = scope.trace_context().map_or("-", |ctx| ctx.traceparent());
+                    let fields = Context::current();
+                    let user = fields.get("user").unwrap_or("-");
+                    let trace_id = fields.get("trace_id").unwrap_or("-");
+                    let headers = outgoing_headers();
+                    let parent = headers.get("traceparent").map_or("-", String::as_str);
                     HttpResponse::Found()
                         .insert_header(("location", "http://127.0.0.1:1/"))
                         .body(format!("{user} {trace_id} {parent}"))
@@ -250,7 +328,7 @@ fn reqwest_and_awc_forward_to_actix_with_redirect_and_header_boundaries() {
             assert_eq!(response.status(), 302);
             assert_eq!(response.text().await.unwrap(), "- - -");
 
-            let client = monotelemetry_reqwest::propagate(reqwest::Client::builder().no_proxy())
+            let client = propagation_reqwest::client(reqwest::Client::builder().no_proxy())
                 .build()
                 .unwrap();
             let response = client.get(&url).send().await.unwrap();
@@ -260,7 +338,21 @@ fn reqwest_and_awc_forward_to_actix_with_redirect_and_header_boundaries() {
                 format!("alice domain {PARENT}")
             );
 
-            let client = monotelemetry_actix::propagate().client();
+            let client = reqwest_middleware::ClientBuilder::new(plain)
+                .with(propagation_reqwest::ClientPropagation::default())
+                .build();
+            let response = client.get(&url).send().await.unwrap();
+            assert_eq!(response.status(), 302);
+            assert_eq!(
+                response.text().await.unwrap(),
+                format!("alice domain {PARENT}")
+            );
+
+            let client = awc::Client::builder()
+                .disable_redirects()
+                .timeout(std::time::Duration::from_secs(5))
+                .wrap(propagation_actix::ClientPropagation::default())
+                .finish();
             let frozen = client
                 .get(&url)
                 .insert_header(("baggage", "user=bob"))

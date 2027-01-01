@@ -2,7 +2,7 @@
 
 Append events to a ScopeDB table through a buffered stream.
 
-[Create the events table](https://monotelemetry.io/docs/scopedb#table) before running this example. Set `SCOPEDB_ENDPOINT` and `SCOPEDB_API_KEY` for your ScopeDB instance.
+[Create the events table](https://monotelemetry.io/docs/scopedb#create-the-table) before running this example. Set `SCOPEDB_ENDPOINT` and `SCOPEDB_API_KEY` for your ScopeDB instance.
 
 ```sh
 cargo add monotelemetry monotelemetry-scopedb
@@ -18,18 +18,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .api_key(std::env::var("SCOPEDB_API_KEY")?)
         .build()?;
     let sink = ScopeDBSink::new(client.table("events"))?;
-    let app = monotelemetry::init("uploads", sink)?;
+    monotelemetry::init("uploads", sink.clone())?;
     {
-        let _file = monotelemetry::Scope::current()
+        let _file = monotelemetry::Context::current()
             .with("project_id", "P7")
             .with("file_id", "F42")
-            .enter();
+            .bind();
         monotelemetry::event!("file.uploaded", size_bytes = 4096);
-        monotelemetry::event!("file.indexed", page_count = 3);
+        monotelemetry::event!("file.indexed", pages = 3);
     }
-    app.shutdown().await;
+    sink.shutdown().await;
     Ok(())
 }
 ```
 
-Run `cargo run` and [verify delivery](https://monotelemetry.io/docs/scopedb#delivery). Both events carry `project_id="P7"` and `file_id="F42"`. Shutdown waits for pending write attempts. Delivery failures go to standard error.
+Run `cargo run` and [verify delivery](https://monotelemetry.io/docs/scopedb#verify-both-events). Both events carry `project_id="P7"` and `file_id="F42"`. Shutdown waits for pending write attempts. Delivery failures go to standard error.

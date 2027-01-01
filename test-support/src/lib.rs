@@ -20,19 +20,19 @@
 use std::sync::Arc;
 use std::sync::Mutex;
 
-use monotelemetry_core::Event;
-use monotelemetry_core::Sink;
+use monotelemetry::Event;
+use monotelemetry::Sink;
 
 /// A sink whose clones share the same recorded events.
 ///
 /// ```rust
-/// use monotelemetry_core::Body;
-/// use monotelemetry_core::Emitter;
+/// use monotelemetry::Emitter;
+/// use monotelemetry::event;
 /// use monotelemetry_test::Recorder;
 ///
 /// let output = Recorder::default();
 /// let app = Emitter::builder().sink(output.clone()).build();
-/// app.scope().emit("file.uploaded", Body::default);
+/// event!(app, "file.uploaded");
 /// assert_eq!(output.take()[0].name, "file.uploaded");
 /// ```
 #[derive(Clone, Default)]
@@ -42,13 +42,13 @@ impl Recorder {
     /// Returns the events in arrival order and clears the shared buffer.
     ///
     /// ```rust
-    /// use monotelemetry_core::Body;
-    /// use monotelemetry_core::Emitter;
+    /// use monotelemetry::Emitter;
+    /// use monotelemetry::event;
     /// use monotelemetry_test::Recorder;
     ///
     /// let output = Recorder::default();
     /// let app = Emitter::builder().sink(output.clone()).build();
-    /// app.scope().emit("file.indexed", Body::default);
+    /// event!(app, "file.indexed");
     /// assert_eq!(output.take().len(), 1);
     /// assert!(output.take().is_empty());
     /// ```

@@ -14,10 +14,11 @@
 
 use std::env;
 
-use baggage::Baggage;
+use ::baggage::propagation;
+use jiff::Timestamp;
+use monotelemetry::Context;
 use monotelemetry::Emitter;
-use monotelemetry::Sink as _;
-use monotelemetry::Timestamp;
+use monotelemetry::Scope;
 use monotelemetry_scopedb::ScopeDBSink;
 use monotelemetry_scopedb::scopedb_client::Client;
 use monotelemetry_scopedb::scopedb_client::Value;
@@ -39,15 +40,18 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
             .sink(sink.clone())
             .build()
     };
-    monotelemetry_log::Translator::new().install()?;
-    monotelemetry_tracing::Translator::new().install()?;
+    monotelemetry_log::install()?;
+    monotelemetry_tracing::install()?;
     let run_id = Timestamp::now().as_nanosecond().to_string();
-    let comments = emitter("comments")
-        .scope()
-        .with("run_id", &run_id)
-        .with("post_id", "P42")
-        .with("user_id", "U7")
-        .with("session_id", "S1");
+    let producer = emitter("comments");
+    let indexer = emitter("indexer");
+    let comments = Scope::current().with(&producer).with(
+        Context::current()
+            .with("run_id", &run_id)
+            .with("post_id", "P42")
+            .with("user_id", "U7")
+            .with("session_id", "S1"),
+    );
     {
         let _scope = comments.enter();
         monotelemetry::event!(
@@ -60,11 +64,14 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
         log::warn!(target: "comments", "moderation pending");
     }
     sink.flush().await;
-    let header = Baggage::from(comments.context()).to_header()?;
-    let incoming = emitter("indexer")
-        .scope()
-        .with_context(Baggage::from_header(header)?.into());
-    assert_eq!(incoming.get("session_id"), Some("S1"));
+    let outgoing = propagation::inject(&comments, |_| None);
+    let incoming = propagation::receive(&Scope::current().with(&indexer), |name| {
+        outgoing
+            .iter()
+            .filter(move |(k, _)| *k == name)
+            .map(|(_, v)| v.as_bytes())
+    });
+    assert_eq!(Context::from(&incoming).get("session_id"), Some("S1"));
     {
         let _scope = incoming.enter();
         let _span = tracing::info_span!("index", shard = 7).entered();
@@ -85,7 +92,10 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
     for event in expected {
         let name = Value::String(event.name.to_string());
         let row = rows.iter().find(|row| row["name"] == name).unwrap();
-        assert_eq!(row["time"], Value::Timestamp(event.time));
+        assert_eq!(
+            row["time"],
+            Value::Timestamp(Timestamp::from_nanosecond(i128::from(event.time))?)
+        );
         let mut json = serde_json::to_value(&event)?;
         if event.name == "comment.posted" {
             json["body"]["ids"][0] = u64::MAX.to_string().into();

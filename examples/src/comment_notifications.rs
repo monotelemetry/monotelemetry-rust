@@ -15,24 +15,27 @@
 use axum::Router;
 use axum::body::Body;
 use axum::extract::Path;
+use axum::extract::State;
 use axum::http::Request;
 use axum::routing::post;
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
+use monotelemetry::Context;
 use monotelemetry::Emitter;
-use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
-use monotelemetry::TerminalSink;
+use monotelemetry::sink::TerminalSink;
 use monotelemetry_test::Recorder;
 use tokio::net::TcpListener;
 use tower::ServiceBuilder;
 use tower::ServiceExt;
 
-async fn notify(Path(recipient_id): Path<String>) {
+async fn notify(State(notifications): State<Emitter>, Path(recipient_id): Path<String>) {
     let task = async move {
         monotelemetry::event!("notification.sent", recipient_id);
     };
-    tokio::spawn(task.in_current_scope()).await.unwrap();
+    tokio::spawn(task.bind(&notifications).in_current_scope())
+        .await
+        .unwrap();
 }
 
 #[tokio::main]
@@ -44,24 +47,19 @@ async fn main() -> Result<(), tower::BoxError> {
         .sink(TerminalSink::new())
         .sink(sent.clone())
         .build();
-    let propagation = monotelemetry_tower::propagate();
     let app = Router::new()
         .route("/notify/{recipient_id}", post(notify))
-        .layer(
-            propagation
-                .clone()
-                .with_scope(notifications.scope())
-                .server_layer(),
-        );
+        .layer(propagation_tower::server_layer())
+        .with_state(notifications);
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
     let server = tokio::spawn(async move { axum::serve(listener, app).await });
 
     let client = ServiceBuilder::new()
-        .layer(propagation.client_layer())
+        .layer(propagation_tower::client_layer())
         .buffer(16)
         .service(Client::builder(TokioExecutor::new()).build_http::<Body>());
-    let comment = Scope::current()
+    let comment = Context::current()
         .with("user_id", "U7")
         .with("post_id", "P42")
         .with("comment_id", "C9");
@@ -83,7 +81,7 @@ async fn main() -> Result<(), tower::BoxError> {
         }
         Ok::<_, tower::BoxError>(())
     }
-    .in_scope(comment.clone())
+    .bind(comment.clone())
     .await?;
     server.abort();
 
@@ -91,10 +89,10 @@ async fn main() -> Result<(), tower::BoxError> {
     assert_eq!(events.len(), recipients.len());
     for (event, recipient_id) in events.iter().zip(recipients) {
         assert_eq!(event.name, "notification.sent");
-        assert_eq!(event.source.get_str("service").unwrap(), "notifications");
-        assert_eq!(event.context, comment.context());
+        assert_eq!(event.source.get("service").unwrap(), "notifications");
+        assert_eq!(event.context, comment);
         assert_eq!(event.body.len(), 1);
-        assert_eq!(event.body["recipient_id"], recipient_id);
+        assert_eq!(event.body.get("recipient_id").unwrap(), recipient_id);
     }
     Ok(())
 }

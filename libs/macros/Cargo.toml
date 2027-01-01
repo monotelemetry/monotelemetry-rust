@@ -42,7 +42,7 @@ quote = { workspace = true }
 syn = { workspace = true }
 
 [dev-dependencies]
-monotelemetry = { workspace = true }
+monotelemetry = { path = "../monotelemetry" }
 
 [lints]
 workspace = true

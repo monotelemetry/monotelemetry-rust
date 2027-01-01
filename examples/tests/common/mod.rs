@@ -12,23 +12,20 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use monotelemetry::EmitterBuilder;
+use monotelemetry::emitter::EmitterBuilder;
 use monotelemetry_opentelemetry::OpenTelemetrySink;
 use monotelemetry_opentelemetry::opentelemetry_sdk::logs::SdkLoggerProvider;
 use opentelemetry_otlp::LogExporter;
 use opentelemetry_otlp::WithExportConfig as _;
 
 pub fn collector(app: &EmitterBuilder, endpoint: &str) -> (OpenTelemetrySink, SdkLoggerProvider) {
-    let resource = monotelemetry_opentelemetry::resource(app.source_fields());
     let exporter = LogExporter::builder()
         .with_http()
         .with_endpoint(endpoint)
         .build()
         .unwrap();
-    let provider = SdkLoggerProvider::builder()
-        .with_resource(resource.clone())
-        .with_batch_exporter(exporter)
-        .build();
-    let sink = OpenTelemetrySink::new(provider.clone()).with_resource(resource);
-    (sink, provider)
+    OpenTelemetrySink::from_source(
+        app.as_ref(),
+        SdkLoggerProvider::builder().with_batch_exporter(exporter),
+    )
 }

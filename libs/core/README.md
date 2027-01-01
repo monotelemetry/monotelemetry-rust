@@ -1,29 +1,24 @@
 # monotelemetry-core
 
-Shared event types and delivery interfaces for Rust integrations. Application code can import the same types from [monotelemetry](https://docs.rs/monotelemetry) and use its `event!` macro. Depend on this crate directly when implementing a sink or framework adapter.
+Libraries and framework adapters can record events in the active scope without choosing a destination. The application configures its emitter and sinks through [monotelemetry](https://docs.rs/monotelemetry).
 
 ```sh
 cargo add monotelemetry-core
 ```
 
-A sink receives each event with its own body, the emitter’s source and the context active at emission.
-
 ```rust
-use monotelemetry_core::{Body, Emitter, Event, Sink};
+use monotelemetry_core::{Context, dispatch, event::Body};
 
-struct Console;
-
-impl Sink for Console {
-    fn emit(&self, event: Event) {
-        println!("{} {:?}", event.name, event.context.get("file_id"));
+pub fn uploaded(file_id: &str, size_bytes: u64) {
+    let _file = Context::current().with("file_id", file_id).bind();
+    if let Some(event) = dispatch::prepare("file.uploaded") {
+        event.emit(|_, _| Body::from([("size_bytes", size_bytes.into())]));
     }
 }
-
-fn main() {
-    let app = Emitter::builder().sink(Console).build();
-    let file = app.scope().with("file_id", "F42");
-    file.emit("file.uploaded", || Body::from([("size_bytes", 4096.into())]));
-}
 ```
+
+The `Context` examples use the application crate name. In a library that depends only on this crate, import `monotelemetry_core as monotelemetry` to run them.
+
+To route library events to a specific emitter, hold the guard returned by `emitter.bind()` while calling the library.
 
 See the [Rust guide](https://monotelemetry.io/docs/sdk/rust) for task propagation and delivery.

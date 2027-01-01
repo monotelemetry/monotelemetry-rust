@@ -17,13 +17,14 @@ use std::time::Duration;
 
 use flate2::read::GzDecoder;
 use monotelemetry::Emitter;
+use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
-use monotelemetry::TraceContext;
-use monotelemetry::TraceIdSink;
+use monotelemetry::Sink;
 use monotelemetry_opentelemetry::OpenTelemetrySink;
 use monotelemetry_opentelemetry::opentelemetry::Context;
 use monotelemetry_opentelemetry::opentelemetry_sdk::logs::SdkLoggerProvider;
 use monotelemetry_test::Recorder;
+use monotelemetry_tracecontext::TraceIdSink;
 use opentelemetry_otlp::Compression;
 use opentelemetry_otlp::LogExporter;
 use opentelemetry_otlp::WithExportConfig as _;
@@ -40,6 +41,7 @@ use tokio::io::BufReader;
 use tokio::net::TcpListener;
 use tokio::net::TcpStream;
 use tokio::sync::oneshot;
+use tracecontext::propagation;
 
 const TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -99,10 +101,14 @@ async fn receive(stream: TcpStream, records: &mut Vec<LogRecord>) {
     for logs in &mut resource_logs.scope_logs {
         let scope = &logs.scope.as_ref().unwrap().name;
         for record in &logs.log_records {
+            assert!(!scope.is_empty());
             if record.severity_text.is_empty() {
                 assert_eq!(scope, "monotelemetry");
+                assert_eq!(
+                    attribute(&record.attributes, "source.component"),
+                    &Value::StringValue(module_path!().into())
+                );
             } else {
-                assert!(!scope.is_empty());
                 assert!(
                     record
                         .attributes
@@ -146,19 +152,15 @@ async fn main() {
     .unwrap()
     .unwrap();
     let emitter = Emitter::builder().source("service", "ingest");
-    let resource = monotelemetry_opentelemetry::resource(emitter.source_fields());
-    let provider = SdkLoggerProvider::builder()
-        .with_resource(resource.clone())
-        .with_batch_exporter(exporter)
-        .build();
+    let (export, provider) = OpenTelemetrySink::from_source(
+        emitter.as_ref(),
+        SdkLoggerProvider::builder().with_batch_exporter(exporter),
+    );
     let memory = Recorder::default();
-    let export = OpenTelemetrySink::new(provider.clone()).with_resource(resource);
-    let request = emitter
-        .sink(TraceIdSink::new((export, memory.clone())))
-        .build()
-        .scope();
-    monotelemetry_log::Translator::new().install().unwrap();
-    monotelemetry_tracing::Translator::new().install().unwrap();
+    let outputs: Vec<Box<dyn Sink>> = vec![Box::new(export), Box::new(memory.clone())];
+    let request = Scope::current().with(&emitter.sink(TraceIdSink::new(outputs)).build());
+    monotelemetry_log::install().unwrap();
+    monotelemetry_tracing::install().unwrap();
 
     async {
         http_client()
@@ -172,12 +174,10 @@ async fn main() {
     .in_scope(request.clone())
     .await;
 
-    let trace = TraceContext::from_headers(
-        "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
-        None,
-    )
-    .unwrap();
-    let incoming = request.with_trace_context(trace);
+    let parent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    let incoming = propagation::receive(&request, |name| {
+        (name == "traceparent").then_some(parent.as_bytes())
+    });
     async {
         monotelemetry::event!("ingest.started");
         log::info!(target: "db::pool", rows = 1_000u64; "read batch");
@@ -188,7 +188,7 @@ async fn main() {
                 name: "retry",
                 target: "db::pool",
                 attempt = 1u64,
-                cause = &error as &dyn std::error::Error
+                error = &error as &dyn std::error::Error
             );
             tracing::warn!(target: "db::pool", "waiting for connection");
         };
@@ -216,25 +216,21 @@ async fn main() {
     events.sort_by_key(|event| event.time);
     let mut saw_reqwest = false;
     for (event, record) in events.iter().zip(&records) {
-        let component = event.source.get_str("component").unwrap();
+        let component = event
+            .source
+            .get("component")
+            .and_then(|v| v.as_str())
+            .unwrap();
         saw_reqwest |= component.starts_with("reqwest::");
         assert_eq!(record.event_name, event.name);
-        assert_eq!(
-            i128::from(record.time_unix_nano),
-            event.time.as_nanosecond()
-        );
+        assert_eq!(i128::from(record.time_unix_nano), i128::from(event.time));
         let source = &record.attributes;
         assert!(source.iter().all(|a| a.key != "source.service"));
-        if record.severity_text.is_empty() {
-            assert_eq!(
-                attribute(source, "source.component"),
-                &Value::StringValue(component.into())
-            );
-        } else {
+        if !record.severity_text.is_empty() {
             assert!(
                 record.attributes.iter().all(|a| !matches!(
                     a.key.as_str(),
-                    "body.message" | "body.level" | "body.cause"
+                    "body.message" | "body.level" | "body.error"
                 ))
             );
         }
@@ -251,40 +247,47 @@ async fn main() {
     let expected = [
         ("ingest.started", ""),
         ("log", "INFO"),
-        ("span", ""),
         ("retry", "WARN"),
         ("log", "WARN"),
+        ("span", ""),
         ("ingest.finished", ""),
     ];
     assert_eq!(records.len(), expected.len());
     assert_eq!(events.len(), expected.len());
     assert!(events[0].body.is_empty());
-    assert_eq!(events[1].body["level"], "info");
-    assert_eq!(events[3].body["level"], "warn");
-    assert_eq!(events[4].body["level"], "warn");
+    assert_eq!(events[1].body.get("level").unwrap(), "info");
+    assert_eq!(events[2].body.get("level").unwrap(), "warn");
+    assert_eq!(events[3].body.get("level").unwrap(), "warn");
     assert!(events[5].body.get("level").is_none());
-    assert_eq!(events[1].body["rows"], 1_000);
-    assert_eq!(events[3].body["pool"], "ingest");
-    assert_eq!(events[3].body["cause"], "offline");
+    assert_eq!(events[1].body.get("rows").unwrap(), 1_000);
+    assert_eq!(events[4].body.get("attributes").unwrap()["pool"], "ingest");
+    assert_eq!(events[2].body.get("error").unwrap(), "offline");
     assert_eq!(
-        attribute(&records[3].attributes, "exception.message"),
+        attribute(&records[2].attributes, "exception.message"),
         &Value::StringValue("offline".into())
     );
-    assert!(records[3].attributes.iter().all(|a| a.key != "error.type"));
-    assert_eq!(events[2].body["span_name"], "refresh");
-    assert_eq!(events[2].context, events[3].context);
-    assert_eq!(events[2].context, events[4].context);
-    assert!(events[2].body["duration_s"].as_f64().unwrap() >= 0.0);
+    assert!(records[2].attributes.iter().all(|a| a.key != "error.type"));
+    assert_eq!(events[4].body.get("span_name").unwrap(), "refresh");
+    assert_eq!(events[4].context, events[2].context);
+    assert_eq!(events[4].context, events[3].context);
+    assert!(events[4].body.get("duration_s").unwrap().as_f64().unwrap() >= 0.0);
     assert_eq!(
         attribute(&records[1].attributes, "body.rows"),
         &Value::IntValue(1_000)
     );
+    for record in &records[2..4] {
+        assert!(record.attributes.iter().all(|a| a.key != "body.pool"));
+    }
+    let Value::KvlistValue(attributes) = attribute(&records[4].attributes, "body.attributes")
+    else {
+        panic!("expected span attributes");
+    };
     assert_eq!(
-        attribute(&records[3].attributes, "body.pool"),
+        attribute(&attributes.values, "pool"),
         &Value::StringValue("ingest".into())
     );
     assert_eq!(
-        attribute(&records[3].attributes, "body.attempt"),
+        attribute(&records[2].attributes, "body.attempt"),
         &Value::IntValue(1)
     );
     for (i, (name, severity)) in expected.into_iter().enumerate() {
@@ -300,10 +303,11 @@ async fn main() {
         } else {
             module_path!()
         };
-        assert_eq!(events[i].source.get_str("component").unwrap(), component);
+        assert_eq!(events[i].source.get("component").unwrap(), component);
         let line = events[i]
             .source
-            .get_str("code_location")
+            .get("code_location")
+            .and_then(|v| v.as_str())
             .unwrap()
             .strip_prefix(concat!(file!(), ":"))
             .unwrap()
@@ -329,7 +333,7 @@ async fn main() {
         );
         assert!(record.span_id.is_empty());
         assert_eq!(events[i].name, name);
-        assert_eq!(events[i].source.get_str("service").unwrap(), "ingest");
+        assert_eq!(events[i].source.get("service").unwrap(), "ingest");
         println!("{record:?}");
     }
 }

@@ -23,8 +23,9 @@ use axum::http::HeaderMap;
 use axum::http::StatusCode;
 use axum::http::Uri;
 use axum::routing::post;
+use monotelemetry::Context;
 use monotelemetry::Emitter;
-use monotelemetry::Sink as _;
+use monotelemetry::Scope;
 use monotelemetry_clickhouse::ClickHouseSink;
 use monotelemetry_clickhouse::clickhouse::Client;
 use monotelemetry_clickhouse::clickhouse::Compression;
@@ -73,13 +74,14 @@ async fn writes_typed_rows_with_credentials_only_in_headers() {
         .with_compression(Compression::None);
     let sink = ClickHouseSink::new(client.clone(), "events_2").unwrap();
     let memory = Recorder::default();
-    let scope = Emitter::builder()
+    let emitter = Emitter::builder()
         .source("service", "comments")
         .sink(memory.clone())
         .sink(sink.clone())
-        .build()
-        .scope()
-        .with("user_id", "U7");
+        .build();
+    let scope = Scope::current()
+        .with(&emitter)
+        .with(Context::current().with("user_id", "U7"));
     {
         let _scope = scope.enter();
         monotelemetry::event!(

@@ -16,7 +16,7 @@
 name = "monotelemetry-opentelemetry"
 version = "0.0.3"
 
-description = "Capture OpenTelemetry spans and export MonoTelemetry events as log records."
+description = "Export MonoTelemetry events as OpenTelemetry log records and correlate tracing spans."
 documentation = "https://docs.rs/monotelemetry-opentelemetry"
 keywords = [
   "observability",
@@ -38,20 +38,21 @@ rust-version.workspace = true
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
-[features]
-trace = ["opentelemetry_sdk/trace"]
-
 [dependencies]
-monotelemetry-core = { workspace = true }
-opentelemetry = { workspace = true, features = ["trace"] }
+monotelemetry = { workspace = true }
+monotelemetry-tracing = { workspace = true }
+opentelemetry = { workspace = true, features = ["logs", "trace"] }
 opentelemetry_sdk = { workspace = true }
-serde_json = { workspace = true }
+tracing = { workspace = true }
+tracing-opentelemetry = { workspace = true }
+tracing-subscriber = { workspace = true }
 
 [dev-dependencies]
 log = { workspace = true }
-monotelemetry = { workspace = true }
+monotelemetry-core = { workspace = true }
 monotelemetry-log = { workspace = true }
 monotelemetry-test = { workspace = true }
+monotelemetry-tracecontext.workspace = true
 opentelemetry-otlp = { workspace = true, features = [
   "reqwest-blocking-client",
 ] }
@@ -59,6 +60,8 @@ opentelemetry-proto = { workspace = true }
 opentelemetry_sdk = { workspace = true, features = ["testing"] }
 prost = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+tracecontext.workspace = true
 
 [lints]
 workspace = true

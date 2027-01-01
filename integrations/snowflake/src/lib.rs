@@ -18,15 +18,14 @@
 
 use std::io;
 
+use monotelemetry::Context;
+use monotelemetry::Event;
+use monotelemetry::Sink;
+use monotelemetry::event::Body;
+use monotelemetry::event::Source;
 use monotelemetry_batch::Batch;
 pub use monotelemetry_batch::QueueConfig;
 use monotelemetry_batch::write_error;
-use monotelemetry_core::Body;
-use monotelemetry_core::Context;
-use monotelemetry_core::Drain;
-use monotelemetry_core::Event;
-use monotelemetry_core::Sink;
-use monotelemetry_core::Source;
 use serde::Serialize;
 use serde_json::Value;
 use serde_json::json;
@@ -73,9 +72,11 @@ pub struct SnowflakeConfig<'a> {
 /// use monotelemetry_snowflake::SnowflakeSink;
 ///
 /// async fn record(output: SnowflakeSink) {
-///     let app = monotelemetry::Emitter::builder().sink(output).build();
+///     let app = monotelemetry::Emitter::builder()
+///         .sink(output.clone())
+///         .build();
 ///     monotelemetry::event!(app, "file.uploaded", size_bytes = 4096);
-///     app.shutdown().await;
+///     output.shutdown().await;
 /// }
 /// ```
 #[derive(Clone)]
@@ -85,7 +86,7 @@ pub struct SnowflakeSink {
 
 #[derive(Serialize)]
 struct Row<'a> {
-    time: i128,
+    time: i64,
     name: &'a str,
     body: &'a Body,
     source: &'a Source,
@@ -142,7 +143,7 @@ impl SnowflakeSink {
             let mut rows = Vec::with_capacity(events.len());
             for event in events {
                 rows.push(Row {
-                    time: event.time.as_nanosecond(),
+                    time: event.time,
                     name: &event.name,
                     body: &event.body,
                     source: &event.source,
@@ -165,13 +166,34 @@ impl SnowflakeSink {
         })?;
         Ok(Self { batch })
     }
+
+    /// Waits for pending writes and keeps the sink open.
+    ///
+    /// ```rust
+    /// # use monotelemetry_snowflake::SnowflakeSink;
+    /// async fn checkpoint(sink: &SnowflakeSink) {
+    ///     sink.flush().await;
+    /// }
+    /// ```
+    pub async fn flush(&self) {
+        self.batch.flush().await;
+    }
+
+    /// Finishes pending writes and stops the worker for all clones. Finish producers first.
+    /// If the wait is cancelled, call this again to wait for completion.
+    ///
+    /// ```rust
+    /// # use monotelemetry_snowflake::SnowflakeSink;
+    /// async fn finish(sink: &SnowflakeSink) {
+    ///     sink.shutdown().await;
+    /// }
+    /// ```
+    pub async fn shutdown(&self) {
+        self.batch.shutdown().await;
+    }
 }
 
 impl Sink for SnowflakeSink {
-    fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
-        self.batch.drain(drain);
-    }
-
     fn emit(&self, event: Event) {
         self.batch.emit(event);
     }

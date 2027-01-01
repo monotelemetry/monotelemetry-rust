@@ -13,15 +13,14 @@
 # limitations under the License.
 
 [package]
-name = "monotelemetry-reqwest"
+name = "monotelemetry-value"
 version = "0.0.3"
 
-description = "W3C Baggage and Trace Context propagation for reqwest clients."
-documentation = "https://docs.rs/monotelemetry-reqwest"
-keywords = ["monotelemetry", "tracecontext", "baggage", "reqwest"]
+description = "Owned JSON values for MonoTelemetry events."
+documentation = "https://docs.rs/monotelemetry-value"
+keywords = ["observability", "logging", "telemetry", "events"]
 
-categories = ["asynchronous", "web-programming"]
-
+categories.workspace = true
 edition.workspace = true
 homepage.workspace = true
 license.workspace = true
@@ -33,14 +32,17 @@ rust-version.workspace = true
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
+[features]
+capture = ["dep:serde_json"]
+default = ["capture"]
+
 [dependencies]
-async-trait = { workspace = true }
-http = { workspace = true }
-monotelemetry-core = { workspace = true }
-reqwest-middleware = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true, optional = true }
+smol_str = { workspace = true }
 
 [dev-dependencies]
-reqwest = { workspace = true }
+serde_json = { workspace = true, features = ["raw_value"] }
 
 [lints]
 workspace = true

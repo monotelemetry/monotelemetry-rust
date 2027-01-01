@@ -34,14 +34,14 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
 clickhouse = { workspace = true }
+monotelemetry = { workspace = true }
 monotelemetry-batch = { workspace = true }
-monotelemetry-core = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["net", "rt", "time"] }
 
 [dev-dependencies]
 axum = { workspace = true, features = ["http1", "query", "tokio"] }
-monotelemetry = { workspace = true }
+jiff = { workspace = true, features = ["serde"] }
 monotelemetry-test = { workspace = true }
 tokio = { workspace = true, features = ["macros", "sync"] }
 

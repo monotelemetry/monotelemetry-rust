@@ -18,12 +18,13 @@ use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
+use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::Event;
-use monotelemetry::FilterSink;
-use monotelemetry::JsonSink;
 use monotelemetry::Scope;
 use monotelemetry::Sink;
+use monotelemetry::sink::FilterSink;
+use monotelemetry::sink::JsonSink;
 
 struct CountingSink(AtomicU64);
 
@@ -85,7 +86,9 @@ fn main() {
             |name| name != "query.plan",
         ))
         .build();
-    let query = emitter.scope().with("query_id", "q42");
+    let query = Scope::current()
+        .with(&emitter)
+        .with(Context::current().with("query_id", "q42"));
     {
         let _scope = query.enter();
         bench("filtered_name", 1_000_000, || {
@@ -109,11 +112,11 @@ fn main() {
         });
 
         bench("current_context", 1_000_000, || {
-            let _ = black_box(Scope::current());
+            let _ = black_box(Context::current());
         });
 
         bench("context_with_field", 100_000, || {
-            let _ = black_box(query.with("fragment_id", black_box("42")));
+            let _ = black_box(Context::from(&query).with("fragment_id", black_box("42")));
         });
     }
 
@@ -121,17 +124,19 @@ fn main() {
     for i in 0..32 {
         worker = worker.source(format!("field_{i}"), i);
     }
-    let mut request = worker.build().scope();
+    let worker = worker.build();
+    let mut request = Context::current();
     for i in 0..16 {
         request = request.with(format!("field_{i}"), i);
     }
     {
-        let _scope = request.enter();
+        let _worker = worker.bind();
+        let _scope = request.clone().bind();
         bench("event_with_large_source", 500_000, || {
             monotelemetry::event!("partition.read", rows = black_box(42u64));
         });
         bench("extend_large_context", 100_000, || {
-            let _ = black_box(request.with("fragment_id", black_box("42")));
+            let _ = black_box(request.clone().with("fragment_id", black_box("42")));
         });
     }
 
@@ -152,7 +157,8 @@ fn main() {
         .sink(JsonSink::new(DiscardWriter))
         .build();
     {
-        let _scope = json.scope().with("query_id", "q42").enter();
+        let _emitter = json.bind();
+        let _scope = Context::current().with("query_id", "q42").bind();
         bench("serialize_json", 200_000, || {
             monotelemetry::event!(
                 "query.finished",

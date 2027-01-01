@@ -2,7 +2,7 @@
 
 Insert event batches using the Snowflake SQL API.
 
-[Create the events table](https://monotelemetry.io/docs/snowflake#table) before running this example. Set the five `SNOWFLAKE_` environment variables below. Use your account’s HTTPS origin as the endpoint and supply the token without a `Bearer` prefix.
+[Create the events table](https://monotelemetry.io/docs/snowflake#create-the-table) before running this example. Set the five `SNOWFLAKE_` environment variables below. Use your account’s HTTPS origin as the endpoint and supply the token without a `Bearer` prefix.
 
 ```sh
 cargo add monotelemetry monotelemetry-snowflake
@@ -23,18 +23,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         table: "events",
     };
     let sink = SnowflakeSink::new(config)?;
-    let app = monotelemetry::init("uploads", sink)?;
+    monotelemetry::init("uploads", sink.clone())?;
     {
-        let _file = monotelemetry::Scope::current()
+        let _file = monotelemetry::Context::current()
             .with("project_id", "P7")
             .with("file_id", "F42")
-            .enter();
+            .bind();
         monotelemetry::event!("file.uploaded", size_bytes = 4096);
-        monotelemetry::event!("file.indexed", page_count = 3);
+        monotelemetry::event!("file.indexed", pages = 3);
     }
-    app.shutdown().await;
+    sink.shutdown().await;
     Ok(())
 }
 ```
 
-Run `cargo run` and [verify delivery](https://monotelemetry.io/docs/snowflake#delivery). Both events carry `project_id="P7"` and `file_id="F42"`. Shutdown waits for pending write attempts. Delivery failures go to standard error.
+Run `cargo run` and [verify delivery](https://monotelemetry.io/docs/snowflake#verify-both-events). Both events carry `project_id="P7"` and `file_id="F42"`. Shutdown waits for pending write attempts. Delivery failures go to standard error.

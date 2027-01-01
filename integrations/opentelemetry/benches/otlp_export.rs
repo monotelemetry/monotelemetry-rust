@@ -23,7 +23,9 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
+use monotelemetry::Context;
 use monotelemetry::Emitter;
+use monotelemetry::Scope;
 use monotelemetry_opentelemetry::OpenTelemetrySink;
 use opentelemetry::InstrumentationScope;
 use opentelemetry_otlp::LogExporter;
@@ -131,20 +133,18 @@ fn main() {
     let emitter = Emitter::builder()
         .source("service", "bench")
         .source("service_instance_id", "bench-0");
-    let resource = monotelemetry_opentelemetry::resource(emitter.source_fields());
-    let provider = SdkLoggerProvider::builder()
-        .with_resource(resource.clone())
-        .with_log_processor(processor)
-        .build();
+    let (sink, provider) = OpenTelemetrySink::from_source(
+        emitter.as_ref(),
+        SdkLoggerProvider::builder().with_log_processor(processor),
+    );
     let scope = InstrumentationScope::builder("bench").build();
-    let emitter = emitter
-        .sink(OpenTelemetrySink::with_scope(scope, provider.clone()).with_resource(resource))
-        .build();
-    let ctx = emitter
-        .scope()
-        .with("tenant_id", "acme")
-        .with("request_id", "req-bench-1")
-        .with("trace_id", "4bf92f3577b34da6a3ce929d0e0e4736");
+    let emitter = emitter.sink(sink.with_scope(scope)).build();
+    let ctx = Scope::current().with(&emitter).with(
+        Context::current()
+            .with("tenant_id", "acme")
+            .with("request_id", "req-bench-1")
+            .with("trace_id", "4bf92f3577b34da6a3ce929d0e0e4736"),
+    );
     {
         let _scope = ctx.enter();
         bench(&provider, &received, "flat", |seq| {

@@ -16,6 +16,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
@@ -38,6 +39,7 @@ use tonic_health::pb::health_client::HealthClient;
 use tonic_health::pb::health_server::Health;
 use tonic_health::pb::health_server::HealthServer;
 use tower::Layer;
+use tower::ServiceExt;
 
 #[derive(Default)]
 struct HealthService {
@@ -93,15 +95,20 @@ impl Health for HealthService {
 #[tokio::test]
 async fn grpc_isolates_concurrent_calls_and_reuses_the_channel() {
     let output = Recorder::default();
-    let local = Emitter::builder()
-        .source("service", "health")
-        .sink(output.clone())
-        .build()
-        .scope()
-        .with("tenant_id", "local");
-    let server_layer = monotelemetry_tower::propagate()
-        .with_scope(local)
-        .server_layer();
+    let local = {
+        let emitter = Emitter::builder()
+            .source("service", "health")
+            .sink(output.clone())
+            .build();
+        Scope::current()
+            .with(&emitter)
+            .with(Context::current().with("tenant_id", "local"))
+    };
+    let server_layer = tower::layer::layer_fn(move |routes: tonic::service::Routes| {
+        let handler = propagation_tower::server_layer().layer(routes);
+        let local = local.clone();
+        tower::service_fn(move |request| handler.clone().oneshot(request).in_scope(local.clone()))
+    });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint =
         Endpoint::from_shared(format!("http://{}", listener.local_addr().unwrap())).unwrap();
@@ -113,7 +120,7 @@ async fn grpc_isolates_concurrent_calls_and_reuses_the_channel() {
             .serve_with_incoming(TcpListenerStream::new(listener)),
     );
     let channel = endpoint.connect().await.unwrap();
-    let client_layer = monotelemetry_tower::propagate().client_layer();
+    let client_layer = propagation_tower::client_layer();
     let client = HealthClient::new(client_layer.layer(channel));
     let check = |service: &'static str| {
         let mut client = client.clone();
@@ -130,10 +137,12 @@ async fn grpc_isolates_concurrent_calls_and_reuses_the_channel() {
             }
         }
     };
-    let parent = Scope::current()
+    let base = Scope::current();
+    let fields = Context::from(&base)
         .with("project_id", "p1")
         .with("user_id", "U7")
         .with("tenant_id", "remote");
+    let request_scope = |id: &str| base.with(fields.clone().with("request_id", id));
     let mut waiting = client.clone();
     let pending = tokio::spawn(
         async move {
@@ -143,14 +152,14 @@ async fn grpc_isolates_concurrent_calls_and_reuses_the_channel() {
                 })
                 .await
         }
-        .in_scope(parent.with("request_id", "in-flight")),
+        .in_scope(request_scope("in-flight")),
     );
     timeout(Duration::from_secs(5), service.started.notified())
         .await
         .unwrap();
     tokio::join!(
-        check("a").in_scope(parent.with("request_id", "a,1")),
-        check("b").in_scope(parent.with("request_id", "b=2")),
+        check("a").in_scope(request_scope("a,1")),
+        check("b").in_scope(request_scope("b=2")),
     );
     pending.abort();
     assert!(pending.await.unwrap_err().is_cancelled());
@@ -160,7 +169,7 @@ async fn grpc_isolates_concurrent_calls_and_reuses_the_channel() {
     check("c").await;
 
     let mut events = output.take();
-    events.sort_by_key(|e| e.body["service"].as_str().unwrap().to_owned());
+    events.sort_by_key(|e| e.body.get("service").unwrap().as_str().unwrap().to_owned());
     let calls = [
         ("health.checked", Some("a,1")),
         ("health.rejected", Some("b=2")),
@@ -169,7 +178,7 @@ async fn grpc_isolates_concurrent_calls_and_reuses_the_channel() {
     ];
     assert_eq!(events.len(), calls.len());
     for (event, (name, expected)) in events.iter().zip(calls) {
-        assert_eq!(event.source.get_str("service").unwrap(), "health");
+        assert_eq!(event.source.get("service").unwrap(), "health");
         assert_eq!(event.name, name);
         assert_eq!(event.context.get("request_id"), expected);
         assert_eq!(event.context.get("tenant_id"), Some("local"));
@@ -179,7 +188,7 @@ async fn grpc_isolates_concurrent_calls_and_reuses_the_channel() {
     let mut client = client;
     let mut updates = client
         .watch(HealthCheckRequest::default())
-        .in_scope(parent.with("request_id", "C9"))
+        .in_scope(request_scope("C9"))
         .await
         .unwrap()
         .into_inner();
@@ -195,7 +204,7 @@ async fn grpc_isolates_concurrent_calls_and_reuses_the_channel() {
         .zip(["watch.opened", "watch.sent", "watch.sent"])
     {
         assert_eq!(event.name, name);
-        assert_eq!(event.source.get_str("service").unwrap(), "health");
+        assert_eq!(event.source.get("service").unwrap(), "health");
         assert_eq!(event.context.get("request_id"), Some("C9"));
         assert_eq!(event.context.get("tenant_id"), Some("local"));
         assert_eq!(event.context.get("user_id"), Some("U7"));

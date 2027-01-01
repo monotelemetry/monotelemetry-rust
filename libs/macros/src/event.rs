@@ -31,9 +31,8 @@ use crate::sdk;
 
 pub fn parse(input: ParseStream) -> Result<TokenStream> {
     let sdk = sdk();
-    let scope = Ident::new("__monotelemetry_scope", Span::mixed_site());
     let pending = Ident::new("__monotelemetry_pending", Span::mixed_site());
-    let emitter = Ident::new("__monotelemetry_emitter", Span::mixed_site());
+    let source = Ident::new("__monotelemetry_source", Span::mixed_site());
     let explicit = if input.peek(LitStr) {
         None
     } else {
@@ -44,18 +43,17 @@ pub fn parse(input: ParseStream) -> Result<TokenStream> {
         Some(expr)
     };
     let name: LitStr = input.parse()?;
-    let (bind, prepare) = match explicit {
-        Some(expr) => (
-            quote!(let #emitter = &(#expr);),
-            quote!(#sdk::Emitter::prepare(#emitter, &#scope, #name)),
-        ),
-        None => (quote!(), quote!(#scope.prepare(#name))),
+    let emitter = Ident::new("__monotelemetry_emitter", Span::mixed_site());
+    let select = match explicit {
+        Some(expr) => quote!(::core::option::Option::Some(#sdk::Emitter::clone(&(#expr)))),
+        None => quote!(::core::option::Option::None),
     };
     if !input.is_empty() {
         input.parse::<Token![,]>()?;
     }
     let fields = parse_fields(input)?;
     let inputs = Ident::new("__monotelemetry_fields", Span::mixed_site());
+    let static_value = |text: TokenStream| quote!(#sdk::event::Value::String(#sdk::event::Text::from_static(#text)));
     let mut args = Vec::new();
     let mut seen = HashSet::new();
     let mut body = Vec::new();
@@ -64,23 +62,43 @@ pub fn parse(input: ParseStream) -> Result<TokenStream> {
             args.push(quote!({ let _ = &(#expr); }));
             continue;
         }
-        args.push(quote!((#expr).__monotelemetry_value()));
         let index = Index::from(index);
-        body.push(quote!((::core::convert::Into::into(#name), (#inputs.#index)())));
+        if matches!(
+            expr,
+            Expr::Lit(syn::ExprLit {
+                lit: syn::Lit::Str(_),
+                ..
+            })
+        ) {
+            args.push(quote!(#expr));
+            let value = static_value(quote!(#inputs.#index));
+            body.push(quote!((#name, #value)));
+        } else {
+            args.push(quote!(&(#expr)));
+            body.push(quote!((#name, #sdk::event::capture(#inputs.#index))));
+        }
     }
     args.reverse();
     body.reverse();
+    let component = static_value(quote!(::core::module_path!()));
+    let location = static_value(quote!(::core::concat!(
+        ::core::file!(),
+        ":",
+        ::core::line!()
+    )));
     Ok(quote! {{
-        #bind
-        let #scope = #sdk::Scope::current();
-        if let ::core::option::Option::Some(#pending) = #prepare {
-            use #sdk::__private::Input as _;
+        let #emitter = #select;
+        if let ::core::option::Option::Some(#pending) = #sdk::__prepare(#name, #emitter) {
             match (#(#args,)*) {
-                #inputs => #pending.emit_static(
-                    ::core::module_path!(),
-                    ::core::concat!(::core::file!(), ":", ::core::line!()),
-                    || [#(#body),*],
-                ),
+                #inputs => #pending.emit(|#source, _| {
+                    if !#source.contains_key("component") {
+                        #source.insert("component", #component);
+                    }
+                    if !#source.contains_key("code_location") {
+                        #source.insert("code_location", #location);
+                    }
+                    #sdk::event::Body::__from_unique([#(#body),*])
+                }),
             }
         }
     }})

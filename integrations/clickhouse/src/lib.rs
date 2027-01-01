@@ -22,12 +22,11 @@ use std::time::Duration;
 pub use clickhouse;
 use clickhouse::Client;
 use clickhouse::error::Error;
+use monotelemetry::Event;
+use monotelemetry::Sink;
 use monotelemetry_batch::Batch;
 pub use monotelemetry_batch::QueueConfig;
 use monotelemetry_batch::write_error;
-use monotelemetry_core::Drain;
-use monotelemetry_core::Event;
-use monotelemetry_core::Sink;
 use tokio::runtime::Builder;
 
 /// Writes batches of events to a ClickHouse table in the client’s selected database. Clones share
@@ -37,9 +36,11 @@ use tokio::runtime::Builder;
 /// use monotelemetry_clickhouse::ClickHouseSink;
 ///
 /// async fn record(output: ClickHouseSink) {
-///     let app = monotelemetry::Emitter::builder().sink(output).build();
+///     let app = monotelemetry::Emitter::builder()
+///         .sink(output.clone())
+///         .build();
 ///     monotelemetry::event!(app, "file.uploaded", size_bytes = 4096);
-///     app.shutdown().await;
+///     output.shutdown().await;
 /// }
 /// ```
 #[derive(Clone)]
@@ -126,13 +127,34 @@ impl ClickHouseSink {
         })?;
         Ok(Self { batch })
     }
+
+    /// Waits for pending writes and keeps the sink open.
+    ///
+    /// ```rust
+    /// # use monotelemetry_clickhouse::ClickHouseSink;
+    /// async fn checkpoint(sink: &ClickHouseSink) {
+    ///     sink.flush().await;
+    /// }
+    /// ```
+    pub async fn flush(&self) {
+        self.batch.flush().await;
+    }
+
+    /// Finishes pending writes and stops the worker for all clones. Finish producers first.
+    /// If the wait is cancelled, call this again to wait for completion.
+    ///
+    /// ```rust
+    /// # use monotelemetry_clickhouse::ClickHouseSink;
+    /// async fn finish(sink: &ClickHouseSink) {
+    ///     sink.shutdown().await;
+    /// }
+    /// ```
+    pub async fn shutdown(&self) {
+        self.batch.shutdown().await;
+    }
 }
 
 impl Sink for ClickHouseSink {
-    fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
-        self.batch.drain(drain);
-    }
-
     fn emit(&self, event: Event) {
         self.batch.emit(event);
     }

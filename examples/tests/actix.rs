@@ -18,12 +18,13 @@ use std::time::Duration;
 use actix_web::App;
 use actix_web::HttpResponse;
 use actix_web::HttpServer;
+use actix_web::dev::Service;
 use actix_web::web;
+use monotelemetry::Context;
 use monotelemetry::Emitter;
-use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
-use monotelemetry::TraceIdSink;
 use monotelemetry::event;
+use monotelemetry_tracecontext::TraceIdSink;
 mod common;
 use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest;
 use opentelemetry_proto::tonic::common::v1::any_value::Value;
@@ -45,26 +46,26 @@ async fn concurrent_actix_requests_reach_the_otlp_receiver() {
     .await
     .unwrap();
     let emitter = builder.sink(sink).build();
-    let policy = monotelemetry_actix::propagate();
-    let client = policy.client();
+    let client = propagation_actix::client().build();
     let server = HttpServer::new(move || {
         let tx = tx.clone();
+        let emitter = emitter.clone();
         App::new()
-            .wrap(
-                policy.clone().with_scope(
-                    emitter
-                        .scope()
-                        .with("tenant_id", "verified")
-                        .with("service", "context"),
-                ),
-            )
+            .wrap(propagation_actix::server())
+            .wrap_fn(move |request, service| {
+                let _emitter = emitter.bind();
+                let _fields = Context::current()
+                    .with("tenant_id", "verified")
+                    .with("service", "context")
+                    .bind();
+                service.call(request)
+            })
             .route(
                 "/notify",
                 web::post().to(|| async {
                     tokio::task::yield_now().await;
-                    let scope = Scope::current();
                     event!("notification.sent", service = "body", mentions = 2);
-                    scope.get("user_id").unwrap().to_owned()
+                    Context::current().get("user_id").unwrap().to_owned()
                 }),
             )
             .route(
@@ -101,8 +102,8 @@ async fn concurrent_actix_requests_reach_the_otlp_receiver() {
             };
             assert_eq!(res.body().await.unwrap(), user);
         }
-        .in_scope(
-            Scope::current()
+        .bind(
+            Context::current()
                 .with("tenant_id", "untrusted")
                 .with("project_id", "p1")
                 .with("app", "overridden")
@@ -111,7 +112,7 @@ async fn concurrent_actix_requests_reach_the_otlp_receiver() {
         )
     };
     tokio::join!(send("U7"), send("U8"));
-    assert!(Scope::current().get("user_id").is_none());
+    assert!(Context::current().get("user_id").is_none());
     tokio::task::spawn_blocking(move || {
         provider.force_flush().unwrap();
         provider.shutdown().unwrap();
@@ -191,23 +192,17 @@ async fn streaming_and_cancelled_responses_keep_the_request_scope() {
     let emitter = Emitter::builder()
         .sink(TraceIdSink::new(memory.clone()))
         .build();
-    let app = test::init_service(
-        App::new()
-            .wrap(monotelemetry_actix::propagate().with_scope(emitter.scope()))
-            .route(
-                "/",
-                web::get().to(|| async {
-                    let guard = Guard;
-                    HttpResponse::Ok().streaming(tokio_stream::iter(["one", "two"]).map(
-                        move |item| {
-                            let _ = &guard;
-                            event!("response.chunk");
-                            Ok::<_, actix_web::Error>(web::Bytes::from_static(item.as_bytes()))
-                        },
-                    ))
-                }),
-            ),
-    )
+    let app = test::init_service(App::new().wrap(propagation_actix::server()).route(
+        "/",
+        web::get().to(|| async {
+            let guard = Guard;
+            HttpResponse::Ok().streaming(tokio_stream::iter(["one", "two"]).map(move |item| {
+                let _ = &guard;
+                event!("response.chunk");
+                Ok::<_, actix_web::Error>(web::Bytes::from_static(item.as_bytes()))
+            }))
+        }),
+    ))
     .await;
     let parent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
     for (user, expected) in [("U7", 3), ("U8", 1)] {
@@ -215,7 +210,7 @@ async fn streaming_and_cancelled_responses_keep_the_request_scope() {
             .insert_header(("baggage", format!("user_id={user}")))
             .insert_header(("traceparent", parent))
             .to_request();
-        let response = test::call_service(&app, request).await;
+        let response = test::call_service(&app, request).bind(&emitter).await;
         if user == "U7" {
             assert_eq!(test::read_body(response).await, "onetwo");
         } else {
@@ -227,6 +222,6 @@ async fn streaming_and_cancelled_responses_keep_the_request_scope() {
             assert_eq!(record.context.get("user_id"), Some(user));
             assert_eq!(record.context.get("trace_id"), Some(&parent[3..35]));
         }
-        assert!(Scope::current().get("user_id").is_none());
+        assert!(Context::current().get("user_id").is_none());
     }
 }

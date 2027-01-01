@@ -29,30 +29,31 @@ cargo add monotelemetry
 ```
 
 ```rust
-use monotelemetry::{Scope, TerminalSink};
+use monotelemetry::Context;
+use monotelemetry::sink::TerminalSink;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     monotelemetry::init("uploads", TerminalSink::new())?;
-    let _file = Scope::current()
+    let _file = Context::current()
         .with("project_id", "P7")
         .with("file_id", "F42")
-        .enter();
+        .bind();
 
     monotelemetry::event!("file.uploaded", size_bytes = 4096);
-    monotelemetry::event!("file.indexed", page_count = 3);
+    monotelemetry::event!("file.indexed", pages = 3);
     Ok(())
 }
 ```
 
 Run `cargo run`. Both lines in the terminal should include `project_id="P7"` and `file_id="F42"`.
 
-- **Body** describes one occurrence. Only the upload records `size_bytes`.
+- **Body** describes one occurrence. Only the upload records `size_bytes` and only indexing records `pages`.
 - **Source** describes where the event came from. The emitter supplies `service`. The terminal hides source fields by default.
 - **Context** carries the IDs shared by both events. The guard keeps them active until it drops.
 
 ## Carry IDs into a task
 
-A direct `.await` keeps the current scope. When spawning a Tokio task, capture the caller’s scope with `.in_current_scope()`. Use `.in_scope(file)` to run a future with an explicit snapshot. Drop synchronous guards before awaiting.
+A direct `.await` keeps the current scope. When spawning a Tokio task, capture the caller’s scope with `.in_current_scope()`. Use `.bind(file)` to replace only the IDs, `.bind(&emitter)` to select an output, or `.in_scope(snapshot)` to run with all the captured bindings. Drop synchronous guards before awaiting.
 
 Add Tokio and replace `src/main.rs` with this example.
 
@@ -61,23 +62,24 @@ cargo add tokio --features macros,rt
 ```
 
 ```rust
-use monotelemetry::{Scope, ScopedExt, TerminalSink};
+use monotelemetry::{Context, ScopedExt};
+use monotelemetry::sink::TerminalSink;
 
 async fn index() {
-    monotelemetry::event!("file.indexed", page_count = 3);
+    monotelemetry::event!("file.indexed", pages = 3);
 }
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     monotelemetry::init("uploads", TerminalSink::new())?;
-    let file = Scope::current()
+    let file = Context::current()
         .with("project_id", "P7")
         .with("file_id", "F42");
     async {
         monotelemetry::event!("file.uploaded", size_bytes = 4096);
         tokio::spawn(index().in_current_scope()).await
     }
-    .in_scope(file)
+    .bind(file)
     .await?;
     Ok(())
 }
@@ -87,22 +89,22 @@ Run `cargo run` again. Both events should carry the same project and file IDs, e
 
 ## Choose a destination
 
-The sink passed to `init` determines where events go. `TerminalSink` writes a summary to standard error. Use `monotelemetry::JsonSink::default()` for [JSON Lines](https://monotelemetry.io/docs/sdk/rust#json-lines) on standard output.
+The sink passed to `init` determines where events go. `TerminalSink` writes a summary to standard error. Use `monotelemetry::sink::JsonSink::default()` for [JSON Lines](https://monotelemetry.io/docs/sdk/rust#json-lines) on standard output.
 
 To store events, choose a database sink below and create its table first.
 
-For a buffered sink, save the emitter with `let app = monotelemetry::init("uploads", sink)?;`. Finish active tasks and call `app.shutdown().await` before closing database connections. Use `app.flush().await` when you need to wait for pending writes and continue recording. Delivery failures are reported on standard error.
+Keep a clone of each buffered sink. For a database sink, call `monotelemetry::init("uploads", sink.clone())?` and finish active tasks before calling `sink.shutdown().await`. Use `sink.flush().await` to wait for pending writes while continuing to record. A buffered `JsonSink` uses synchronous `sink.flush()`. Delivery failures are reported on standard error.
 
-See [custom emitters and routing](https://monotelemetry.io/docs/sdk/rust#local-emitter) to select a different output for one event, filter by name or send events to multiple destinations.
+See [custom emitters and routing](https://monotelemetry.io/docs/sdk/rust#custom-emitters-and-routing) to select a different output for one event, filter by name or send events to multiple destinations.
 
 ## Integrations
 
-Install middleware only on [trusted routes and clients](https://monotelemetry.io/docs/context-propagation#trust-boundaries). The adapters carry shared IDs in W3C Baggage and forward incoming Trace Context.
+Install middleware only on [trusted routes and clients](https://monotelemetry.io/docs/context-propagation#trust-boundaries). The adapters carry shared IDs in W3C Baggage and forward incoming Trace Context by default. Disable Trace Context with `.trace_context(false)` when another tracer handles it.
 
-- **HTTP and gRPC** — [Actix Web and awc](integrations/actix/README.md), [Poem](integrations/poem/README.md), [reqwest](integrations/reqwest/README.md), [Tower, Axum and tonic](integrations/tower/README.md).
+- **HTTP and gRPC** — [Propagation middleware](https://github.com/monotelemetry/propagation) for Tower, Axum, tonic, Actix Web, awc, Poem and Reqwest. Add [TraceIdSink](integrations/tracecontext) to include the incoming trace ID on one output.
 - **Databases** — [BigQuery](integrations/bigquery/README.md), [ClickHouse](integrations/clickhouse/README.md), [DuckDB](integrations/duckdb/README.md), [PostgreSQL](integrations/postgres/README.md), [ScopeDB](integrations/scopedb/README.md), [Snowflake](integrations/snowflake/README.md).
 - **Log and span capture** — [log](integrations/log/README.md), [tracing](integrations/tracing/README.md), [OpenTelemetry](integrations/opentelemetry/README.md).
-- **Export** — [Use an existing OpenTelemetry provider](integrations/opentelemetry/README.md) or [set up an OTLP exporter](https://monotelemetry.io/docs/sdk/rust#export-logs).
+- **Export** — [Use an existing OpenTelemetry provider](integrations/opentelemetry/README.md) or [set up an OTLP exporter](https://monotelemetry.io/docs/sdk/rust#otlp-over-http).
 
 For custom integrations, see the [core types and sink interface](libs/core/README.md) and [batch writer](libs/batch/README.md).
 

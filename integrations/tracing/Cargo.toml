@@ -33,17 +33,17 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
+monotelemetry = { workspace = true }
 monotelemetry-core = { workspace = true }
-serde_json = { workspace = true }
 tracing-core = { workspace = true }
 tracing-log = { workspace = true }
 tracing-subscriber = { workspace = true }
 
 [dev-dependencies]
 log = { workspace = true }
-monotelemetry = { workspace = true }
 monotelemetry-log = { workspace = true }
 monotelemetry-test = { workspace = true }
+serde_json = { workspace = true }
 tracing = { workspace = true }
 tracing-log = { workspace = true, features = ["log-tracer", "std"] }
 

@@ -18,59 +18,87 @@
 //! Record events and carry shared IDs through related work.
 //!
 //! An [`Emitter`] supplies the source fields and delivers events to one or more
-//! [sinks](Sink). A [`Scope`] keeps the active [`Context`] and can select a local
-//! emitter. The fields passed to [`event!`] describe just that occurrence.
+//! [sinks](Sink). Bind a [`Context`] to share IDs. A [`Scope`] captures all
+//! bindings, including the local emitter and keys from other libraries.
 //!
 //! ```rust
-//! use monotelemetry::Scope;
-//! use monotelemetry::TerminalSink;
+//! use monotelemetry::Context;
+//! use monotelemetry::sink::TerminalSink;
 //!
 //! monotelemetry::init("uploads", TerminalSink::new())?;
-//! let _file = Scope::current().with("file_id", "F42").enter();
+//! let _file = Context::current().with("file_id", "F42").bind();
 //! monotelemetry::event!("file.uploaded", size_bytes = 4096);
-//! monotelemetry::event!("file.indexed", page_count = 3);
-//! # Ok::<(), monotelemetry::SetGlobalEmitterError>(())
+//! monotelemetry::event!("file.indexed", pages = 3);
+//! # Ok::<(), monotelemetry::emitter::SetGlobalEmitterError>(())
 //! ```
 //!
-//! Use [`ScopedExt`] to carry a scope into a new task. For a buffered destination,
-//! keep the emitter returned by [`init`] and call [`Emitter::shutdown`] after the
-//! last producer finishes. The `blocking` feature also provides synchronous
-//! flush and shutdown methods.
+//! Use [`ScopedExt`] to carry a scope into a new task. Keep a clone of each buffered
+//! sink and close it after its last producer finishes.
 //!
 //! The [Rust guide](https://monotelemetry.io/docs/sdk/rust) covers middleware,
 //! database sinks and OpenTelemetry export.
 
-pub use monotelemetry_core::*;
+pub use monotelemetry_core::Context;
+pub use monotelemetry_core::Event;
+pub use monotelemetry_core::Scope;
+pub use monotelemetry_core::ScopedExt;
 pub use monotelemetry_macros::event;
 pub use monotelemetry_macros::scope;
 
-#[doc(hidden)]
-pub mod __private {
-    pub use monotelemetry_core::__private::Input;
+/// Building and installing an [`Emitter`].
+pub mod emitter {
+    pub use crate::pipeline::EmitterBuilder;
+    pub use crate::pipeline::SetGlobalEmitterError;
 }
 
-mod builtin;
-pub use self::builtin::FilterSink;
-pub use self::builtin::JsonSink;
-pub use self::builtin::MapSink;
-pub use self::builtin::TerminalSink;
+/// The fields that make up an [`Event`].
+pub mod event {
+    pub use monotelemetry_core::event::Array;
+    pub use monotelemetry_core::event::Body;
+    pub use monotelemetry_core::event::Number;
+    pub use monotelemetry_core::event::Object;
+    pub use monotelemetry_core::event::Source;
+    pub use monotelemetry_core::event::Text;
+    pub use monotelemetry_core::event::Value;
 
-/// Installs the process default and sets `source.service`. Keep the returned
-/// emitter to finish buffered writes at shutdown. For additional source fields
-/// or local routing use [`Emitter::builder`].
+    pub use crate::input::capture;
+}
+
+/// Bindings, guards and scoped futures.
+pub mod scope {
+    pub use monotelemetry_core::scope::Binding;
+    #[doc(no_inline)]
+    pub use monotelemetry_core::scope::ScopeGuard;
+    pub use monotelemetry_core::scope::Scoped;
+}
+
+pub mod sink;
+
+mod delivery;
+pub use self::delivery::Sink;
+
+mod pipeline;
+pub use self::pipeline::Emitter;
+pub use self::pipeline::prepare as __prepare;
+
+mod diagnostic;
+mod input;
+
+/// Installs the process default and sets `source.service`. For additional source
+/// fields or local routing use [`Emitter::builder`].
 ///
 /// # Errors
 ///
-/// Returns [`SetGlobalEmitterError`] if a default is already installed.
+/// Returns [`emitter::SetGlobalEmitterError`] if a default is already installed.
 ///
 /// ```rust
-/// use monotelemetry::TerminalSink;
+/// use monotelemetry::sink::TerminalSink;
 ///
 /// monotelemetry::init("uploads", TerminalSink::new())?;
 /// monotelemetry::event!("file.uploaded", size_bytes = 4096);
-/// # Ok::<(), monotelemetry::SetGlobalEmitterError>(())
+/// # Ok::<(), monotelemetry::emitter::SetGlobalEmitterError>(())
 /// ```
-pub fn init(service: &str, sink: impl Sink) -> Result<Emitter, SetGlobalEmitterError> {
+pub fn init(service: &str, sink: impl Sink) -> Result<Emitter, emitter::SetGlobalEmitterError> {
     let emitter = Emitter::builder()
         .source("service", service)
         .sink(sink)

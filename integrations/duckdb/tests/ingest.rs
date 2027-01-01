@@ -16,12 +16,13 @@ use std::io;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
-use monotelemetry::Body;
 use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::Event;
-use monotelemetry::FilterSink;
 use monotelemetry::Sink;
+use monotelemetry::event::Body;
+use monotelemetry::event::capture;
+use monotelemetry::sink::FilterSink;
 use monotelemetry_duckdb::DuckDBSink;
 use monotelemetry_duckdb::duckdb::Connection;
 use serde_json::json;
@@ -39,18 +40,19 @@ async fn preserves_typed_events_and_supports_field_queries() {
         "items": [u64::MAX, null, true, {"text": "O'Brien 的评论"}]
     });
     let event = Event {
-        time: "2026-03-12T09:30:00.123456789Z".parse().unwrap(),
+        time: 1773307800123456789,
         name: "comment.posted".into(),
-        source: serde_json::Map::from_iter([
-            ("service".into(), "comments".into()),
-            ("service_version".into(), "1.0".into()),
-            ("node".into(), stats.clone()),
-        ])
-        .into(),
+        source: [
+            ("service", "comments".into()),
+            ("service_version", "1.0".into()),
+            ("node", capture(&stats)),
+        ]
+        .into_iter()
+        .collect(),
         context: Context::default()
             .with("user_id", "U1")
             .with("post_id", "P42"),
-        body: Body::from([("mentions", 2.into()), ("stats", stats.clone())]),
+        body: Body::from([("mentions", 2.into()), ("stats", capture(&stats))]),
     };
     sink.emit(event.clone());
     sink.flush().await;
@@ -142,18 +144,18 @@ fn writes_from_a_synchronous_program() {
     let sink = DuckDBSink::new(db.try_clone().unwrap(), "events").unwrap();
     let calls = AtomicUsize::new(0);
     let app = Emitter::builder()
-        .sink(FilterSink::by_name(sink, move |_| {
+        .sink(FilterSink::by_event(sink.clone(), move |_| {
             calls.fetch_add(1, Ordering::Relaxed).is_multiple_of(2)
         }))
         .build();
     for n in 1..=3 {
         monotelemetry::event!(app, "file.saved", n);
     }
-    app.blocking_flush();
+    pollster::block_on(sink.flush());
     for n in 4..=6 {
         monotelemetry::event!(app, "file.saved", n);
     }
-    app.blocking_shutdown();
+    pollster::block_on(sink.shutdown());
     let values: String = db
         .query_row(
             "SELECT string_agg(body.n::VARCHAR, ',' ORDER BY body.n) FROM events",

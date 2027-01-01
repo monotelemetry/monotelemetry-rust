@@ -13,15 +13,14 @@
 # limitations under the License.
 
 [package]
-name = "monotelemetry-poem"
-version = "0.0.3"
+name = "monotelemetry-tracecontext"
+version = "0.0.1"
 
-description = "W3C Baggage and Trace Context propagation for Poem endpoints."
-documentation = "https://docs.rs/monotelemetry-poem"
-keywords = ["monotelemetry", "tracecontext", "baggage", "poem"]
+description = "Add incoming W3C trace IDs to a MonoTelemetry sink."
+documentation = "https://docs.rs/monotelemetry-tracecontext"
+keywords = ["observability", "tracecontext", "monotelemetry"]
 
-categories = ["asynchronous", "web-programming"]
-
+categories.workspace = true
 edition.workspace = true
 homepage.workspace = true
 license.workspace = true
@@ -34,11 +33,8 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
-http = { workspace = true }
-http-body = { workspace = true }
-monotelemetry-core = { workspace = true }
-pin-project-lite = { workspace = true }
-poem = { workspace = true }
+monotelemetry.workspace = true
+tracecontext.workspace = true
 
 [lints]
 workspace = true

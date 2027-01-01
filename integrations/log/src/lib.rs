@@ -20,106 +20,129 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use log::kv;
-use monotelemetry_core::__private::Origin;
-use monotelemetry_core::__private::to_json;
-use monotelemetry_core::__private::warn;
-use monotelemetry_core::Body;
-use monotelemetry_core::Scope;
-use monotelemetry_core::Timestamp;
-use serde_json::Value as JsonValue;
+use monotelemetry::Emitter;
+use monotelemetry::event::Body;
+use monotelemetry::event::Value;
+use monotelemetry::event::capture;
+use monotelemetry::sink::suppress;
+use monotelemetry::sink::warn;
+use monotelemetry_core::dispatch::prepare;
 
-/// Route records from libraries using `log` through the active MonoTelemetry emitter. Each record
-/// becomes a `log` event with a message, severity and any structured fields.
+/// Routes log records through the active MonoTelemetry emitter.
 ///
 /// ```rust
-/// use monotelemetry_log::Translator;
-///
-/// monotelemetry::init("uploads", monotelemetry::TerminalSink::new()).unwrap();
-/// Translator::new().install().unwrap();
-/// log::info!("upload accepted");
+/// let translator = monotelemetry_log::Translator::default();
+/// let logger: &dyn log::Log = &translator;
 /// ```
-#[derive(Clone, Copy, Default)]
-pub struct Translator;
+#[derive(Clone, Default)]
+pub struct Translator {
+    emitter: Option<Emitter>,
+}
 
 impl Translator {
-    /// Creates a logger without changing the process default.
+    /// Sends captured logs to this emitter with the IDs active at each call.
     ///
     /// ```rust
-    /// let translator = monotelemetry_log::Translator::new();
-    /// let logger: &dyn log::Log = &translator;
+    /// # use monotelemetry::Emitter;
+    /// # use monotelemetry_log::Translator;
+    /// let output = Emitter::builder()
+    ///     .sink(monotelemetry::sink::TerminalSink::new())
+    ///     .build();
+    /// let logger = Translator::new(output);
     /// ```
-    pub const fn new() -> Self {
-        Self
+    pub fn new(emitter: Emitter) -> Self {
+        Self {
+            emitter: Some(emitter),
+        }
     }
+}
 
-    /// Installs the global logger and sets the runtime level filter to `Trace`. Returns an error if
-    /// a logger is already installed.
-    ///
-    /// ```rust
-    /// monotelemetry::init("uploads", monotelemetry::TerminalSink::new()).unwrap();
-    /// monotelemetry_log::Translator::new().install().unwrap();
-    /// log::warn!("retrying upload");
-    /// ```
-    pub fn install(self) -> Result<(), log::SetLoggerError> {
-        log::set_boxed_logger(Box::new(self))?;
-        log::set_max_level(log::LevelFilter::Trace);
-        Ok(())
-    }
+/// Installs the global logger and sets the runtime level filter to `Trace`. Returns an error if
+/// a logger is already installed.
+///
+/// ```rust
+/// monotelemetry::init("uploads", monotelemetry::sink::TerminalSink::new()).unwrap();
+/// monotelemetry_log::install().unwrap();
+/// log::warn!("retrying upload");
+/// ```
+pub fn install() -> Result<(), log::SetLoggerError> {
+    static LOGGER: Translator = Translator { emitter: None };
+    log::set_logger(&LOGGER)?;
+    log::set_max_level(log::LevelFilter::Trace);
+    Ok(())
 }
 
 impl log::Log for Translator {
     fn enabled(&self, _: &log::Metadata<'_>) -> bool {
-        Scope::current().prepare("log").is_some()
+        let _emitter = self.emitter.as_ref().map(Emitter::bind);
+        prepare("log").is_some()
     }
 
     fn log(&self, record: &log::Record<'_>) {
-        let scope = Scope::current();
-        let Some(pending) = scope.prepare("log") else {
+        let _emitter = self.emitter.as_ref().map(Emitter::bind);
+        let Some(pending) = prepare("log") else {
             return;
         };
-        let (fields, message) = Scope::suppress(|| {
+        let (fields, message) = suppress(|| {
             let mut entries = Entries::default();
             if record.key_values().visit(&mut entries).is_err() {
-                warn("log", "could not capture all fields");
+                warn("log", "could not capture all fields", "");
             }
-            (entries.0, to_json(record.args()))
+            let message = (!entries.0.contains_key(&kv::Key::from_str("message")))
+                .then(|| Value::from(record.args().to_string()));
+            (entries.0, message)
         });
-        let mut error_key = None;
         let mut body: Body = fields
             .into_iter()
-            .map(|(key, (value, is_error))| {
+            .map(|(key, value)| {
                 let key = match key.to_static_str() {
                     Some(key) => Cow::Borrowed(key),
                     None => Cow::Owned(key.as_str().to_owned()),
                 };
-                if is_error && error_key.is_none() {
-                    error_key = Some(key.clone());
-                }
                 (key, value)
             })
             .collect();
-        let origin = Origin::log(&mut body, record.level().as_str(), Some(message), error_key);
-        pending.emit_record(
-            origin,
-            Timestamp::now(),
-            (record.target(), record.module_path()),
-            (record.file(), record.line()),
-            body,
-            None,
-        );
+        if !body.contains_key("level") {
+            body.insert("level", record.level().as_str().to_ascii_lowercase().into());
+        }
+        if let Some(message) = message {
+            body.insert("message", message);
+        }
+        pending.emit(|source, _| {
+            if !source.contains_key("component") {
+                let target = record.target();
+                let component = if target.is_empty() {
+                    record.module_path().unwrap_or_default()
+                } else {
+                    target
+                };
+                if !component.is_empty() {
+                    source.insert("component", component.into());
+                }
+            }
+            if !source.contains_key("code_location") {
+                let file = record.file().unwrap_or_default();
+                if let Some(line) = record.line() {
+                    source.insert("code_location", format!("{file}:{line}").into());
+                } else if !file.is_empty() {
+                    source.insert("code_location", file.into());
+                }
+            }
+            body
+        });
     }
 
     fn flush(&self) {}
 }
 
 #[derive(Default)]
-struct Entries<'a>(BTreeMap<kv::Key<'a>, (JsonValue, bool)>);
+struct Entries<'a>(BTreeMap<kv::Key<'a>, Value>);
 
 impl<'a> kv::VisitSource<'a> for Entries<'a> {
     fn visit_pair(&mut self, key: kv::Key<'a>, value: kv::Value<'a>) -> Result<(), kv::Error> {
         let field = match value.to_borrowed_error() {
-            Some(error) => (to_json(&format_args!("{error}")), true),
-            None => (to_json(&value), false),
+            Some(error) => Value::from(error.to_string()),
+            None => capture(&value),
         };
         self.0.insert(key, field);
         Ok(())

@@ -17,12 +17,14 @@ use monotelemetry::Emitter;
 use monotelemetry_test::Recorder;
 
 mod library {
-    use monotelemetry_core::Body;
     use monotelemetry_core::Context;
-    use monotelemetry_core::Scope;
+    use monotelemetry_core::dispatch;
+    use monotelemetry_core::event::Body;
 
     pub fn record() {
-        Scope::current().emit("library.called", Body::default);
+        if let Some(event) = dispatch::prepare("library.called") {
+            event.emit(|_, _| Body::default());
+        }
     }
 
     pub fn call(f: impl FnOnce()) {
@@ -36,7 +38,7 @@ mod library {
 fn library_and_application_share_late_installation_and_nested_context() {
     library::record();
     let sink = Recorder::default();
-    let _guard = Context::new().with("request_id", "R7").bind();
+    let _guard = Context::current().with("request_id", "R7").bind();
     Emitter::builder()
         .sink(sink.clone())
         .build()

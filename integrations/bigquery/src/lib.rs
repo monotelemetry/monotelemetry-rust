@@ -19,13 +19,12 @@
 use std::io;
 use std::time::Duration;
 
+use monotelemetry::Event;
+use monotelemetry::Sink;
+use monotelemetry::sink::warn;
 use monotelemetry_batch::Batch;
 pub use monotelemetry_batch::QueueConfig;
 use monotelemetry_batch::write_error;
-use monotelemetry_core::__private::warn;
-use monotelemetry_core::Drain;
-use monotelemetry_core::Event;
-use monotelemetry_core::Sink;
 use serde::Deserialize;
 use serde::Serialize;
 use tokio::runtime::Builder;
@@ -39,9 +38,11 @@ use ureq::http::HeaderValue;
 /// use monotelemetry_bigquery::BigQuerySink;
 ///
 /// async fn record(output: BigQuerySink) {
-///     let app = monotelemetry::Emitter::builder().sink(output).build();
+///     let app = monotelemetry::Emitter::builder()
+///         .sink(output.clone())
+///         .build();
 ///     monotelemetry::event!(app, "file.uploaded", size_bytes = 4096);
-///     app.shutdown().await;
+///     output.shutdown().await;
 /// }
 /// ```
 #[derive(Clone)]
@@ -192,7 +193,11 @@ impl BigQuerySink {
             for event in events {
                 let row = serde_json::to_vec(&Row {
                     json: Fields {
-                        time: format!("{:.6}", event.time),
+                        time: format!(
+                            "{:.6}",
+                            jiff::Timestamp::from_nanosecond(i128::from(event.time))
+                                .expect("i64 nanoseconds fit in a timestamp")
+                        ),
                         name: &event.name,
                         body: serde_json::to_string(&event.body)?,
                         source: serde_json::to_string(&event.source)?,
@@ -201,7 +206,7 @@ impl BigQuerySink {
                 })?;
                 const LIMIT: usize = 9_500_000;
                 if row.len() + 11 > LIMIT {
-                    warn("BigQuerySink", "dropped an oversized event (row limit)");
+                    warn("BigQuerySink", "dropped an oversized event (row limit)", "");
                     continue;
                 }
                 if payload.len() + row.len() + 3 > LIMIT {
@@ -221,6 +226,31 @@ impl BigQuerySink {
             Ok(())
         })?;
         Ok(Self { batch })
+    }
+
+    /// Waits for pending writes and keeps the sink open.
+    ///
+    /// ```rust
+    /// # use monotelemetry_bigquery::BigQuerySink;
+    /// async fn checkpoint(sink: &BigQuerySink) {
+    ///     sink.flush().await;
+    /// }
+    /// ```
+    pub async fn flush(&self) {
+        self.batch.flush().await;
+    }
+
+    /// Finishes pending writes and stops the worker for all clones. Finish producers first.
+    /// If the wait is cancelled, call this again to wait for completion.
+    ///
+    /// ```rust
+    /// # use monotelemetry_bigquery::BigQuerySink;
+    /// async fn finish(sink: &BigQuerySink) {
+    ///     sink.shutdown().await;
+    /// }
+    /// ```
+    pub async fn shutdown(&self) {
+        self.batch.shutdown().await;
     }
 }
 
@@ -257,10 +287,6 @@ fn send(
 }
 
 impl Sink for BigQuerySink {
-    fn drain<'a>(&'a self, drain: &mut Drain<'a>) {
-        self.batch.drain(drain);
-    }
-
     fn emit(&self, event: Event) {
         self.batch.emit(event);
     }

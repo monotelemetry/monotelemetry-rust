@@ -12,16 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use monotelemetry::Context;
 use monotelemetry::Emitter;
-use monotelemetry::FilterSink;
+use monotelemetry::sink::FilterSink;
 use monotelemetry_test::Recorder;
-use monotelemetry_tracing::Translator;
 use tracing_log::LogTracer;
 
 #[test]
-fn only_name_filters_skip_evaluation_and_forwarded_logs_arrive_once() {
+fn name_filters_skip_log_evaluation_and_filter_spans_only_at_close() {
     LogTracer::init().unwrap();
-    Translator::new().install().unwrap();
+    monotelemetry_tracing::install().unwrap();
+    assert!(!tracing::event_enabled!(tracing::Level::INFO));
     let memory = Recorder::default();
     let emitter = Emitter::builder()
         .source("service", "api")
@@ -31,7 +32,7 @@ fn only_name_filters_skip_evaluation_and_forwarded_logs_arrive_once() {
                 let _span = tracing::info_span!("filter").entered();
                 tracing::warn!(target: "storage", "filtering");
                 matches!(
-                    event.source.get_str("component"),
+                    event.source.get("component").and_then(|v| v.as_str()),
                     Some("storage" | "storage::retry")
                 ) && matches!(
                     event.body.get("level").and_then(|v| v.as_str()),
@@ -41,10 +42,11 @@ fn only_name_filters_skip_evaluation_and_forwarded_logs_arrive_once() {
         ))
         .build();
     {
-        let _scope = emitter.scope().with("request_id", "req-42").enter();
-        let span = tracing::info_span!("session", tenant = "acme", phase = tracing::field::Empty);
-        let _enter = span.enter();
-        span.record("phase", "commit");
+        let _emitter = emitter.bind();
+        let _scope = Context::current().with("request_id", "req-42").bind();
+        let session = tracing::info_span!("session", tenant = "acme");
+        assert!(!session.is_disabled());
+        let _session = session.entered();
         let mut evaluations = 0;
         tracing::info!(name: "read", target: "storage", n = { evaluations += 1; evaluations });
         assert_eq!(evaluations, 0);
@@ -60,14 +62,14 @@ fn only_name_filters_skip_evaluation_and_forwarded_logs_arrive_once() {
     let events = memory.take();
     assert_eq!(events.len(), 2);
     for event in &events {
-        assert_eq!(event.source.get_str("service").unwrap(), "api");
+        assert_eq!(event.source.get("service").unwrap(), "api");
         assert_eq!(event.context.get("request_id"), Some("req-42"));
-        assert_eq!(event.body["level"], "warn");
-        assert_eq!(event.body["tenant"], "acme");
-        assert_eq!(event.body["phase"], "commit");
+        assert_eq!(event.body.get("level").unwrap(), "warn");
+        assert!(!event.body.contains_key("tenant"));
         let line = event
             .source
-            .get_str("code_location")
+            .get("code_location")
+            .and_then(|v| v.as_str())
             .unwrap()
             .strip_prefix(concat!(file!(), ":"))
             .unwrap();
@@ -78,13 +80,10 @@ fn only_name_filters_skip_evaluation_and_forwarded_logs_arrive_once() {
         assert!(!event.body.contains_key("callsite"));
     }
     assert_eq!(events[0].name, "retry");
-    assert_eq!(events[0].source.get_str("component").unwrap(), "storage");
+    assert_eq!(events[0].source.get("component").unwrap(), "storage");
     assert_eq!(events[1].name, "log");
-    assert_eq!(
-        events[1].source.get_str("component").unwrap(),
-        "storage::retry"
-    );
-    assert_eq!(events[0].body["attempt"], 2);
-    assert_eq!(events[0].body["message"], "retry");
-    assert_eq!(events[1].body["message"], "reconnect");
+    assert_eq!(events[1].source.get("component").unwrap(), "storage::retry");
+    assert_eq!(events[0].body.get("attempt").unwrap(), 2);
+    assert_eq!(events[0].body.get("message").unwrap(), "retry");
+    assert_eq!(events[1].body.get("message").unwrap(), "reconnect");
 }

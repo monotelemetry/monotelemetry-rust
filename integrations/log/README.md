@@ -7,16 +7,16 @@ cargo add monotelemetry monotelemetry-log log
 ```
 
 ```rust
-use monotelemetry::{Scope, TerminalSink};
-use monotelemetry_log::Translator;
+use monotelemetry::Context;
+use monotelemetry::sink::TerminalSink;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     monotelemetry::init("uploads", TerminalSink::new())?;
-    Translator::new().install()?;
-    let _file = Scope::current().with("file_id", "F42").enter();
+    monotelemetry_log::install()?;
+    let _file = Context::current().with("file_id", "F42").bind();
     log::info!("upload accepted");
     Ok(())
 }
 ```
 
-If the application already installs a logger, integrate the translator with that logger. A process can only install one global logger. Check for [overlapping capture paths](https://monotelemetry.io/docs/log-and-span-capture#duplicates) before enabling another bridge.
+If the application already installs a logger, integrate the translator with that logger. A process can only install one global logger. Check for [overlapping capture paths](https://monotelemetry.io/docs/log-and-span-capture#avoiding-duplicate-delivery) before enabling another bridge.
