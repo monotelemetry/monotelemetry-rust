@@ -52,9 +52,7 @@ async fn global_emitter_is_only_used_outside_explicit_scopes() {
         assert!(!evaluated);
     }
     monotelemetry::event!("startup");
-    let request = Context::current()
-        .with("request_id", "q42")
-        .attach(&Scope::current());
+    let request = Context::current().with("request_id", "q42");
     async {
         tokio::spawn(async { monotelemetry::event!("background") })
             .await
@@ -69,7 +67,7 @@ async fn global_emitter_is_only_used_outside_explicit_scopes() {
         }
         monotelemetry::event!("request");
     }
-    .in_scope(request)
+    .bind(request)
     .await;
     monotelemetry::event!("shutdown");
     app.shutdown().await;

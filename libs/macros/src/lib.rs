@@ -107,7 +107,8 @@ pub fn event(input: TokenStream) -> TokenStream {
 /// Use parameter names or `key = expression`. Values are borrowed and formatted
 /// with `Display`. Later fields shadow earlier ones. An async function inherits
 /// the context when first polled. A function returning `impl Future` captures
-/// the scope at invocation and carries it into the returned future.
+/// the shared fields at invocation and carries them into the returned future.
+/// The emitter and other scope bindings follow the caller at each poll.
 ///
 /// On an `async_trait` implementation, annotate the method. Put `#[scope]`
 /// closest to the method to include records from enclosing instrumentation.

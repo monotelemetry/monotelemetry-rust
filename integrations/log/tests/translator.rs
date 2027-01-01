@@ -105,10 +105,10 @@ fn typed_records_respect_native_severity_name_and_context() {
 #[test]
 fn file_and_line_are_independent() {
     let memory = Recorder::default();
-    let ctx = Emitter::builder().sink(memory.clone()).build().scope();
+    let emitter = Emitter::builder().sink(memory.clone()).build();
     let translator = Translator::default();
     {
-        let _scope = ctx.enter();
+        let _emitter = emitter.bind();
         translator.log(&log::Record::builder().file(Some("pool.rs")).build());
         translator.log(&log::Record::builder().line(Some(7)).build());
         let fields = [("code.file.path", kv::Value::from("driver.rs"))];

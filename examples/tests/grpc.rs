@@ -39,6 +39,7 @@ use tonic_health::pb::health_client::HealthClient;
 use tonic_health::pb::health_server::Health;
 use tonic_health::pb::health_server::HealthServer;
 use tower::Layer;
+use tower::ServiceExt;
 
 #[derive(Default)]
 struct HealthService {
@@ -99,11 +100,15 @@ async fn grpc_isolates_concurrent_calls_and_reuses_the_channel() {
             .source("service", "health")
             .sink(output.clone())
             .build();
-        Context::current()
-            .with("tenant_id", "local")
-            .attach(&emitter.scope())
+        Scope::current()
+            .with(&emitter)
+            .with(Context::current().with("tenant_id", "local"))
     };
-    let server_layer = monotelemetry_tower::server_layer().with_scope(local);
+    let server_layer = tower::layer::layer_fn(move |routes: tonic::service::Routes| {
+        let handler = monotelemetry_tower::server_layer().layer(routes);
+        let local = local.clone();
+        tower::service_fn(move |request| handler.clone().oneshot(request).in_scope(local.clone()))
+    });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint =
         Endpoint::from_shared(format!("http://{}", listener.local_addr().unwrap())).unwrap();
@@ -137,7 +142,7 @@ async fn grpc_isolates_concurrent_calls_and_reuses_the_channel() {
         .with("project_id", "p1")
         .with("user_id", "U7")
         .with("tenant_id", "remote");
-    let request_scope = |id: &str| fields.clone().with("request_id", id).attach(&base);
+    let request_scope = |id: &str| base.with(fields.clone().with("request_id", id));
     let mut waiting = client.clone();
     let pending = tokio::spawn(
         async move {

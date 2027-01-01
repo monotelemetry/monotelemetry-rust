@@ -37,6 +37,7 @@ use opentelemetry::logs::Severity;
 use opentelemetry::trace::SpanContext;
 use opentelemetry::trace::SpanId;
 use opentelemetry::trace::TraceContextExt as _;
+use opentelemetry::trace::TraceFlags;
 use opentelemetry::trace::TraceId;
 pub use opentelemetry_sdk;
 use opentelemetry_sdk::Resource;
@@ -136,15 +137,48 @@ fn is_span_summary(event: &Event) -> bool {
         && event.body.get("kind").and_then(Value::as_str).is_some()
 }
 
-fn recorded_ids(fields: &Context) -> Option<(TraceId, SpanId)> {
-    let trace = fields.get("trace_id")?;
-    let span = fields.get("span_id")?;
-    if trace.len() != 32 || span.len() != 16 {
+fn event_trace(
+    event: &Event,
+    active: &SpanContext,
+    summary: bool,
+) -> Option<(TraceId, SpanId, Option<TraceFlags>)> {
+    let trace = event.context.get("trace_id");
+    let span = event.context.get("span_id");
+    if trace.is_none() && span.is_none() && !summary && active.is_valid() {
+        return Some((
+            active.trace_id(),
+            active.span_id(),
+            Some(active.trace_flags()),
+        ));
+    }
+    let (trace, span) = (trace?, span?);
+    if trace.len() != 32
+        || span.len() != 16
+        || trace
+            .bytes()
+            .chain(span.bytes())
+            .any(|b| !matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
         return None;
     }
     let trace = TraceId::from_hex(trace).ok()?;
     let span = SpanId::from_hex(span).ok()?;
-    (trace != TraceId::INVALID && span != SpanId::INVALID).then_some((trace, span))
+    if trace == TraceId::INVALID || span == SpanId::INVALID {
+        return None;
+    }
+    let flags = if summary {
+        event
+            .body
+            .get("trace_flags")
+            .and_then(Value::as_u64)
+            .and_then(|n| u8::try_from(n).ok())
+            .map(TraceFlags::new)
+    } else if active.trace_id() == trace && active.span_id() == span {
+        Some(active.trace_flags())
+    } else {
+        None
+    };
+    Some((trace, span, flags))
 }
 
 /// Fills missing `context.trace_id` and `context.span_id` from the active OpenTelemetry span.
@@ -199,8 +233,9 @@ impl<S: Sink> Sink for SpanContextSink<S> {
     }
 }
 
-/// Sends events as OpenTelemetry log records. The caller owns the provider and shuts it down after
-/// the last event.
+/// Sends events as OpenTelemetry log records. A valid pair of context IDs takes precedence over
+/// the active span. Partial or invalid IDs stay as attributes without a trace link.
+/// The caller owns the provider and shuts it down after the last event.
 ///
 /// ```rust
 /// use monotelemetry_opentelemetry::OpenTelemetrySink;
@@ -341,21 +376,10 @@ impl Sink for OpenTelemetrySink {
     }
 
     fn emit(&self, event: Event) {
-        let trace = if is_span_summary(&event) {
-            recorded_ids(&event.context).map(|(trace, span)| (trace, span, None))
-        } else {
-            opentelemetry::Context::map_current(|cx| {
-                let span = cx.span();
-                let active = span.span_context();
-                active.is_valid().then(|| {
-                    (
-                        active.trace_id(),
-                        active.span_id(),
-                        Some(active.trace_flags()),
-                    )
-                })
-            })
-        };
+        let summary = is_span_summary(&event);
+        let trace = opentelemetry::Context::map_current(|cx| {
+            event_trace(&event, cx.span().span_context(), summary)
+        });
         let target = self.use_component
             && (event.body.contains_key("level") || event.body.contains_key("message"));
 
@@ -372,6 +396,9 @@ impl Sink for OpenTelemetrySink {
 
         let mut message = None;
         for (key, value) in event.body.iter() {
+            if summary && key == "trace_flags" && matches!(trace, Some((_, _, Some(_)))) {
+                continue;
+            }
             if let Some(text) = value.as_str() {
                 if key == "level"
                     && let Some((text, number)) = severity(text)
@@ -415,10 +442,7 @@ impl Sink for OpenTelemetrySink {
             }
         }
         for (key, value) in event.context.iter() {
-            if let Some((trace_id, span_id, _)) = trace
-                && ((key == "trace_id" && value == trace_id.to_string())
-                    || (key == "span_id" && value == span_id.to_string()))
-            {
+            if trace.is_some() && matches!(key, "trace_id" | "span_id") {
                 continue;
             }
             record.add_attribute(format!("context.{key}"), value.to_owned());

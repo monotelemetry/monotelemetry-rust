@@ -3451,8 +3451,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 [[package]]
 name = "scopes"
 version = "0.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f05a8874cab893210138047b82c36f614f78609067ef6d41d29ffa16189147e2"
+source = "git+https://github.com/monotelemetry/scopes?rev=c4987ebed375a9e12c4af254cb2be3af4d4bc845#c4987ebed375a9e12c4af254cb2be3af4d4bc845"
 dependencies = [
  "futures-core",
 ]

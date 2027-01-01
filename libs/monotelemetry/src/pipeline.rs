@@ -21,6 +21,7 @@ use monotelemetry_core::dispatch;
 use monotelemetry_core::dispatch::Dispatch;
 use monotelemetry_core::dispatch::PendingEvent;
 use monotelemetry_core::event::Source;
+use monotelemetry_core::scope::Binding;
 use monotelemetry_core::scope::ScopeGuard;
 use serde::Serialize;
 
@@ -65,6 +66,7 @@ impl Dispatch for Outputs {
 }
 
 /// Routes events to one or more sinks with a common source. Clones share the same sinks.
+/// Use `work.bind(&emitter)` to route one task or `base.with(&emitter)` to derive a snapshot.
 ///
 /// ```rust
 /// # use monotelemetry::{Emitter, Sink};
@@ -89,6 +91,12 @@ pub fn prepare<'a>(
     match emitter {
         Some(app) => PendingEvent::new(scope, name, app.outputs.as_ref()),
         None => dispatch::prepare(scope, name),
+    }
+}
+
+impl From<&Emitter> for Binding {
+    fn from(emitter: &Emitter) -> Self {
+        dispatch::binding(emitter.outputs.clone())
     }
 }
 
@@ -117,23 +125,7 @@ impl Emitter {
     /// assert_eq!(Context::current().get("file_id"), None);
     /// ```
     pub fn bind(&self) -> ScopeGuard {
-        dispatch::bind(self.outputs.clone())
-    }
-
-    /// Captures the current bindings with this emitter selected. The snapshot keeps its IDs even
-    /// after their original guards drop.
-    ///
-    /// ```rust
-    /// # use monotelemetry::{Context, Emitter};
-    /// let indexer = Emitter::builder().build();
-    /// let saved = {
-    ///     let _file = Context::current().with("file_id", "F42").bind();
-    ///     indexer.scope()
-    /// };
-    /// assert_eq!(Context::from(&saved).get("file_id"), Some("F42"));
-    /// ```
-    pub fn scope(&self) -> Scope {
-        dispatch::scope(self.outputs.clone())
+        Binding::from(self).bind()
     }
 
     /// Installs this emitter as the process default. A second installation returns

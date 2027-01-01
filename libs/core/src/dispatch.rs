@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! Capture adapters use [`prepare`] to check the destination before building a record.
-//! Emitter implementations use [`Dispatch`], [`install`], [`bind`] and [`scope`] to supply that
+//! Emitter implementations use [`Dispatch`], [`install`] and [`binding`] to supply that
 //! destination. Instrumented libraries can take a [`Scope`] and call [`emit`].
 
 use std::cell::Cell;
@@ -21,8 +21,8 @@ use std::sync::Arc;
 use std::sync::OnceLock;
 use std::time::SystemTime;
 
+use scopes::Binding;
 use scopes::Key;
-use scopes::ScopeGuard;
 
 use crate::Context;
 use crate::Event;
@@ -55,8 +55,7 @@ impl Drop for Emitting {
     }
 }
 
-/// Delivery contract for emitter implementations. Applications can pass `emitter.scope()` to
-/// libraries that accept a [`Scope`].
+/// Delivery contract for emitter implementations.
 ///
 /// ```rust
 /// use monotelemetry_core::Event;
@@ -123,33 +122,17 @@ pub fn install(emitter: Arc<dyn Dispatch>) -> bool {
     GLOBAL.set(emitter).is_ok()
 }
 
-/// Selects an emitter until the guard drops, leaving other bindings independent.
+/// Pairs an emitter with the local dispatch key without activating it.
 ///
 /// ```rust
 /// # use std::sync::Arc;
-/// # use monotelemetry_core::dispatch::{self, Dispatch};
-/// fn with_emitter(app: Arc<dyn Dispatch>, work: impl FnOnce()) {
-///     let _guard = dispatch::bind(app);
-///     work();
+/// # use monotelemetry_core::{Scope, dispatch::{self, Dispatch}};
+/// fn request(base: &Scope, app: Arc<dyn Dispatch>) -> Scope {
+///     base.with(dispatch::binding(app))
 /// }
 /// ```
-pub fn bind(emitter: Arc<dyn Dispatch>) -> ScopeGuard {
-    LOCAL.bind(emitter)
-}
-
-/// Saves the current bindings with the given emitter selected.
-///
-/// ```rust
-/// # use std::sync::Arc;
-/// # use monotelemetry_core::{Context, Scope, dispatch::{self, Dispatch}};
-/// fn request(app: Arc<dyn Dispatch>) -> Scope {
-///     Context::current()
-///         .with("file_id", "F42")
-///         .attach(&dispatch::scope(app))
-/// }
-/// ```
-pub fn scope(emitter: Arc<dyn Dispatch>) -> Scope {
-    Scope::current().with(&LOCAL, emitter)
+pub fn binding(emitter: Arc<dyn Dispatch>) -> Binding {
+    LOCAL.value(emitter)
 }
 
 /// Suppresses recursive events while a synchronous callback runs.

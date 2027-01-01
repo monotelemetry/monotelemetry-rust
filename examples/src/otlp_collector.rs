@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use flate2::read::GzDecoder;
 use monotelemetry::Emitter;
+use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
 use monotelemetry::Sink;
 use monotelemetry::propagation;
@@ -157,7 +158,7 @@ async fn main() {
     );
     let memory = Recorder::default();
     let outputs: Vec<Box<dyn Sink>> = vec![Box::new(export), Box::new(memory.clone())];
-    let request = emitter.sink(TraceIdSink::new(outputs)).build().scope();
+    let request = Scope::current().with(&emitter.sink(TraceIdSink::new(outputs)).build());
     monotelemetry_log::install().unwrap();
     monotelemetry_tracing::install().unwrap();
 

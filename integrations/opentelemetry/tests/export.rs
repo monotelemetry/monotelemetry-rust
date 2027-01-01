@@ -52,7 +52,7 @@ fn capture(emit: impl FnOnce(&Scope)) -> Vec<SdkLogRecord> {
     let emitter = Emitter::builder()
         .sink(OpenTelemetrySink::new(provider))
         .build();
-    emit(&emitter.scope());
+    emit(&Scope::current().with(&emitter));
     exporter
         .get_emitted_logs()
         .unwrap()
@@ -287,11 +287,13 @@ fn application_controls_a_shared_provider_across_scopes() {
 fn callsite_fields_in_source_context_and_body_remain_independent() {
     let line = std::cell::Cell::new(0);
     let records = capture(|scope| {
-        let _scope = Context::from(scope)
-            .with("source", "upstream")
-            .with("component", "outside")
-            .with("code.line.number", "shadowed")
-            .attach(scope)
+        let _scope = scope
+            .with(
+                Context::from(scope)
+                    .with("source", "upstream")
+                    .with("component", "outside")
+                    .with("code.line.number", "shadowed"),
+            )
             .enter();
         line.set(line!() + 1);
         monotelemetry::event!("native");
@@ -355,7 +357,7 @@ fn locations_preserve_drive_letters_and_skip_incomplete_coordinates() {
             .source("component", "driver")
             .source("code_location", location);
         dispatch::emit(
-            &emitter.sink(sink.clone()).build().scope(),
+            &Scope::current().with(&emitter.sink(sink.clone()).build()),
             "query",
             Body::default,
         );
@@ -381,13 +383,15 @@ fn locations_preserve_drive_letters_and_skip_incomplete_coordinates() {
 #[test]
 fn typed_fields_and_trace_context_reach_the_exporter_without_duplicate_keys() {
     let records = capture(|ctx| {
-        let _scope = Context::from(ctx)
-            .with("tenant", "outside")
-            .with("trace_id", "11".repeat(16))
-            .with("span_id", "22".repeat(8))
-            .with("trace_flags", "01")
-            .with("code.file.path", "shadowed")
-            .attach(ctx)
+        let _scope = ctx
+            .with(
+                Context::from(ctx)
+                    .with("tenant", "outside")
+                    .with("trace_id", "11".repeat(16))
+                    .with("span_id", "22".repeat(8))
+                    .with("trace_flags", "01")
+                    .with("code.file.path", "shadowed"),
+            )
             .enter();
         #[derive(serde::Serialize)]
         struct Detail {
@@ -431,10 +435,13 @@ fn typed_fields_and_trace_context_reach_the_exporter_without_duplicate_keys() {
     let detail = [("code", 200.into()), ("buckets", buckets)]
         .into_iter()
         .collect::<AnyValue>();
-    for (record, count) in records.into_iter().zip([12, 13]) {
+    for (record, count) in records.into_iter().zip([10, 11]) {
         assert!(record.severity_number().is_none());
         assert!(record.severity_text().is_none());
-        assert!(record.trace_context().is_none());
+        let ids = record.trace_context().unwrap();
+        assert_eq!(ids.span_id.to_string(), "22".repeat(8));
+        assert_eq!(ids.trace_id.to_string(), "11".repeat(16));
+        assert!(ids.trace_flags.is_none());
         let attrs = attributes(&record);
         if record.target().is_some() {
             assert_eq!(attrs.len(), count);
@@ -444,8 +451,9 @@ fn typed_fields_and_trace_context_reach_the_exporter_without_duplicate_keys() {
             assert_eq!(attrs["source.component"], &AnyValue::from(module_path!()));
         }
         let context = group(&record, "context");
-        assert_eq!(context["span_id"], AnyValue::from("22".repeat(8)));
-        assert_eq!(context["trace_id"], AnyValue::from("11".repeat(16)));
+        assert!(!context.contains_key("span_id"));
+        assert!(!context.contains_key("trace_id"));
+        assert_eq!(context["trace_flags"], AnyValue::from("01"));
         assert_eq!(context["tenant"], AnyValue::from("outside"));
         let body = group(&record, "body");
         assert_eq!(body["parent_id"], AnyValue::from("parent"));
@@ -457,7 +465,7 @@ fn typed_fields_and_trace_context_reach_the_exporter_without_duplicate_keys() {
 }
 
 #[test]
-fn only_the_active_span_is_linked_regardless_of_event_fields() {
+fn recorded_ids_take_precedence_without_mixing_spans() {
     let provider = SdkTracerProvider::builder().build();
     let span = provider.tracer("app").start("request");
     let active = span.span_context().clone();
@@ -468,28 +476,76 @@ fn only_the_active_span_is_linked_regardless_of_event_fields() {
             monotelemetry::event!("auto");
         }
         {
-            let _scope = Context::from(ctx)
-                .with("trace_id", active.trace_id())
-                .attach(ctx)
+            let _scope = ctx
+                .with(Context::from(ctx).with("trace_id", active.trace_id()))
                 .enter();
             monotelemetry::event!("matching", span_id = "aaaaaaaaaaaaaaaa");
         }
         {
-            let _scope = Context::from(ctx)
-                .with("trace_id", "11".repeat(16))
-                .attach(ctx)
+            let _scope = ctx
+                .with(Context::from(ctx).with("trace_id", "11".repeat(16)))
                 .enter();
             monotelemetry::event!("different");
         }
+        let _scope = ctx.enter();
+        {
+            let _matching = Context::current()
+                .with("trace_id", active.trace_id())
+                .with("span_id", active.span_id())
+                .bind();
+            monotelemetry::event!("matching.pair");
+        }
+        let _other = Context::current()
+            .with("trace_id", "11".repeat(16))
+            .with("span_id", "22".repeat(8))
+            .bind();
+        monotelemetry::event!("other", trace_flags = 3);
+        monotelemetry::event!(
+            "span",
+            span_name = "save",
+            kind = "internal",
+            trace_flags = 3
+        );
+        monotelemetry::event!(
+            "span",
+            span_name = "save",
+            kind = "internal",
+            trace_flags = 256
+        );
     });
-    assert_eq!(records.len(), 3);
-    for record in &records {
+    assert_eq!(records.len(), 7);
+    for record in [&records[0], &records[3]] {
         let trace = record.trace_context().unwrap();
         assert_eq!(trace.trace_id, active.trace_id());
         assert_eq!(trace.span_id, active.span_id());
         assert_eq!(trace.trace_flags, Some(active.trace_flags()));
     }
-    assert!(!group(&records[1], "context").contains_key("trace_id"));
+    for record in &records[1..3] {
+        assert!(record.trace_context().is_none());
+        assert!(group(record, "context").contains_key("trace_id"));
+    }
+    for record in &records[4..] {
+        let trace = record.trace_context().unwrap();
+        assert_eq!(trace.trace_id.to_string(), "11".repeat(16));
+        assert_eq!(trace.span_id.to_string(), "22".repeat(8));
+    }
+    assert!(records[4].trace_context().unwrap().trace_flags.is_none());
+    assert_eq!(group(&records[4], "body")["trace_flags"], AnyValue::Int(3));
+    assert_eq!(
+        records[5]
+            .trace_context()
+            .unwrap()
+            .trace_flags
+            .unwrap()
+            .to_u8(),
+        3
+    );
+    assert!(!group(&records[5], "body").contains_key("trace_flags"));
+    assert!(records[6].trace_context().unwrap().trace_flags.is_none());
+    assert_eq!(
+        group(&records[6], "body")["trace_flags"],
+        AnyValue::Int(256)
+    );
     assert_eq!(
         group(&records[1], "body")["span_id"],
         AnyValue::from("aaaaaaaaaaaaaaaa")
@@ -626,11 +682,12 @@ fn direct_and_captured_errors_use_the_same_body_field() {
 fn direct_emission_uses_the_native_name_and_preserves_invalid_ids_and_large_integers() {
     let records = capture(|ctx| {
         dispatch::emit(
-            &Context::from(ctx)
-                .with("trace_id", "00".repeat(16))
-                .with("span_id", "22".repeat(8))
-                .with("trace_flags", "01")
-                .attach(ctx),
+            &ctx.with(
+                Context::from(ctx)
+                    .with("trace_id", "00".repeat(16))
+                    .with("span_id", "22".repeat(8))
+                    .with("trace_flags", "01"),
+            ),
             "db.pool",
             || Body::from([("total", u64::MAX.into()), ("missing", Value::Null)]),
         );
@@ -659,9 +716,7 @@ fn name_and_callsite_attributes_are_exported_verbatim() {
     let records = capture(|ctx| {
         let callsite = serde_json::json!({"file":"db.rs","line":10});
         dispatch::emit(
-            &Context::from(ctx)
-                .with("monotelemetry.event.name", "context")
-                .attach(ctx),
+            &ctx.with(Context::from(ctx).with("monotelemetry.event.name", "context")),
             "db.pool",
             || {
                 Body::from([

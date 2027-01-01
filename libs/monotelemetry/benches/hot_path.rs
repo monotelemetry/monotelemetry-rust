@@ -21,6 +21,7 @@ use std::time::Instant;
 use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::Event;
+use monotelemetry::Scope;
 use monotelemetry::Sink;
 use monotelemetry::sink::FilterSink;
 use monotelemetry::sink::JsonSink;
@@ -85,9 +86,9 @@ fn main() {
             |name| name != "query.plan",
         ))
         .build();
-    let query = Context::current()
-        .with("query_id", "q42")
-        .attach(&emitter.scope());
+    let query = Scope::current()
+        .with(&emitter)
+        .with(Context::current().with("query_id", "q42"));
     {
         let _scope = query.enter();
         bench("filtered_name", 1_000_000, || {

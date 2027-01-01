@@ -16,7 +16,6 @@ use std::convert::Infallible;
 
 use axum::Router;
 use axum::body::Body;
-use axum::body::to_bytes;
 use axum::http::Request;
 use axum::http::Response;
 use axum::routing::get;
@@ -26,6 +25,7 @@ use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
 use monotelemetry_test::Recorder;
 use tokio_stream::StreamExt;
+use tower::Service;
 use tower::ServiceBuilder;
 use tower::ServiceExt;
 use tower::service_fn;
@@ -57,12 +57,12 @@ async fn response_frames_and_cancellation_keep_the_request_scope() {
         .build();
     let app = Router::new()
         .route("/", get(watch))
-        .layer(monotelemetry_tower::server_layer().with_scope(service.scope()));
+        .layer(monotelemetry_tower::server_layer());
     let request = Request::get("/")
         .header("baggage", "comment_id=C9,other=shared")
         .body(Body::empty())
         .unwrap();
-    let response = app.oneshot(request).await.unwrap();
+    let response = app.oneshot(request).bind(&service).await.unwrap();
     let mut body = response.into_body().into_data_stream();
     async move {
         assert_eq!(body.next().await.unwrap().unwrap(), "first");
@@ -70,11 +70,7 @@ async fn response_frames_and_cancellation_keep_the_request_scope() {
         drop(body);
         assert_eq!(Context::current().get("comment_id"), Some("C10"));
     }
-    .in_scope(
-        Context::current()
-            .with("comment_id", "C10")
-            .attach(&Scope::current()),
-    )
+    .bind(Context::current().with("comment_id", "C10"))
     .await;
 
     let events = events.take();
@@ -94,15 +90,7 @@ async fn response_frames_and_cancellation_keep_the_request_scope() {
 #[tokio::test]
 async fn client_injects_before_the_buffer_dispatches_to_a_worker() {
     let echo = service_fn(|request: Request<()>| async move {
-        let stream = tokio_stream::once(()).map(|()| {
-            Ok::<_, Infallible>(
-                Context::current()
-                    .get("comment_id")
-                    .unwrap_or_default()
-                    .to_owned(),
-            )
-        });
-        let mut response = Response::new(Body::from_stream(stream));
+        let mut response = Response::new(());
         *response.headers_mut() = request.into_parts().0.headers;
         Ok::<_, Infallible>(response)
     });
@@ -113,7 +101,7 @@ async fn client_injects_before_the_buffer_dispatches_to_a_worker() {
     let call = || client.clone().oneshot(Request::new(()));
     let base = Scope::current();
     let fields = Context::from(&base).with("user_id", "U7");
-    let comment = |id: &str| fields.clone().with("comment_id", id).attach(&base);
+    let comment = |id: &str| base.with(fields.clone().with("comment_id", id));
     let (a, b) = tokio::join!(
         call().in_scope(comment("C9")),
         call().in_scope(comment("C10")),
@@ -123,8 +111,6 @@ async fn client_injects_before_the_buffer_dispatches_to_a_worker() {
             response.headers()["baggage"],
             format!("user_id=U7,comment_id={id}")
         );
-        let body = Body::new(response.into_body());
-        assert_eq!(to_bytes(body, 64).await.unwrap(), id);
         assert!(Context::current().get("comment_id").is_none());
     }
     assert!(!call().await.unwrap().headers().contains_key("baggage"));
@@ -142,4 +128,27 @@ async fn client_injects_before_the_buffer_dispatches_to_a_worker() {
         buffered.oneshot(request).await.unwrap().headers()["baggage"],
         "user_id=U7,comment_id=C11"
     );
+}
+
+#[tokio::test]
+async fn conditional_client_injects_at_dispatch_without_rebinding_the_response() {
+    for trusted in [true, false] {
+        let echo = service_fn(|request: Request<()>| async move {
+            let fields = Context::current();
+            Ok::<_, Infallible>((request.into_parts().0.headers, fields))
+        });
+        let mut client = ServiceBuilder::new()
+            .option_layer(trusted.then(monotelemetry_tower::client_layer))
+            .service(echo);
+        let pending = {
+            let _guard = Context::current().with("file_id", "F42").bind();
+            client.call(Request::new(()))
+        };
+        let (headers, fields) = pending.await.unwrap();
+        assert_eq!(
+            headers.get("baggage").map(|v| v.to_str().unwrap()),
+            trusted.then_some("file_id=F42")
+        );
+        assert!(fields.is_empty());
+    }
 }

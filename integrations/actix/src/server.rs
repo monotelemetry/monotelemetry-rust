@@ -27,7 +27,6 @@ use actix_web::dev::ServiceRequest;
 use actix_web::dev::ServiceResponse;
 use actix_web::dev::Transform;
 use actix_web::web::Bytes;
-use monotelemetry::Context as EventContext;
 use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
 use monotelemetry::propagation;
@@ -46,7 +45,6 @@ use crate::Propagator;
 #[derive(Clone)]
 pub struct Actix<S> {
     inner: S,
-    propagator: Propagator,
 }
 
 impl<S, B> Transform<S, ServiceRequest> for Propagator
@@ -61,10 +59,7 @@ where
     type Future = Ready<Result<Self::Transform, Self::InitError>>;
 
     fn new_transform(&self, service: S) -> Self::Future {
-        ready(Ok(Actix {
-            inner: service,
-            propagator: self.clone(),
-        }))
+        ready(Ok(Actix { inner: service }))
     }
 }
 
@@ -82,12 +77,7 @@ where
     fn call(&self, req: ServiceRequest) -> Self::Future {
         let headers = req.headers();
         let values = |name: &'static str| headers.get_all(name).map(|v| v.as_bytes());
-        let base = self
-            .propagator
-            .local
-            .clone()
-            .unwrap_or_else(|| EventContext::default().attach(&Scope::current()));
-        let scope = propagation::receive(&base, values);
+        let scope = propagation::receive(&Scope::current(), values);
         let _guard = scope.enter();
         ActixResponseFuture {
             inner: self.inner.call(req).in_scope(scope.clone()),

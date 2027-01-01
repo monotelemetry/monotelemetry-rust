@@ -19,6 +19,7 @@ use std::rc::Rc;
 
 use monotelemetry::Context;
 use monotelemetry::Emitter;
+use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
 use monotelemetry::event;
 use monotelemetry::scope;
@@ -84,9 +85,9 @@ async fn async_scope_inherits_at_first_poll_and_covers_cancellation() {
     let app = Emitter::builder().sink(events.clone()).build();
     let task = tokio::spawn(
         work.in_scope(
-            Context::current()
-                .with("request_id", "R1")
-                .attach(&app.scope()),
+            Scope::current()
+                .with(&app)
+                .with(Context::current().with("request_id", "R1")),
         ),
     );
     started.await.unwrap();
@@ -166,7 +167,7 @@ async fn boxed_trait_futures_keep_independent_scopes_across_yields() {
         assert_eq!(pages, 3);
         assert_eq!(Context::current().get("file_id"), None);
     }
-    .in_scope(app.scope())
+    .bind(&app)
     .await;
 
     let mut events = events.take();
@@ -201,22 +202,28 @@ async fn future_factories_bind_the_entry_values_during_creation_and_polling() {
 
     let events = Recorder::default();
     let app = Emitter::builder().sink(events.clone()).build();
-    let parent = Context::current()
-        .with("id", "outer")
-        .with("request_id", "R1")
-        .attach(&app.scope());
+    let parent = Scope::current().with(&app).with(
+        Context::current()
+            .with("id", "outer")
+            .with("request_id", "R1"),
+    );
     let (first, second) = {
         let _guard = parent.enter();
-        let tasks = (dispatch(42), assigned(43));
+        let tasks = (dispatch(42).in_current_scope(), assigned(43));
         assert_eq!(Context::current().get("id"), Some("outer"));
         tasks
     };
     assert_eq!(tokio::spawn(first).await.unwrap(), 43);
-    second.await;
+    let assigned_events = Recorder::default();
+    let worker = Emitter::builder().sink(assigned_events.clone()).build();
+    second.bind(&worker).await;
     assert_eq!(Context::current().get("id"), None);
     let events = events.take();
-    assert_eq!(events.len(), 4);
-    for (event, id) in events.iter().zip(["42", "43", "42", "43"]) {
+    assert_eq!(events.len(), 3);
+    let assigned = assigned_events.take();
+    assert_eq!(assigned.len(), 1);
+    assert_eq!(assigned[0].name, "work.polled");
+    for (event, id) in events.iter().chain(&assigned).zip(["42", "43", "42", "43"]) {
         assert_eq!(event.context.get("id"), Some(id));
         assert_eq!(event.context.get("request_id"), Some("R1"));
     }

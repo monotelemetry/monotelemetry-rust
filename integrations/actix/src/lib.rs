@@ -22,9 +22,6 @@
 )]
 
 #[cfg(feature = "actix-web")]
-use monotelemetry::Scope;
-
-#[cfg(feature = "actix-web")]
 mod server;
 #[cfg(feature = "actix-web")]
 pub use self::server::Actix;
@@ -39,13 +36,14 @@ mod client;
 pub use self::client::ClientPropagation;
 
 #[cfg(feature = "actix-web")]
-/// Extracts W3C Baggage and Trace Context for each inbound request.
+/// Adds missing Baggage fields to the current scope for each inbound request.
+/// Local fields take precedence. Incoming trace headers replace the inherited trace.
 ///
 /// ```rust
 /// let middleware = monotelemetry_actix::server();
 /// ```
 pub fn server() -> Propagator {
-    Propagator::default()
+    Propagator
 }
 
 #[cfg(feature = "actix-web")]
@@ -57,30 +55,8 @@ pub fn server() -> Propagator {
 ///
 /// let middleware: Propagator = server();
 /// ```
-#[derive(Clone, Default)]
-pub struct Propagator {
-    local: Option<Scope>,
-}
-
-#[cfg(feature = "actix-web")]
-impl Propagator {
-    /// Sets a complete base scope for inbound requests. Its local context values take precedence
-    /// over incoming fields. By default, requests start with fresh IDs and keep other bindings.
-    ///
-    /// ```rust
-    /// use monotelemetry::Context;
-    /// use monotelemetry::Scope;
-    ///
-    /// let base = Context::default()
-    ///     .with("region", "eu")
-    ///     .attach(&Scope::default());
-    /// let middleware = monotelemetry_actix::server().with_scope(base);
-    /// ```
-    pub fn with_scope(mut self, scope: Scope) -> Self {
-        self.local = Some(scope);
-        self
-    }
-}
+#[derive(Clone, Copy, Default)]
+pub struct Propagator;
 
 /// Builds an awc client with automatic redirects disabled. Call this inside the Actix worker
 /// that will use the client.

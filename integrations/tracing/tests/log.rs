@@ -68,10 +68,10 @@ fn log_records_have_the_same_name_and_fields_through_either_route() {
 #[test]
 fn source_and_body_fields_are_independent_across_translators() {
     let memory = Recorder::default();
-    let ctx = Emitter::builder().sink(memory.clone()).build().scope();
+    let emitter = Emitter::builder().sink(memory.clone()).build();
     let subscriber = tracing_subscriber::registry().with(monotelemetry_tracing::layer());
     tracing::subscriber::with_default(subscriber, || {
-        let _scope = ctx.enter();
+        let _emitter = emitter.bind();
         tracing::info!(
             target: "db::pool",
             target = "orders",

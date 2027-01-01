@@ -53,7 +53,7 @@ Run `cargo run`. Both lines in the terminal should include `project_id="P7"` and
 
 ## Carry IDs into a task
 
-A direct `.await` keeps the current scope. When spawning a Tokio task, capture the caller’s scope with `.in_current_scope()`. Use `.in_scope(file)` to run a future with an explicit snapshot. Drop synchronous guards before awaiting.
+A direct `.await` keeps the current scope. When spawning a Tokio task, capture the caller’s scope with `.in_current_scope()`. Use `.bind(file)` to replace only the IDs, `.bind(&emitter)` to select an output, or `.in_scope(snapshot)` to run with all the captured bindings. Drop synchronous guards before awaiting.
 
 Add Tokio and replace `src/main.rs` with this example.
 
@@ -62,7 +62,7 @@ cargo add tokio --features macros,rt
 ```
 
 ```rust
-use monotelemetry::{Context, Scope, ScopedExt};
+use monotelemetry::{Context, ScopedExt};
 use monotelemetry::sink::TerminalSink;
 
 async fn index() {
@@ -74,13 +74,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     monotelemetry::init("uploads", TerminalSink::new())?;
     let file = Context::current()
         .with("project_id", "P7")
-        .with("file_id", "F42")
-        .attach(&Scope::current());
+        .with("file_id", "F42");
     async {
         monotelemetry::event!("file.uploaded", size_bytes = 4096);
         tokio::spawn(index().in_current_scope()).await
     }
-    .in_scope(file)
+    .bind(file)
     .await?;
     Ok(())
 }

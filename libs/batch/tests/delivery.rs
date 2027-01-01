@@ -20,6 +20,7 @@ use std::time::Duration;
 use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::Event;
+use monotelemetry::Scope;
 use monotelemetry::Sink;
 use monotelemetry::sink::Drain;
 use monotelemetry::sink::FilterSink;
@@ -41,9 +42,9 @@ fn delivers_on_interval_and_on_last_drop_without_a_runtime() {
             .source("service", "comments")
             .sink(batch)
             .build();
-        Context::current()
-            .with("user_id", "U7")
-            .attach(&emitter.scope())
+        Scope::current()
+            .with(&emitter)
+            .with(Context::current().with("user_id", "U7"))
     };
     {
         let _scope = scope.enter();

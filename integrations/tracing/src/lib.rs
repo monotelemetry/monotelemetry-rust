@@ -128,7 +128,7 @@ pub fn install() -> Result<(), SetGlobalDefaultError> {
 
 fn scope(emitter: Option<&Emitter>) -> Scope {
     match emitter {
-        Some(emitter) => emitter.scope(),
+        Some(emitter) => Scope::current().with(emitter),
         None => Scope::current(),
     }
 }

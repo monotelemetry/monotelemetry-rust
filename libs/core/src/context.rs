@@ -16,6 +16,7 @@ use std::borrow::Cow;
 use std::fmt;
 
 use baggage::Baggage;
+use scopes::Binding;
 use scopes::Key;
 use scopes::Scope;
 use scopes::ScopeGuard;
@@ -24,7 +25,8 @@ use serde::Serialize;
 static CONTEXT: Key<Context> = Key::new();
 
 /// Shared string fields that related events inherit. A field added here can also travel to other
-/// services through installed middleware.
+/// services through installed middleware. Use `work.bind(context)` to replace only the
+/// shared fields while polling, or `base.with(context)` to derive a new scope snapshot.
 ///
 /// ```rust
 /// # use monotelemetry_core::Context;
@@ -43,7 +45,8 @@ impl Context {
     /// Copies the active shared fields, including their Baggage properties.
     ///
     /// ```rust
-    /// use monotelemetry_core::Context;
+    /// # use monotelemetry_core as monotelemetry;
+    /// use monotelemetry::Context;
     /// let _file = Context::current().with("file_id", "F42").bind();
     /// assert_eq!(Context::current().get("file_id"), Some("F42"));
     /// ```
@@ -55,7 +58,8 @@ impl Context {
     /// trace and other scope bindings stay independent. Drop the guard before awaiting.
     ///
     /// ```rust
-    /// use monotelemetry_core::Context;
+    /// # use monotelemetry_core as monotelemetry;
+    /// use monotelemetry::Context;
     /// let _project = Context::current().with("project_id", "P7").bind();
     /// {
     ///     let _file = Context::current().with("file_id", "F42").bind();
@@ -64,33 +68,15 @@ impl Context {
     /// assert_eq!(Context::current().get("file_id"), None);
     /// ```
     pub fn bind(self) -> ScopeGuard {
-        CONTEXT.bind(self)
-    }
-
-    /// Returns a snapshot with these fields replacing the base context. Use
-    /// `Context::from(&base)` to inherit the base fields before adding your own.
-    ///
-    /// ```rust
-    /// use monotelemetry_core::Context;
-    /// use monotelemetry_core::Scope;
-    /// use monotelemetry_core::ScopedExt;
-    /// let base = Scope::current();
-    /// let file = Context::from(&base).with("file_id", "F42").attach(&base);
-    /// let work = async { assert_eq!(Context::current().get("file_id"), Some("F42")) };
-    /// let task = work.in_scope(file);
-    /// ```
-    pub fn attach(self, base: &Scope) -> Scope {
-        if self.is_empty() {
-            return base.without(&CONTEXT);
-        }
-        base.with(&CONTEXT, self)
+        Binding::from(self).bind()
     }
 
     /// Adds or replaces a field using its `Display` representation. Empty keys are ignored.
     /// Replacing a field clears its Baggage properties.
     ///
     /// ```rust
-    /// use monotelemetry_core::Context;
+    /// # use monotelemetry_core as monotelemetry;
+    /// use monotelemetry::Context;
     /// let file = Context::current().with("file_id", 42);
     /// assert_eq!(file.get("file_id"), Some("42"));
     /// ```
@@ -240,6 +226,12 @@ where
 {
     fn from_iter<T: IntoIterator<Item = (K, V)>>(pairs: T) -> Self {
         Self::from(Baggage::from_iter(pairs))
+    }
+}
+
+impl From<Context> for Binding {
+    fn from(context: Context) -> Self {
+        CONTEXT.value(context)
     }
 }
 

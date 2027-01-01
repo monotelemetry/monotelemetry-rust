@@ -138,7 +138,7 @@ fn tracing_summaries_never_inherit_the_span_active_at_close() {
         .sink(SpanContextSink::new(records.clone()))
         .sink(OpenTelemetrySink::new(logs.clone()))
         .build();
-    let _scope = app.scope().enter();
+    let _scope = app.bind();
     let provider = SdkTracerProvider::builder().build();
     let tracer = provider.tracer("storage");
     let detached = tracing::info_span!("detached");

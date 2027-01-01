@@ -46,7 +46,7 @@ pub fn get(scope: &Scope) -> Option<&TraceContext> {
 /// ```
 pub fn with(base: &Scope, incoming: Option<TraceContext>) -> Scope {
     match incoming {
-        Some(trace) => base.with(&REMOTE, trace),
+        Some(trace) => base.with(REMOTE.value(trace)),
         None => base.without(&REMOTE),
     }
 }

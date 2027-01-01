@@ -25,6 +25,7 @@ use std::time::Instant;
 
 use monotelemetry::Context;
 use monotelemetry::Emitter;
+use monotelemetry::Scope;
 use monotelemetry_opentelemetry::OpenTelemetrySink;
 use opentelemetry::InstrumentationScope;
 use opentelemetry_otlp::LogExporter;
@@ -138,11 +139,12 @@ fn main() {
     );
     let scope = InstrumentationScope::builder("bench").build();
     let emitter = emitter.sink(sink.with_scope(scope)).build();
-    let ctx = Context::current()
-        .with("tenant_id", "acme")
-        .with("request_id", "req-bench-1")
-        .with("trace_id", "4bf92f3577b34da6a3ce929d0e0e4736")
-        .attach(&emitter.scope());
+    let ctx = Scope::current().with(&emitter).with(
+        Context::current()
+            .with("tenant_id", "acme")
+            .with("request_id", "req-bench-1")
+            .with("trace_id", "4bf92f3577b34da6a3ce929d0e0e4736"),
+    );
     {
         let _scope = ctx.enter();
         bench(&provider, &received, "flat", |seq| {

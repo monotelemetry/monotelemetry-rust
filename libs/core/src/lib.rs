@@ -36,8 +36,9 @@ pub mod event {
     pub use crate::record::Source;
 }
 
-/// Guards and futures that carry a scope.
+/// Bindings, guards and scoped futures.
 pub mod scope {
+    pub use scopes::Binding;
     #[doc(no_inline)]
     pub use scopes::ScopeGuard;
     pub use scopes::Scoped;

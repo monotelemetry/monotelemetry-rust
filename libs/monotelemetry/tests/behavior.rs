@@ -205,7 +205,7 @@ fn event_filters_run_once_after_name_selection() {
     let inspected = Recorder::default();
     let kept = Recorder::default();
     let seen = inspected.clone();
-    let scope = Emitter::builder()
+    let emitter = Emitter::builder()
         .source("service", "db")
         .sink(FilterSink::by_event(
             FilterSink::by_name(kept.clone(), |name| name == "query"),
@@ -219,14 +219,11 @@ fn event_filters_run_once_after_name_selection() {
                     )
             },
         ))
-        .build()
-        .scope();
+        .build();
+    let _emitter = emitter.bind();
     let mut evaluated = false;
     {
-        let _scope = Context::from(&scope)
-            .with("tenant", "acme")
-            .attach(&scope)
-            .enter();
+        let _tenant = Context::current().with("tenant", "acme").bind();
         monotelemetry::event!(
             "plan",
             value = {
@@ -237,10 +234,7 @@ fn event_filters_run_once_after_name_selection() {
         monotelemetry::event!("query", status = "slow");
         monotelemetry::event!("query", status = "fast");
     }
-    {
-        let _scope = scope.enter();
-        monotelemetry::event!("query", status = "slow");
-    }
+    monotelemetry::event!("query", status = "slow");
     assert!(!evaluated);
     let events = inspected.take();
     assert_eq!(events.len(), 3);
@@ -289,7 +283,7 @@ fn sink_combinators_preserve_early_filtering_and_independent_routes() {
         Arc::new(FilterSink::by_name(left.clone(), |name| name == "left"));
     let right_route: Box<dyn Sink> =
         Box::new(FilterSink::by_name(right.clone(), |name| name == "right"));
-    let ctx = Emitter::builder()
+    let emitter = Emitter::builder()
         .sink(left_route)
         .sink(right_route)
         .sink(FilterSink::by_event(
@@ -299,11 +293,10 @@ fn sink_combinators_preserve_early_filtering_and_independent_routes() {
                 true
             },
         ))
-        .build()
-        .scope();
+        .build();
     let mut evaluations = 0;
     {
-        let _scope = ctx.enter();
+        let _emitter = emitter.bind();
         let mut evaluate = || {
             evaluations += 1;
             evaluations
@@ -351,15 +344,14 @@ fn grouped_sinks_receive_all_matching_events() {
     let left = Recorder::default();
     let right = Recorder::default();
     let outputs: Vec<Box<dyn Sink>> = vec![Box::new(left.clone()), Box::new(right.clone())];
-    let ctx = Emitter::builder()
+    let emitter = Emitter::builder()
         .sink(FilterSink::by_event(
             FilterSink::by_name(outputs, |name| name == "read"),
             |event| event.body.get("id").is_some(),
         ))
-        .build()
-        .scope();
+        .build();
     {
-        let _scope = ctx.enter();
+        let _emitter = emitter.bind();
         monotelemetry::event!("read", id = 1);
         monotelemetry::event!("ignored", id = 2);
         monotelemetry::event!("read");
@@ -376,9 +368,9 @@ fn grouped_sinks_receive_all_matching_events() {
 fn suppression_keeps_context_and_restores_emission_after_nested_calls() {
     let memory = Recorder::default();
     let emitter = Emitter::builder().sink(memory.clone()).build();
-    let request = Context::current()
-        .with("tenant", "acme")
-        .attach(&emitter.scope());
+    let request = Scope::current()
+        .with(&emitter)
+        .with(Context::current().with("tenant", "acme"));
     {
         let _scope = request.enter();
         suppress(|| {
@@ -442,12 +434,10 @@ fn source_json_and_context_are_independent() {
         )
         .sink(memory.clone())
         .build();
-    let request = Context::current()
-        .with("request_id", "abc")
-        .attach(&emitter.scope());
-    let local = Context::from(&request)
-        .with(key.as_str(), "eu")
-        .attach(&request);
+    let request = Scope::current()
+        .with(&emitter)
+        .with(Context::current().with("request_id", "abc"));
+    let local = request.with(Context::from(&request).with(key.as_str(), "eu"));
     drop(key);
     let _scope = local.enter();
     let line = line!() + 1;
@@ -510,7 +500,7 @@ fn source_keys_include_automatic_fields_and_respect_redaction() {
 #[test]
 fn configured_source_fields_take_precedence_over_the_callsite() {
     let memory = Recorder::default();
-    let scope = Emitter::builder()
+    let emitter = Emitter::builder()
         .source("service", "api")
         .source("code_location", "fallback.rs:1")
         .source("cloud_region", "us")
@@ -519,10 +509,9 @@ fn configured_source_fields_take_precedence_over_the_callsite() {
         .source("node", None::<u32>)
         .source("node", 12)
         .sink(memory.clone())
-        .build()
-        .scope();
+        .build();
     {
-        let _scope = scope.enter();
+        let _emitter = emitter.bind();
         monotelemetry::event!(
             "query",
             source = "user",
@@ -530,7 +519,7 @@ fn configured_source_fields_take_precedence_over_the_callsite() {
             code_location = "east"
         );
         monotelemetry::event!("query");
-        dispatch::emit(&scope, "query", Body::default);
+        dispatch::emit(&Scope::current(), "query", Body::default);
     }
     let events = memory.take();
     let first = &events[0].source;
@@ -569,9 +558,9 @@ fn source_fields_are_independent_of_baggage_limits() {
     for i in 0..baggage::MAX_MEMBERS {
         builder = builder.source(format!("k{i}"), i);
     }
-    let scope = builder.sink(memory.clone()).build().scope();
+    let emitter = builder.sink(memory.clone()).build();
     {
-        let _scope = scope.enter();
+        let _emitter = emitter.bind();
         monotelemetry::event!("full");
     }
     let event = memory.take().pop().unwrap();
@@ -592,22 +581,22 @@ async fn changing_the_emitter_preserves_the_current_request_and_restores_the_rou
             .source("service", "api")
             .sink(api.clone())
             .build();
-        Context::current()
-            .with("request", "r42")
-            .attach(&emitter.scope())
+        Scope::current()
+            .with(&emitter)
+            .with(Context::current().with("request", "r42"))
     };
     let storage = Emitter::builder()
         .source("service", "db")
         .sink(db.clone())
         .build();
     async {
-        let worker = storage.scope();
-        assert_eq!(Context::from(&worker), Context::from(&request));
+        let fields = Context::current().with("shard", "3");
         async {
             tokio::task::yield_now().await;
             monotelemetry::event!("db.read");
         }
-        .in_scope(Context::from(&worker).with("shard", "3").attach(&worker))
+        .bind(fields)
+        .bind(&storage)
         .await;
         monotelemetry::event!("api.done");
     }
@@ -620,7 +609,7 @@ async fn changing_the_emitter_preserves_the_current_request_and_restores_the_rou
     let response = api.take().pop().unwrap();
     assert_eq!(response.source.get("service").unwrap(), "api");
     assert_eq!(response.context, Context::from(&request));
-    assert!(Context::from(&storage.scope()).is_empty());
+    assert!(Context::current().is_empty());
 }
 
 #[test]
@@ -637,9 +626,9 @@ fn explicit_emitter_routes_one_event_and_preserves_the_current_context() {
     let local = Recorder::default();
     let request = {
         let emitter = Emitter::builder().sink(local.clone()).build();
-        Context::current()
-            .with("file_id", "F42")
-            .attach(&emitter.scope())
+        Scope::current()
+            .with(&emitter)
+            .with(Context::current().with("file_id", "F42"))
     };
     let line = {
         let _scope = request.enter();
@@ -681,18 +670,19 @@ fn explicit_emitter_routes_one_event_and_preserves_the_current_context() {
 }
 
 #[test]
-fn emitter_scope_captures_context_even_without_a_parent_sink() {
+fn snapshot_preserves_fields_when_adding_the_first_emitter() {
     let events = Recorder::default();
     let worker = Emitter::builder().sink(events.clone()).build();
-    let parent = Context::default()
-        .with("user_id", "U7")
-        .with("task_id", "T1")
-        .attach(&Scope::default());
+    let parent = Scope::default().with(
+        Context::default()
+            .with("user_id", "U7")
+            .with("task_id", "T1"),
+    );
     let child = {
         let _scope = parent.enter();
-        Context::current()
-            .with("task_id", "T2")
-            .attach(&worker.scope())
+        Scope::current()
+            .with(&worker)
+            .with(Context::current().with("task_id", "T2"))
     };
     assert_eq!(Context::from(&parent).get("task_id"), Some("T1"));
     assert!(Context::current().is_empty());
@@ -719,8 +709,7 @@ fn switching_emitters_on_a_saved_scope_keeps_the_saved_ids() {
     let _emitter = app.bind();
     let _next = Context::current().with("file_id", "F43").bind();
     {
-        let _file = saved.enter();
-        let _output = indexer.bind();
+        let _file = saved.with(&indexer).enter();
         monotelemetry::event!("file.indexed");
     }
     {
@@ -747,7 +736,7 @@ fn replacing_context_keeps_the_emitter_and_restores_request_fields() {
         let _emitter = worker.bind();
         let _scope = Context::current().with("request_id", "R1").bind();
         {
-            let _scope = Context::default().attach(&worker.scope()).enter();
+            let _scope = Context::default().bind();
             monotelemetry::event!("tick");
         }
         monotelemetry::event!("request.finished");
@@ -765,15 +754,13 @@ async fn bound_tasks_share_request_fields_and_keep_local_fields_separate() {
         .source("service_instance_id", "worker-3")
         .sink(sink.clone())
         .build();
-    let query = Context::current()
-        .with("query_id", "q42")
-        .attach(&emitter.scope());
+    let query = Scope::current()
+        .with(&emitter)
+        .with(Context::current().with("query_id", "q42"));
     async {
         let mut tasks = Vec::new();
         for id in 0..16 {
-            let context = Context::current()
-                .with("fragment_id", id)
-                .attach(&Scope::current());
+            let context = Scope::current().with(Context::current().with("fragment_id", id));
             tasks.push(tokio::spawn(
                 async move {
                     monotelemetry::event!(
@@ -830,12 +817,12 @@ async fn cancellation_runs_cleanup_in_the_original_context() {
     }
     let sink = Arc::new(Capture::default());
     let emitter = Emitter::builder().sink(sink.clone()).build();
-    let outer = Context::current()
-        .with("query_id", "outer")
-        .attach(&emitter.scope());
-    let inner = Context::current()
-        .with("query_id", "inner")
-        .attach(&emitter.scope());
+    let outer = Scope::current()
+        .with(&emitter)
+        .with(Context::current().with("query_id", "outer"));
+    let inner = Scope::current()
+        .with(&emitter)
+        .with(Context::current().with("query_id", "inner"));
     async {
         let (started, ready) = oneshot::channel();
         let task = tokio::spawn(
@@ -881,15 +868,13 @@ fn nested_scopes_restore_context_and_suppress_sink_reentry() {
             .sink(recursive.clone())
             .sink(memory.clone())
             .build();
-        Context::current()
-            .with("id", "outer")
-            .attach(&emitter.scope())
+        Scope::current()
+            .with(&emitter)
+            .with(Context::current().with("id", "outer"))
     };
     {
         let _scope = outer.enter();
-        let inner = Context::current()
-            .with("id", "inner")
-            .attach(&Scope::current());
+        let inner = Scope::current().with(Context::current().with("id", "inner"));
         {
             let _scope = inner.enter();
             monotelemetry::event!("inner");
@@ -1104,14 +1089,13 @@ fn owned_fields_preserve_types_and_source_order() {
     };
     let mem = Recorder::default();
     let outputs: Vec<Box<dyn Sink>> = vec![Box::new(Inspect), Box::new(mem.clone())];
-    let ctx = Emitter::builder()
+    let emitter = Emitter::builder()
         .sink(FilterSink::by_name(outputs, |name| name != "disabled"))
-        .build()
-        .scope();
+        .build();
     let stats = Stats { rows: 42 };
     let name = String::from("orders");
     {
-        let _scope = ctx.enter();
+        let _emitter = emitter.bind();
         monotelemetry::event!("disabled", detail = serde_json::json!({"id": step()}));
         monotelemetry::event!(
             "checkout.finished",
@@ -1147,7 +1131,7 @@ fn owned_fields_preserve_types_and_source_order() {
 #[tokio::test]
 async fn nested_fields_keep_rust_expressions_and_send_futures() {
     let mem = Recorder::default();
-    let ctx = Emitter::builder().sink(mem.clone()).build().scope();
+    let emitter = Emitter::builder().sink(mem.clone()).build();
     tokio::spawn(
         async {
             #[derive(Serialize)]
@@ -1170,7 +1154,7 @@ async fn nested_fields_keep_rust_expressions_and_send_futures() {
             );
             assert_eq!(name, "outer");
         }
-        .in_scope(ctx),
+        .bind(&emitter),
     )
     .await
     .unwrap();

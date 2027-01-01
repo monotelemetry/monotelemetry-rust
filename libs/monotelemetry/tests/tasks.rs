@@ -36,19 +36,17 @@ fn entered_scopes_restore_the_live_parent_after_early_exit() {
     }
 
     let events = Recorder::default();
-    let root = Emitter::builder().sink(events.clone()).build().scope();
+    let root = Scope::current().with(&Emitter::builder().sink(events.clone()).build());
     let _guard = root.enter();
-    let outer = Context::from(&root)
-        .with("comment_id", "C1")
-        .attach(&root)
+    let outer = root
+        .with(Context::from(&root).with("comment_id", "C1"))
         .enter();
-    let inner = Context::from(&root)
-        .with("comment_id", "C2")
-        .attach(&root)
+    let inner = root
+        .with(Context::from(&root).with("comment_id", "C2"))
         .enter();
     drop(outer);
     assert_eq!(
-        save(&Context::from(&root).with("comment_id", "C3").attach(&root)),
+        save(&root.with(Context::from(&root).with("comment_id", "C3"))),
         Err("invalid")
     );
     monotelemetry::event!("comment.posted");
@@ -63,9 +61,7 @@ fn entered_scopes_restore_the_live_parent_after_early_exit() {
 
 #[tokio::test]
 async fn enter_and_in_scope_cover_creation_and_polling() {
-    let scope = Context::current()
-        .with("comment_id", "C9")
-        .attach(&Scope::current());
+    let scope = Scope::current().with(Context::current().with("comment_id", "C9"));
     let task = {
         let _scope = scope.enter();
         assert_eq!(Context::current().get("comment_id"), Some("C9"));
@@ -87,9 +83,9 @@ async fn in_scope_captures_at_binding_even_when_spawned_elsewhere() {
         .source("service", "notifications")
         .sink(events.clone())
         .build();
-    let scope = Context::current()
-        .with("comment_id", "C9")
-        .attach(&service.scope());
+    let scope = Scope::current()
+        .with(&service)
+        .with(Context::current().with("comment_id", "C9"));
     let task = async {
         tokio::task::yield_now().await;
         monotelemetry::event!("task.started");
@@ -102,9 +98,9 @@ async fn in_scope_captures_at_binding_even_when_spawned_elsewhere() {
         let _scope = scope.enter();
         task.in_current_scope()
     };
-    let other = Context::current()
-        .with("comment_id", "C10")
-        .attach(&service.scope());
+    let other = Scope::current()
+        .with(&service)
+        .with(Context::current().with("comment_id", "C10"));
     async {
         tokio::spawn(child).await.unwrap();
         assert_eq!(Context::current().get("comment_id"), Some("C10"));
@@ -144,9 +140,7 @@ async fn local_tasks_keep_independent_scopes_on_one_thread() {
 
 #[test]
 fn closures_capture_the_scope_before_dispatch_and_return_their_result() {
-    let request = Context::current()
-        .with("request_id", "R1")
-        .attach(&Scope::current());
+    let request = Scope::current().with(Context::current().with("request_id", "R1"));
     let work = || Context::current().get("request_id").unwrap().to_owned();
     let bound = {
         let _scope = request.enter();
@@ -193,11 +187,10 @@ async fn streams_restore_the_consumer_scope_on_pending_items_and_drop() {
     }
 
     let events = Recorder::default();
-    let scope = Emitter::builder().sink(events.clone()).build().scope();
+    let scope = Scope::current().with(&Emitter::builder().sink(events.clone()).build());
     let mut chunks = {
-        let _scope = Context::from(&scope)
-            .with("request_id", "R1")
-            .attach(&scope)
+        let _scope = scope
+            .with(Context::from(&scope).with("request_id", "R1"))
             .enter();
         Chunks(false).in_current_scope()
     };
@@ -207,11 +200,7 @@ async fn streams_restore_the_consumer_scope_on_pending_items_and_drop() {
         drop(chunks);
         assert_eq!(Context::current().get("request_id"), Some("R2"));
     }
-    .in_scope(
-        Context::from(&scope)
-            .with("request_id", "R2")
-            .attach(&scope),
-    )
+    .in_scope(scope.with(Context::from(&scope).with("request_id", "R2")))
     .await;
     let events = events.take();
     assert_eq!(events.len(), 3);
@@ -219,4 +208,34 @@ async fn streams_restore_the_consumer_scope_on_pending_items_and_drop() {
     for event in events {
         assert_eq!(event.context.get("request_id"), Some("R1"));
     }
+}
+
+#[tokio::test]
+async fn the_innermost_emitter_handles_the_task_and_its_callers_route_is_restored() {
+    let audit_records = Recorder::default();
+    let app_records = Recorder::default();
+    let audit = Emitter::builder().sink(audit_records.clone()).build();
+    let app = Emitter::builder().sink(app_records.clone()).build();
+    let file = Context::current().with("file_id", "F42");
+    let base = Scope::new().with(&audit).with(&app).with(file);
+    async {
+        async {
+            tokio::task::yield_now().await;
+            monotelemetry::event!("file.checked");
+        }
+        .bind(&audit)
+        .bind(&app)
+        .await;
+        monotelemetry::event!("file.saved");
+    }
+    .in_scope(base)
+    .await;
+    let checked = audit_records.take();
+    let saved = app_records.take();
+    assert_eq!(checked.len(), 1);
+    assert_eq!(saved.len(), 1);
+    assert_eq!(checked[0].name, "file.checked");
+    assert_eq!(saved[0].name, "file.saved");
+    assert_eq!(checked[0].context.get("file_id"), Some("F42"));
+    assert_eq!(saved[0].context, checked[0].context);
 }

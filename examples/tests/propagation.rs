@@ -41,16 +41,18 @@ async fn receive(local: Scope, baggage: &[&[u8]]) -> Scope {
         response.extensions_mut().insert(Scope::current());
         Ok::<_, Infallible>(response)
     });
-    let service = monotelemetry_tower::server_layer()
-        .with_scope(local)
-        .layer(handler);
+    let service = monotelemetry_tower::server_layer().layer(handler);
     let mut request = Request::builder()
         .header("traceparent", PARENT)
         .header("tracestate", "vendor=x");
     for &value in baggage {
         request = request.header("baggage", value);
     }
-    let mut response = service.oneshot(request.body(()).unwrap()).await.unwrap();
+    let mut response = service
+        .oneshot(request.body(()).unwrap())
+        .in_scope(local)
+        .await
+        .unwrap();
     response.extensions_mut().remove::<Scope>().unwrap()
 }
 
@@ -58,7 +60,7 @@ async fn receive(local: Scope, baggage: &[&[u8]]) -> Scope {
 async fn extraction_preserves_local_properties_and_treats_trace_names_as_ordinary_keys() {
     let local = Baggage::from_header("tenant=verified;local").unwrap();
     let scope = receive(
-        Context::from(local.clone()).attach(&Scope::default()),
+        Scope::default().with(Context::from(local.clone())),
         &[
             b"tenant=supplied;remote,region=east,traceparent=a,tracestate=b",
             b"region=west;preferred,trace_id=c,span_id=d,trace_flags=e",
@@ -79,9 +81,7 @@ async fn extraction_preserves_local_properties_and_treats_trace_names_as_ordinar
 
 #[tokio::test]
 async fn oversized_baggage_leaves_local_fields_and_trace_propagation_independent() {
-    let local = Context::default()
-        .with("region", "west")
-        .attach(&Scope::default());
+    let local = Scope::default().with(Context::default().with("region", "west"));
     let remaining = "x=1,".repeat(62) + "k=v";
     let first = b"start=ok";
     let full = receive(local.clone(), &[first, remaining.as_bytes()]).await;
@@ -118,7 +118,7 @@ async fn request_scope_carries_baggage_properties_and_trace_separately() {
         .sink(TraceIdSink::new(mapped.clone()))
         .build();
     let request = receive(
-        app.scope(),
+        Scope::current().with(&app),
         &[b"post_id=P42;flag,trace_id=custom,traceparent=local"],
     )
     .await;
@@ -164,7 +164,7 @@ fn trace_id_sink_reads_the_explicit_event_scope() {
     let app = Emitter::builder()
         .sink(TraceIdSink::new(output.clone()))
         .build();
-    let base = app.scope();
+    let base = Scope::current().with(&app);
     let other = PARENT.replace("4bf9", "cccc");
     let remote = propagation::receive(&base, |name| {
         (name == "traceparent").then_some(other.as_bytes())
@@ -200,7 +200,9 @@ async fn cancellation_runs_cleanup_in_the_original_scope() {
         .sink(TraceIdSink::new(output.clone()))
         .build();
     let inner = propagation::receive(
-        &Context::current().with("id", "inner").attach(&app.scope()),
+        &Scope::current()
+            .with(&app)
+            .with(Context::current().with("id", "inner")),
         |name| (name == "traceparent").then_some(PARENT.as_bytes()),
     );
     let mut child = Box::pin(
@@ -231,12 +233,17 @@ async fn captured_and_ambient_routes_are_independent() {
     let b = Emitter::builder()
         .sink(TraceIdSink::new(right.clone()))
         .build();
-    let saved = receive(a.scope(), &[b"project_id=P7"]).await;
+    let saved = receive(Scope::current().with(&a), &[b"project_id=P7"]).await;
     let _another = Context::current().with("project_id", "other").bind();
-    assert_eq!(Context::from(&b.scope()).get("project_id"), Some("other"));
+    assert_eq!(
+        Context::from(&Scope::current().with(&b)).get("project_id"),
+        Some("other")
+    );
     let routed = {
         let _guard = saved.enter();
-        let child = Context::current().with("file_id", "F42").attach(&b.scope());
+        let child = Scope::current()
+            .with(&b)
+            .with(Context::current().with("file_id", "F42"));
         assert_eq!(Context::from(&child).get("project_id"), Some("P7"));
         {
             let _b = b.bind();
@@ -266,9 +273,7 @@ async fn captured_and_ambient_routes_are_independent() {
 #[test]
 fn missing_or_invalid_parent_clears_the_trace_but_keeps_the_request_fields() {
     let base = propagation::receive(
-        &Context::default()
-            .with("region", "eu")
-            .attach(&Scope::default()),
+        &Scope::default().with(Context::default().with("region", "eu")),
         |name| match name {
             "traceparent" => Some(PARENT.as_bytes()),
             "tracestate" => Some("vendor=old".as_bytes()),

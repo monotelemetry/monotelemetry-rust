@@ -36,12 +36,12 @@ async fn writes_to_an_existing_table() -> Result<(), Box<dyn std::error::Error>>
         .source("service_version", "1.2.3")
         .sink(sink)
         .build();
-    let scope = Context::current()
-        .with("run_id", Timestamp::now().as_nanosecond())
-        .with("user_id", "U7")
-        .attach(&emitter.scope());
     {
-        let _scope = scope.enter();
+        let _emitter = emitter.bind();
+        let _scope = Context::current()
+            .with("run_id", Timestamp::now().as_nanosecond())
+            .with("user_id", "U7")
+            .bind();
         monotelemetry::event!(
             "comment.posted",
             mentions = 2,

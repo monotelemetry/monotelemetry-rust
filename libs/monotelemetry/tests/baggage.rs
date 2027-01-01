@@ -59,15 +59,16 @@ fn external_keys_of_the_same_types_do_not_affect_mtel_bindings() {
     let incoming = Baggage::from_header("user_id=U7;origin=edge;flag").unwrap();
     let _emitter = emitter.bind();
     let _context = Context::from(incoming.clone()).bind();
-    let _other = OTHER_CONTEXT.bind(Context::default().with("user_id", "external"));
-    let _disabled = OTHER_EMITTER.bind(Emitter::default());
-    let _trace = OTHER_TRACE.bind(
-        TraceContext::from_headers(
-            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
-            None,
-        )
-        .unwrap(),
-    );
+    let _other = OTHER_CONTEXT
+        .value(Context::default().with("user_id", "external"))
+        .bind();
+    let _disabled = OTHER_EMITTER.value(Emitter::default()).bind();
+    let trace = TraceContext::from_headers(
+        "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+        None,
+    )
+    .unwrap();
+    let _trace = OTHER_TRACE.value(trace).bind();
     {
         let _guard = Context::current().with("post_id", "P42").bind();
         assert!(propagation::trace_context(&Scope::current()).is_none());
@@ -95,8 +96,8 @@ fn binding_fields_leaves_live_keys_and_emitters_independent() {
     let events = Recorder::default();
     let app = Emitter::builder().sink(events.clone()).build();
     let _app = app.bind();
-    let _tenant = TENANT.bind("outer");
-    let inner = TENANT.bind("inner");
+    let _tenant = TENANT.value("outer").bind();
+    let inner = TENANT.value("inner").bind();
     let other = Emitter::default();
     let route = other.bind();
     let fields = Context::current().with("file_id", "F42").bind();
@@ -115,21 +116,24 @@ fn binding_fields_leaves_live_keys_and_emitters_independent() {
 }
 
 #[tokio::test]
-async fn attaching_fields_to_a_snapshot_preserves_its_trace_emitter_and_external_keys() {
+async fn replacing_context_in_a_snapshot_preserves_its_trace_emitter_and_external_keys() {
     static TENANT: Key<&str> = Key::new();
 
     let events = Recorder::default();
     let app = Emitter::builder().sink(events.clone()).build();
     let parent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
-    let base = propagation::receive(&app.scope().with(&TENANT, "request"), |name| match name {
-        "baggage" => Some("project_id=P7;local".as_bytes()),
-        "traceparent" => Some(parent.as_bytes()),
-        _ => None,
-    });
+    let base = propagation::receive(
+        &Scope::current().with(&app).with(TENANT.value("request")),
+        |name| match name {
+            "baggage" => Some("project_id=P7;local".as_bytes()),
+            "traceparent" => Some(parent.as_bytes()),
+            _ => None,
+        },
+    );
     let fields = Context::from(&base).with("file_id", "F42");
-    let task = fields.attach(&base);
+    let task = base.with(fields);
     assert_eq!(Context::from(&base).get("file_id"), None);
-    assert!(Context::from(&Context::default().attach(&base)).is_empty());
+    assert!(Context::from(&base.with(Context::default())).is_empty());
     tokio::spawn(
         async move {
             tokio::task::yield_now().await;

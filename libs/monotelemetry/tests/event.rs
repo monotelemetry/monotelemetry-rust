@@ -59,7 +59,7 @@ async fn repeated_fields_evaluate_in_order_and_only_the_last_value_is_recorded()
             assert_eq!(label, "file");
             assert_eq!(order, [1, 2, 3, 4]);
         }
-        .in_scope(app.scope()),
+        .bind(&app),
     )
     .await
     .unwrap();
@@ -338,9 +338,9 @@ fn name_filter_uses_the_event_name_before_evaluating_body_fields() {
             name == "cache.miss"
         }))
         .build();
-    let scope = Context::current()
-        .with("file_id", "F42")
-        .attach(&app.scope());
+    let scope = Scope::current()
+        .with(&app)
+        .with(Context::current().with("file_id", "F42"));
     let _guard = scope.enter();
     let mut evaluated = false;
     event!(

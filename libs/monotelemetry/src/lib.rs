@@ -65,8 +65,9 @@ pub mod event {
     pub use crate::input::capture;
 }
 
-/// Scope guards and scoped futures.
+/// Bindings, guards and scoped futures.
 pub mod scope {
+    pub use monotelemetry_core::scope::Binding;
     #[doc(no_inline)]
     pub use monotelemetry_core::scope::ScopeGuard;
     pub use monotelemetry_core::scope::Scoped;

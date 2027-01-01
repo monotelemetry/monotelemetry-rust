@@ -38,9 +38,11 @@ async fn main() {
 
     let request = Context::current()
         .with("query_id", "q42")
-        .with("session_id", "s7")
-        .attach(&gateway.scope());
-    execute(worker.scope()).in_scope(request).await;
+        .with("session_id", "s7");
+    execute(Scope::new().with(&worker))
+        .bind(request)
+        .bind(&gateway)
+        .await;
 
     let events = output.take();
     assert_eq!(events.len(), 3);
@@ -58,7 +60,7 @@ async fn execute(worker: Scope) {
     monotelemetry::event!("query.started");
     let outgoing = Baggage::from(Context::current()).to_header().unwrap();
     let incoming = Baggage::from_header(outgoing).unwrap();
-    let remote = Context::from(incoming).attach(&worker);
+    let remote = worker.with(Context::from(incoming));
     let result = tokio::spawn(read_partition().in_scope(remote)).await;
     let outcome = if result.is_ok() { "ok" } else { "failed" };
     monotelemetry::event!(

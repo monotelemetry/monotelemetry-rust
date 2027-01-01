@@ -101,8 +101,8 @@ async fn sends_active_trace_ids_without_overwriting_explicit_context() {
             event
         }))
         .build();
-    let scope = emitter.scope();
     {
+        let _emitter = emitter.bind();
         let span = SpanContext::new(
             TraceId::from(42_u128),
             SpanId::from(7_u64),
@@ -111,20 +111,14 @@ async fn sends_active_trace_ids_without_overwriting_explicit_context() {
             TraceState::default(),
         );
         let _guard = Context::new().with_remote_span_context(span).attach();
+        monotelemetry::event!("comment.posted");
         {
-            let _scope = scope.enter();
-            monotelemetry::event!("comment.posted");
-        }
-        {
-            let _scope = EventContext::from(&scope)
-                .with("trace_id", "own")
-                .attach(&scope)
-                .enter();
+            let _scope = EventContext::current().with("trace_id", "own").bind();
             monotelemetry::event!("comment.hidden");
         }
     }
     {
-        let _scope = scope.enter();
+        let _emitter = emitter.bind();
         monotelemetry::event!("comment.restored");
     }
     emitter.shutdown().await;
@@ -150,11 +144,9 @@ async fn writes_typed_events_and_isolates_oversized_integers() {
         .sink(sink)
         .sink(memory.clone())
         .build();
-    let scope = EventContext::current()
-        .with("post_id", "P42")
-        .attach(&emitter.scope());
     {
-        let _scope = scope.enter();
+        let _emitter = emitter.bind();
+        let _scope = EventContext::current().with("post_id", "P42").bind();
         monotelemetry::event!("comment.posted", count = 1, role = "owner");
         let stats = json!({"score": 0.125, "delta": -2, "ids": [7, u64::MAX]});
         monotelemetry::event!("comment.ranked", stats, id = u64::MAX, max = i64::MAX);

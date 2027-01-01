@@ -45,10 +45,11 @@ const PARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
 
 fn client_scope() -> Scope {
     propagation::receive(
-        &Context::default()
-            .with("user", "alice")
-            .with("trace_id", "domain")
-            .attach(&Scope::default()),
+        &Scope::default().with(
+            Context::default()
+                .with("user", "alice")
+                .with("trace_id", "domain"),
+        ),
         |name| match name {
             "traceparent" => Some(PARENT.as_bytes()),
             "tracestate" => Some("example=1".as_bytes()),
@@ -140,7 +141,7 @@ impl Drop for CheckBody {
 }
 
 #[actix_web::test]
-async fn inbound_requests_keep_outer_bindings_but_start_with_fresh_ids() {
+async fn inbound_requests_preserve_local_ids_and_bindings_and_replace_the_trace() {
     static TENANT: Key<&str> = Key::new();
 
     async fn handle() -> &'static str {
@@ -167,27 +168,25 @@ async fn inbound_requests_keep_outer_bindings_but_start_with_fresh_ids() {
     let events = Recorder::default();
     let emitter = Emitter::builder().sink(events.clone()).build();
     let outer = {
-        let _tenant = TENANT.bind("current");
+        let _tenant = TENANT.value("current").bind();
         let _emitter = emitter.bind();
         propagation::receive(
-            &Context::current()
-                .with("user", "outer")
-                .attach(&Scope::current()),
+            &Scope::current().with(Context::current().with("user", "outer")),
             |name| (name == "traceparent").then_some(PARENT.as_bytes()),
         )
     };
     async {
         let request = Request::builder()
-            .header("baggage", "file=1")
+            .header("baggage", "file=1,user=remote")
             .body(())
             .unwrap();
         service.call(request).await.unwrap();
         let request = poem::Request::builder()
-            .header("baggage", "file=2")
+            .header("baggage", "file=2,user=remote")
             .finish();
         endpoint.call(request).await.unwrap();
         let request = actix::TestRequest::get()
-            .insert_header(("baggage", "file=3"))
+            .insert_header(("baggage", "file=3,user=remote"))
             .to_request();
         actix::call_service(&app, request).await;
         assert_eq!(Context::current().get("user"), Some("outer"));
@@ -200,15 +199,14 @@ async fn inbound_requests_keep_outer_bindings_but_start_with_fresh_ids() {
     assert_eq!(events.len(), 3);
     for (event, file) in events.iter().zip(["1", "2", "3"]) {
         assert_eq!(event.context.get("file"), Some(file));
-        assert_eq!(event.context.len(), 1);
+        assert_eq!(event.context.get("user"), Some("outer"));
+        assert_eq!(event.context.len(), 2);
     }
 }
 
 #[tokio::test]
 async fn tower_scopes_service_dispatch_and_response_body_even_on_cancellation() {
-    let local = Context::default()
-        .with("tenant", "verified")
-        .attach(&Scope::default());
+    let local = Scope::default().with(Context::default().with("tenant", "verified"));
     let handler = tower::service_fn(|_: Request<()>| {
         check_request_scope();
         async {
@@ -217,18 +215,18 @@ async fn tower_scopes_service_dispatch_and_response_body_even_on_cancellation() 
             Ok::<_, Infallible>(Response::new(CheckBody))
         }
     });
-    let mut service = monotelemetry_tower::client_layer().layer(
-        monotelemetry_tower::server_layer()
-            .with_scope(local)
-            .layer(handler),
-    );
+    let mut service = monotelemetry_tower::server_layer().layer(handler);
     for consume in [true, false] {
-        let request = Request::builder()
+        let mut request = Request::builder()
             .header("baggage", "tenant=unverified")
             .body(())
             .unwrap();
-        let future = {
+        {
             let _client = client_scope().enter();
+            monotelemetry_tower::inject_request(&mut request);
+        }
+        let future = {
+            let _local = local.enter();
             service.call(request)
         };
         let mut body = future.await.unwrap().into_body();
@@ -242,12 +240,12 @@ async fn tower_scopes_service_dispatch_and_response_body_even_on_cancellation() 
 }
 
 #[tokio::test]
-async fn poem_extracts_both_protocols_into_an_independent_request_scope() {
+async fn poem_preserves_local_fields_and_replaces_incoming_trace_state() {
     let handler = poem::endpoint::make_sync(move |_| {
         let scope = Scope::current();
         let fields = Context::from(&scope);
-        assert_eq!(fields.get("user"), Some("bob"));
-        assert_eq!(fields.get("trace_id"), None);
+        assert_eq!(fields.get("user"), Some("alice"));
+        assert_eq!(fields.get("trace_id"), Some("domain"));
         assert_eq!(
             propagation::trace_context(&scope).and_then(TraceContext::tracestate),
             Some("a=1,b=2")
@@ -278,14 +276,10 @@ async fn poem_isolates_requests_and_rejects_multiple_parents() {
         let fields = Context::from(&scope);
         assert!(propagation::trace_context(&scope).is_none());
         assert_eq!(fields.get("user"), Some("alice"));
-        assert_eq!(fields.get("trace_id"), None);
+        assert_eq!(fields.get("trace_id"), Some("domain"));
         "ok"
     })
-    .with(
-        monotelemetry_poem::server().with_scope(propagation::receive(&Scope::default(), |name| {
-            (name == "traceparent").then_some(PARENT.as_bytes())
-        })),
-    );
+    .with(monotelemetry_poem::server());
     let mut request = poem::Request::builder()
         .header("baggage", "user=alice")
         .finish();

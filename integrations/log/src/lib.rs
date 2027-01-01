@@ -59,7 +59,7 @@ impl Translator {
 
     fn scope(&self) -> Scope {
         match &self.emitter {
-            Some(emitter) => emitter.scope(),
+            Some(emitter) => Scope::current().with(emitter),
             None => Scope::current(),
         }
     }

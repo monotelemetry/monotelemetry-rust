@@ -23,12 +23,10 @@ use std::task::Context;
 use std::task::Poll;
 use std::task::ready;
 
-use http::HeaderMap;
 use http::HeaderValue;
 use http::Request;
 use http::Response;
 use http_body::Body;
-use monotelemetry::Context as EventContext;
 use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
 use monotelemetry::propagation;
@@ -39,8 +37,8 @@ use tower_service::Service;
 mod body;
 pub use self::body::ScopedBody;
 
-/// Extracts Baggage and Trace Context into a fresh scope for each inbound request. Local fields
-/// on the base scope take precedence over incoming values.
+/// Adds missing Baggage fields to the current scope for each inbound request.
+/// Local fields take precedence. Incoming trace headers replace the inherited trace.
 ///
 /// ```rust
 /// use tower::ServiceBuilder;
@@ -48,11 +46,11 @@ pub use self::body::ScopedBody;
 /// let services = ServiceBuilder::new().layer(monotelemetry_tower::server_layer());
 /// ```
 pub fn server_layer() -> ServerLayer {
-    ServerLayer { base: None }
+    ServerLayer
 }
 
-/// Injects missing headers from the calling scope. Install this layer before buffering or
-/// moving requests to another task.
+/// Injects missing headers from the calling scope before dispatch. Place this layer before
+/// buffering or moving requests to another task. The response keeps its original type.
 ///
 /// ```rust
 /// use tower::ServiceBuilder;
@@ -75,11 +73,8 @@ pub fn client_layer() -> ClientLayer {
 /// assert_eq!(request.headers()["baggage"], "file_id=F42");
 /// ```
 pub fn inject_request<B>(request: &mut Request<B>) {
-    inject(&Scope::current(), request.headers_mut());
-}
-
-fn inject(scope: &Scope, headers: &mut HeaderMap) {
-    for (name, raw) in propagation::inject(scope, |name| {
+    let headers = request.headers_mut();
+    for (name, raw) in propagation::inject(&Scope::current(), |name| {
         headers.get_all(name).into_iter().map(HeaderValue::as_bytes)
     }) {
         let mut value = HeaderValue::try_from(raw.as_ref()).unwrap();
@@ -93,37 +88,14 @@ fn inject(scope: &Scope, headers: &mut HeaderMap) {
 /// ```rust
 /// let inbound: monotelemetry_tower::ServerLayer = monotelemetry_tower::server_layer();
 /// ```
-#[derive(Clone)]
-pub struct ServerLayer {
-    base: Option<Scope>,
-}
-
-impl ServerLayer {
-    /// Sets a complete base scope for inbound requests. Its local context values take precedence
-    /// over incoming fields. By default, requests start with fresh IDs and keep other bindings.
-    ///
-    /// ```rust
-    /// use monotelemetry::Context;
-    /// use monotelemetry::Scope;
-    ///
-    /// let base = Context::default()
-    ///     .with("region", "eu")
-    ///     .attach(&Scope::default());
-    /// let layer = monotelemetry_tower::server_layer().with_scope(base);
-    /// ```
-    pub fn with_scope(self, scope: Scope) -> Self {
-        Self { base: Some(scope) }
-    }
-}
+#[derive(Clone, Copy)]
+pub struct ServerLayer;
 
 impl<S> Layer<S> for ServerLayer {
-    type Service = PropagationService<S>;
+    type Service = ServerService<S>;
 
     fn layer(&self, inner: S) -> Self::Service {
-        PropagationService {
-            inner,
-            server: Some(self.clone()),
-        }
+        ServerService { inner }
     }
 }
 
@@ -136,33 +108,64 @@ impl<S> Layer<S> for ServerLayer {
 pub struct ClientLayer;
 
 impl<S> Layer<S> for ClientLayer {
-    type Service = PropagationService<S>;
+    type Service = ClientService<S>;
 
     fn layer(&self, inner: S) -> Self::Service {
-        PropagationService {
-            inner,
-            server: None,
-        }
+        ClientService { inner }
     }
 }
 
-/// A Tower service wrapped by [`server_layer`] or [`client_layer`].
+/// A client service that injects headers and returns the inner future unchanged.
 ///
 /// ```rust
-/// use monotelemetry_tower::PropagationService;
+/// use monotelemetry_tower::ClientService;
+/// use monotelemetry_tower::client_layer;
 /// use tower::Layer;
 ///
-/// fn wrap<S>(service: S) -> PropagationService<S> {
-///     monotelemetry_tower::client_layer().layer(service)
+/// fn wrap<S>(service: S) -> ClientService<S> {
+///     client_layer().layer(service)
 /// }
 /// ```
 #[derive(Clone)]
-pub struct PropagationService<S> {
+pub struct ClientService<S> {
     inner: S,
-    server: Option<ServerLayer>,
 }
 
-impl<S, B, R> Service<Request<B>> for PropagationService<S>
+impl<S, B> Service<Request<B>> for ClientService<S>
+where
+    S: Service<Request<B>>,
+{
+    type Response = S::Response;
+    type Error = S::Error;
+    type Future = S::Future;
+
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        self.inner.poll_ready(cx)
+    }
+
+    fn call(&mut self, mut request: Request<B>) -> Self::Future {
+        inject_request(&mut request);
+        self.inner.call(request)
+    }
+}
+
+/// An inbound service that scopes the handler and response body to the request.
+///
+/// ```rust
+/// use monotelemetry_tower::ServerService;
+/// use monotelemetry_tower::server_layer;
+/// use tower::Layer;
+///
+/// fn wrap<S>(service: S) -> ServerService<S> {
+///     server_layer().layer(service)
+/// }
+/// ```
+#[derive(Clone)]
+pub struct ServerService<S> {
+    inner: S,
+}
+
+impl<S, B, R> Service<Request<B>> for ServerService<S>
 where
     S: Service<Request<B>, Response = Response<R>>,
     R: Body,
@@ -175,25 +178,11 @@ where
         self.inner.poll_ready(cx)
     }
 
-    fn call(&mut self, mut request: Request<B>) -> Self::Future {
-        let scope = match &self.server {
-            Some(server) => {
-                let headers = request.headers();
-                let values = |name: &'static str| {
-                    headers.get_all(name).into_iter().map(HeaderValue::as_bytes)
-                };
-                let base = server
-                    .base
-                    .clone()
-                    .unwrap_or_else(|| EventContext::default().attach(&Scope::current()));
-                propagation::receive(&base, values)
-            }
-            None => {
-                let scope = Scope::current();
-                inject(&scope, request.headers_mut());
-                scope
-            }
-        };
+    fn call(&mut self, request: Request<B>) -> Self::Future {
+        let headers = request.headers();
+        let scope = propagation::receive(&Scope::current(), |name| {
+            headers.get_all(name).into_iter().map(HeaderValue::as_bytes)
+        });
         let _guard = scope.enter();
         ResponseFuture {
             inner: self.inner.call(request).in_scope(scope.clone()),

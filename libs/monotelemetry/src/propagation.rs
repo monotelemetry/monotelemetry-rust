@@ -38,9 +38,7 @@ use crate::Scope;
 /// use monotelemetry::Scope;
 /// use monotelemetry::propagation;
 ///
-/// let base = Context::default()
-///     .with("region", "eu")
-///     .attach(&Scope::default());
+/// let base = Scope::new().with(Context::default().with("region", "eu"));
 /// let request = propagation::receive(&base, |name| {
 ///     (name == "baggage").then_some("region=us,file_id=F42".as_bytes())
 /// });
@@ -65,7 +63,7 @@ where
     }
     let mut local = Baggage::from(context);
     local.extend_from(&incoming);
-    Context::from(local).attach(&scope)
+    scope.with(Context::from(local))
 }
 
 /// Returns the incoming trace for forwarding or explicit correlation.
@@ -99,9 +97,7 @@ pub fn trace_context(scope: &Scope) -> Option<&TraceContext> {
 /// use monotelemetry::Scope;
 /// use monotelemetry::propagation;
 ///
-/// let file = Context::current()
-///     .with("file_id", "F42")
-///     .attach(&Scope::current());
+/// let file = Scope::current().with(Context::current().with("file_id", "F42"));
 /// let mut headers = std::collections::HashMap::from([("baggage", "region=eu".to_owned())]);
 /// for (name, value) in propagation::inject(&file, |key| headers.get(key).map(String::as_bytes)) {
 ///     headers.insert(name, value.into_owned());
