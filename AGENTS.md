@@ -8,12 +8,11 @@ Keep documented workflows synchronized with structural changes, and run `cargo x
 
 | Directory            | Package(s)             | Purpose                                                                                              |
 | :------------------- | :--------------------- | :--------------------------------------------------------------------------------------------------- |
-| `libs/monotelemetry` | `monotelemetry`        | Application facade, emitter builder, sink contract, delivery and macro re-exports.                   |
-| `libs/core`          | `monotelemetry-core`   | Shared event model, scope keys, dispatch and process default.                                        |
-| `libs/value`         | `monotelemetry-value`  | Owned event values and optional Serde capture.                                                       |
+| `libs/monotelemetry` | `monotelemetry`        | Application facade, Serde capture, emitter builder, sink contract, delivery and macro re-exports.    |
+| `libs/core`          | `monotelemetry-core`   | Shared event model, field values, scope keys, dispatch and process default.                          |
 | `libs/macros`        | `monotelemetry-macros` | Procedural macros for `event!` and `#[scope]`.                                                       |
 | `libs/batch`         | `monotelemetry-batch`  | Shared worker for batched database sinks.                                                            |
-| `integrations/*`     | `monotelemetry-*`      | Trace Context sink, log and tracing bridges, database sinks and OpenTelemetry export.              |
+| `integrations/*`     | `monotelemetry-*`      | Trace Context sink, log and tracing bridges, database sinks and OpenTelemetry export.                |
 | `examples`           | `examples`             | Runnable end-to-end scenarios and HTTP, gRPC, Actix, and OTLP integration tests (`publish = false`). |
 | `xtask`              | `x`                    | Workspace automation entrypoint exposed via the `cargo x` alias in `.cargo/config.toml`.             |
 
@@ -29,12 +28,11 @@ cargo x lint               # Run nightly clippy, rustfmt, taplo, typos, hawkeye,
 cargo x lint --fix         # Automatically apply clippy, rustfmt, taplo, and hawkeye fixes
 ```
 
-`cargo x lint` and `cargo x check` require a `nightly` toolchain with `rustfmt` and `clippy`. CI tests Linux and Windows on both `stable` and the workspace MSRV (`rust-version` in `Cargo.toml`). PostgreSQL, Actix and the framework examples use their own MSRVs. CI runs Miri on `monotelemetry`, `monotelemetry-core` and `monotelemetry-value`.
+`cargo x lint` and `cargo x check` require a `nightly` toolchain with `rustfmt` and `clippy`. CI tests Linux and Windows on both `stable` and the workspace MSRV (`rust-version` in `Cargo.toml`). PostgreSQL, Actix and the framework examples use their own MSRVs. CI runs Miri on `monotelemetry` and `monotelemetry-core`.
 
 ```shell
 MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test --locked -p monotelemetry --all-features
 MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test --locked -p monotelemetry-core --all-features
-MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test --locked -p monotelemetry-value --all-features
 ```
 
 Declare workspace and external crate dependencies in root `Cargo.toml` with three-component caret requirements (`"X.Y.Z"`, avoiding two-component shorthands or exact `=` pins). For routine updates, refresh `Cargo.lock` only. The `lockfile-only` setting in [.github/dependabot.yml](.github/dependabot.yml) keeps workspace requirements stable.

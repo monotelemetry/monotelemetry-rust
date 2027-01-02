@@ -15,6 +15,8 @@
 use std::borrow::Cow;
 use std::fmt;
 
+use monotelemetry_core::event::Text;
+use monotelemetry_core::event::Value;
 use serde::Serialize;
 use serde::Serializer;
 use serde::ser::Error as _;
@@ -26,13 +28,28 @@ use serde::ser::SerializeTuple;
 use serde::ser::SerializeTupleStruct;
 use serde::ser::SerializeTupleVariant;
 
-use crate::Object;
-use crate::Text;
-use crate::Value;
+use crate::diagnostic;
 
-/// A failure to capture a Serde input as an event value.
+/// Captures a serializable field. A serialization error produces null and a diagnostic.
+///
+/// ```rust
+/// # use monotelemetry::event::capture;
+/// let methods = capture(&["GET", "POST"]);
+/// assert_eq!(methods[1], "POST");
+/// ```
+#[inline(never)]
+pub fn capture<T: Serialize + ?Sized>(value: &T) -> Value {
+    match value.serialize(Capture) {
+        Ok(value) => value,
+        Err(_) => {
+            diagnostic("event", "could not serialize a field, using null", "");
+            Value::Null
+        }
+    }
+}
+
 #[derive(Debug)]
-pub struct CaptureError(String);
+struct CaptureError(String);
 
 impl fmt::Display for CaptureError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -46,18 +63,6 @@ impl serde::ser::Error for CaptureError {
     fn custom<T: fmt::Display>(message: T) -> Self {
         Self(message.to_string())
     }
-}
-
-/// Captures a Serde input as an owned event value. Returns an error for
-/// unsupported map keys, out-of-range integers or a serialization failure.
-///
-/// ```rust
-/// # use monotelemetry_value::to_value;
-/// let methods = to_value(&["GET", "POST"]).unwrap();
-/// assert_eq!(methods[1], "POST");
-/// ```
-pub fn to_value<T: Serialize + ?Sized>(value: &T) -> Result<Value, CaptureError> {
-    value.serialize(Capture)
 }
 
 struct Capture;
@@ -221,7 +226,7 @@ struct Sequence {
 
 fn wrap(variant: Option<&'static str>, value: Value) -> Value {
     match variant {
-        Some(name) => object(vec![(Cow::Borrowed(name), value)]),
+        Some(name) => Value::from_iter([(name, value)]),
         None => value,
     }
 }
@@ -282,7 +287,7 @@ impl SerializeMap for Map {
     }
 
     fn end(self) -> Result<Value, CaptureError> {
-        Ok(object(self.fields))
+        Ok(Value::from_iter(self.fields))
     }
 }
 
@@ -325,7 +330,7 @@ impl SerializeStruct for Map {
             }
             return raw.serialize(Capture);
         }
-        Ok(wrap(self.variant, object(self.fields)))
+        Ok(wrap(self.variant, Value::from_iter(self.fields)))
     }
 }
 
@@ -344,8 +349,4 @@ impl SerializeStructVariant for Map {
     fn end(self) -> Result<Value, CaptureError> {
         SerializeStruct::end(self)
     }
-}
-
-fn object(fields: Vec<(Cow<'static, str>, Value)>) -> Value {
-    Value::Object(Object::from_fields(fields))
 }

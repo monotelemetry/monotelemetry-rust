@@ -38,7 +38,6 @@ monotelemetry-opentelemetry = { version = "0.1.0", path = "integrations/opentele
 monotelemetry-test = { path = "test-support" }
 monotelemetry-tracecontext = { path = "integrations/tracecontext" }
 monotelemetry-tracing = { version = "0.1.0", path = "integrations/tracing" }
-monotelemetry-value = { version = "0.1.0", path = "libs/value", default-features = false }
 propagation = { version = "0.1.0", git = "https://github.com/monotelemetry/propagation", rev = "913e7cfb27db0ea37c400c7afe8e04dc85763912" }
 propagation-actix = { version = "0.1.0", git = "https://github.com/monotelemetry/propagation", rev = "913e7cfb27db0ea37c400c7afe8e04dc85763912" }
 propagation-poem = { version = "0.1.0", git = "https://github.com/monotelemetry/propagation", rev = "913e7cfb27db0ea37c400c7afe8e04dc85763912" }

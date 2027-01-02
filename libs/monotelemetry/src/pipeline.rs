@@ -24,7 +24,7 @@ use serde::Serialize;
 
 use crate::Event;
 use crate::Sink;
-use crate::input::capture;
+use crate::event::capture;
 
 /// An emitter has already been installed for this process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

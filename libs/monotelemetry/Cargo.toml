@@ -36,7 +36,6 @@ rustdoc-args = ["--cfg", "docsrs"]
 jiff = { workspace = true }
 monotelemetry-core = { workspace = true }
 monotelemetry-macros = { workspace = true }
-monotelemetry-value = { workspace = true, features = ["capture"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 

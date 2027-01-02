@@ -12,11 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use monotelemetry_value::Array;
-use monotelemetry_value::Number;
-use monotelemetry_value::Object;
-use monotelemetry_value::Text;
-use monotelemetry_value::Value;
+use monotelemetry_core::event::Array;
+use monotelemetry_core::event::Number;
+use monotelemetry_core::event::Object;
+use monotelemetry_core::event::Text;
+use monotelemetry_core::event::Value;
 use serde_json::json;
 
 #[test]

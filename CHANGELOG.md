@@ -1,15 +1,10 @@
 # Changelog
 
-## monotelemetry-value-v0.1.0 (2027-01-02)
-
-- Match on `Value` to inspect owned JSON values. Use `Text::from_static` for static strings and edit nested `Array` and `Object` values in place.
-- Use `to_value` from the default `capture` feature to convert Serde inputs.
-
 ## monotelemetry-core-v0.1.0 (2027-01-02)
 
 - Use `Context` for shared string fields and `Scope::bind` to install a binding. The `scopes` crate handles snapshots and task propagation.
 - Replace `Scope::emit` with `dispatch::prepare` and build the body only when preparation returns a pending event. Event timestamps use Unix nanoseconds.
-- Read body and source fields through the shared `Value` type. Configure sinks and emitters in `monotelemetry`.
+- Match on `Value` to read body and source fields. Use `Text::from_static` for static strings and edit nested `Array` and `Object` values in place.
 
 ## monotelemetry-macros-v0.1.0 (2027-01-02)
 
@@ -17,6 +12,7 @@
 
 ## monotelemetry-v0.1.0 (2027-01-02)
 
+- Use `event::capture` to convert Serde inputs to `Value`. A serialization error produces `Value::Null` and a rate-limited diagnostic.
 - Import `TerminalSink`, `JsonSink`, `FilterSink` and `MapSink` from `monotelemetry::sink`. Use `Emitter::builder()` to configure outputs and `Emitter::install()` to set the process default.
 - Bind shared fields with `Scope::bind(Context::current().with("file_id", "F42"))`. Pass an emitter to `event!` to select a destination for one event.
 - Keep a handle to buffered writers and call their `flush` or `shutdown` methods directly. The emitter does not own the lifetime of these resources.

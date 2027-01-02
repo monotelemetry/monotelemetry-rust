@@ -165,6 +165,8 @@ fn capture_preserves_enum_shapes_map_keys_and_numeric_limits() {
     );
     let mut e = records.take().pop().unwrap();
     let captured = e.body.get_mut("ops").unwrap();
+    let raw = serde_json::value::to_raw_value(&ops).unwrap();
+    assert_eq!(event::capture(&raw), *captured);
     assert_eq!(json!(captured), json!(ops));
     assert_eq!(e.source.get("ops"), Some(&*captured));
     let copy = captured.get_mut("3").unwrap().get_mut("Copy").unwrap();
@@ -174,6 +176,12 @@ fn capture_preserves_enum_shapes_map_keys_and_numeric_limits() {
     assert_eq!(e.body.get("max").unwrap().as_u64(), Some(u64::MAX));
     assert_eq!(e.body.get("invalid"), Some(&Value::Null));
     assert_eq!(e.body.get("nan"), Some(&Value::Null));
+}
+
+#[test]
+fn capture_rejects_composite_map_keys() {
+    let entries = BTreeMap::from([((1, 2), true)]);
+    assert_eq!(event::capture(&entries), Value::Null);
 }
 
 #[test]
