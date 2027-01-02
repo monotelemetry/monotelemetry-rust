@@ -214,18 +214,7 @@ jobs:
       - name: Run the README example with the packaged crates
         run: |
           consumer=$(mktemp -d)
-          python3 - <<'PY' > "$consumer/pins.toml"
-          import tomllib
-
-          with open("Cargo.toml", "rb") as manifest:
-              dependencies = tomllib.load(manifest)["workspace"]["dependencies"]
-          print("[patch.crates-io]")
-          for name in ("baggage", "scopes"):
-              dep = dependencies[name]
-              if "git" in dep:
-                  print(f'{name} = {{ git = "{dep["git"]}", rev = "{dep["rev"]}" }}')
-          PY
-          cargo package --config "$consumer/pins.toml" --locked --target-dir "$consumer" -p monotelemetry-core -p monotelemetry-macros -p monotelemetry
+          cargo package --locked --target-dir "$consumer" -p monotelemetry-core -p monotelemetry-macros -p monotelemetry
           for crate in monotelemetry monotelemetry-core monotelemetry-macros; do
             mv "$consumer/package/$crate"-[0-9]*/ "$consumer/$crate"
           done
@@ -239,7 +228,7 @@ jobs:
           monotelemetry-core = { path = "../monotelemetry-core" }
           monotelemetry-macros = { path = "../monotelemetry-macros" }
           EOF
-          cargo run --config "$consumer/pins.toml" --quiet 2>&1 | tee events
+          cargo run --quiet 2>&1 | tee events
           grep -F 'file.uploaded' events | grep -Fq 'file_id="F42"'
           grep -F 'file.indexed' events | grep -Fq 'file_id="F42"'
       - run: cargo test --locked -p monotelemetry-postgres --test ingest -- --ignored
