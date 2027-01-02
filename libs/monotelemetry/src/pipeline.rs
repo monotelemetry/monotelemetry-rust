@@ -59,6 +59,9 @@ impl Dispatch for Outputs {
 }
 
 /// Routes events to one or more sinks with a common source. Clones share the same sinks.
+/// `Emitter::default()` creates an independent emitter with no source fields or sinks.
+/// It neither reads nor installs the process default.
+///
 /// Use `Scope::bind(emitter)` for a synchronous block, `work.bind(emitter)` for a task or
 /// `base.with(emitter)` for a snapshot. Pass `emitter.clone()` to reuse the same output later.
 ///

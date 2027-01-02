@@ -36,6 +36,8 @@ use monotelemetry::event::Value;
 use monotelemetry::suppress;
 
 /// A bounded background writer. Clones share the queue and its lifecycle.
+/// The worker suppresses MonoTelemetry events while running the write callback
+/// so a write cannot enqueue another event on the same thread.
 ///
 /// ```rust
 /// use monotelemetry_batch::Batch;

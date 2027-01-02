@@ -215,6 +215,16 @@ impl PartialEq for Context {
 
 impl Eq for Context {}
 
+/// Collects fields into a new context, skipping empty keys.
+///
+/// ```rust
+/// # use monotelemetry_core as monotelemetry;
+/// use monotelemetry::Context;
+///
+/// let context = Context::from_iter([("", "ignored"), ("file_id", "F42")]);
+/// assert_eq!(context.len(), 1);
+/// assert_eq!(context.get("file_id"), Some("F42"));
+/// ```
 impl<K, V> FromIterator<(K, V)> for Context
 where
     K: Into<Cow<'static, str>>,

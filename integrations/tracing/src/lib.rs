@@ -84,7 +84,11 @@ where
 
 /// Adds context fields to the completion event from the closing span.
 /// With `None`, the emitter is selected from the scope active at close.
-/// The callback runs only for accepted spans and leaves the active scope unchanged.
+/// The callback runs after the emitter accepts the name `"span"` and before
+/// event filters inspect the completed record. It leaves the active scope unchanged.
+///
+/// Register only one capture layer. The OpenTelemetry integration's
+/// `tracing_layer` and `tracing_layer_for` already capture events and span summaries.
 ///
 /// ```rust
 /// use tracing_subscriber::layer::SubscriberExt;

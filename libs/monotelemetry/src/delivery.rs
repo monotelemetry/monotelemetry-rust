@@ -21,6 +21,7 @@ use crate::Event;
 ///
 /// ```rust
 /// use std::sync::mpsc::SyncSender;
+/// use std::sync::mpsc::TrySendError;
 ///
 /// use monotelemetry::Event;
 /// use monotelemetry::Sink;
@@ -29,9 +30,12 @@ use crate::Event;
 ///
 /// impl Sink for Output {
 ///     fn emit(&self, event: Event) {
-///         if self.0.try_send(event).is_err() {
-///             eprintln!("Event queue unavailable");
-///         }
+///         let reason = match self.0.try_send(event) {
+///             Ok(()) => return,
+///             Err(TrySendError::Full(_)) => "queue full",
+///             Err(TrySendError::Disconnected(_)) => "queue closed",
+///         };
+///         monotelemetry::diagnostic("Output", reason, "dropped one event");
 ///     }
 /// }
 /// ```

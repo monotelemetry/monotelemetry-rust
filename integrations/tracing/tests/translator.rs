@@ -207,14 +207,19 @@ fn explicit_names_and_raw_targets_are_independent() {
 }
 
 #[test]
-fn close_hook_only_enriches_accepted_span_summaries() {
+fn close_hook_runs_after_name_filtering_and_before_event_filtering() {
     let events = Recorder::default();
-    let emitter = Emitter::builder().sink(events.clone()).build();
+    let emitter = Emitter::builder()
+        .sink(FilterSink::by_event(events.clone(), |event| {
+            event.name != "span" || event.context.get("operation") == Some("read")
+        }))
+        .build();
     let capture = monotelemetry_tracing::layer_with_close_hook(Some(emitter), |span, fields| {
         fields.insert("operation", span.metadata().name());
     });
     let _scope = Scope::bind(Context::current().with("job", "one"));
     with_default(registry().with(capture), || {
+        drop(tracing::info_span!("write"));
         let _guard = tracing::info_span!("read").entered();
         tracing::info!("reading");
     });

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Built-in outputs, event routing and buffered delivery.
+//! Terminal and JSON output, filtering and event transformation.
 
 use std::cell::Cell;
 use std::io;
