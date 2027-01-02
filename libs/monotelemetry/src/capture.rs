@@ -19,7 +19,6 @@ use monotelemetry_core::event::Text;
 use monotelemetry_core::event::Value;
 use serde::Serialize;
 use serde::Serializer;
-use serde::ser::Error as _;
 use serde::ser::SerializeMap;
 use serde::ser::SerializeSeq;
 use serde::ser::SerializeStruct;
@@ -49,19 +48,19 @@ pub fn capture<T: Serialize + ?Sized>(value: &T) -> Value {
 }
 
 #[derive(Debug)]
-struct CaptureError(String);
+struct CaptureError;
 
 impl fmt::Display for CaptureError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        f.write_str("could not serialize a field")
     }
 }
 
 impl std::error::Error for CaptureError {}
 
 impl serde::ser::Error for CaptureError {
-    fn custom<T: fmt::Display>(message: T) -> Self {
-        Self(message.to_string())
+    fn custom<T: fmt::Display>(_: T) -> Self {
+        Self
     }
 }
 
@@ -99,7 +98,7 @@ impl Serializer for Capture {
         if value < 0 {
             return i64::try_from(value)
                 .map(Value::from)
-                .map_err(CaptureError::custom);
+                .map_err(|_| CaptureError);
         }
         self.serialize_u128(value as u128)
     }
@@ -107,7 +106,7 @@ impl Serializer for Capture {
     fn serialize_u128(self, value: u128) -> Result<Value, CaptureError> {
         u64::try_from(value)
             .map(Value::from)
-            .map_err(CaptureError::custom)
+            .map_err(|_| CaptureError)
     }
 
     fn serialize_char(self, value: char) -> Result<Value, CaptureError> {
@@ -266,22 +265,19 @@ impl SerializeMap for Map {
     type Error = CaptureError;
 
     fn serialize_key<T: Serialize + ?Sized>(&mut self, key: &T) -> Result<(), CaptureError> {
-        let key = serde_json::to_value(key).map_err(CaptureError::custom)?;
+        let key = serde_json::to_value(key).map_err(|_| CaptureError)?;
         self.key = Some(match key {
             serde_json::Value::String(text) => Cow::Owned(text),
             serde_json::Value::Bool(true) => Cow::Borrowed("true"),
             serde_json::Value::Bool(false) => Cow::Borrowed("false"),
             serde_json::Value::Number(n) => Cow::Owned(n.to_string()),
-            _ => return Err(CaptureError::custom("invalid object key")),
+            _ => return Err(CaptureError),
         });
         Ok(())
     }
 
     fn serialize_value<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), CaptureError> {
-        let key = self
-            .key
-            .take()
-            .ok_or_else(|| CaptureError::custom("missing object key"))?;
+        let key = self.key.take().ok_or(CaptureError)?;
         self.fields.push((key, value.serialize(Capture)?));
         Ok(())
     }
@@ -311,9 +307,8 @@ impl SerializeStruct for Map {
                 .fields
                 .first()
                 .and_then(|(_, v)| v.as_str())
-                .ok_or_else(|| CaptureError::custom("invalid raw JSON"))?;
-            let raw: serde_json::Value =
-                serde_json::from_str(text).map_err(CaptureError::custom)?;
+                .ok_or(CaptureError)?;
+            let raw: serde_json::Value = serde_json::from_str(text).map_err(|_| CaptureError)?;
             if let serde_json::Value::Number(number) = raw {
                 if let Some(n) = number.as_u64() {
                     return Ok(n.into());
@@ -326,7 +321,7 @@ impl SerializeStruct for Map {
                 {
                     return Ok(n.into());
                 }
-                return Err(CaptureError::custom("number outside the event range"));
+                return Err(CaptureError);
             }
             return raw.serialize(Capture);
         }
