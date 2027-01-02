@@ -27,6 +27,7 @@ use axum::http::Uri;
 use axum::routing::post;
 use monotelemetry::Context as EventContext;
 use monotelemetry::Emitter;
+use monotelemetry::Scope;
 use monotelemetry::sink::MapSink;
 use monotelemetry_scopedb::ScopeDBSink;
 use monotelemetry_scopedb::scopedb_client::CatalogTable;
@@ -106,7 +107,7 @@ async fn sends_active_trace_ids_without_overwriting_explicit_context() {
         }))
         .build();
     {
-        let _emitter = emitter.bind();
+        let _emitter = Scope::bind(emitter.clone());
         let span = SpanContext::new(
             TraceId::from(42_u128),
             SpanId::from(7_u64),
@@ -117,12 +118,12 @@ async fn sends_active_trace_ids_without_overwriting_explicit_context() {
         let _guard = Context::new().with_remote_span_context(span).attach();
         monotelemetry::event!("comment.posted");
         {
-            let _scope = EventContext::current().with("trace_id", "own").bind();
+            let _scope = Scope::bind(EventContext::current().with("trace_id", "own"));
             monotelemetry::event!("comment.hidden");
         }
     }
     {
-        let _emitter = emitter.bind();
+        let _emitter = Scope::bind(emitter);
         monotelemetry::event!("comment.restored");
     }
     sink.shutdown().await;
@@ -149,8 +150,8 @@ async fn writes_typed_events_and_isolates_oversized_integers() {
         .sink(memory.clone())
         .build();
     {
-        let _emitter = emitter.bind();
-        let _scope = EventContext::current().with("post_id", "P42").bind();
+        let _emitter = Scope::bind(emitter);
+        let _scope = Scope::bind(EventContext::current().with("post_id", "P42"));
         monotelemetry::event!("comment.posted", count = 1, role = "owner");
         let stats = json!({"score": 0.125, "delta": -2, "ids": [7, u64::MAX]});
         monotelemetry::event!("comment.ranked", stats, id = u64::MAX, max = i64::MAX);
@@ -387,7 +388,7 @@ async fn bounds_pending_bytes_and_finishes_after_a_cancelled_shutdown() {
         .unwrap();
     let emitter = Emitter::builder().sink(sink.clone()).build();
     {
-        let _emitter = emitter.bind();
+        let _emitter = Scope::bind(emitter);
         monotelemetry::event!("timeout", data = "x".repeat(4 * 1024 * 1024));
         monotelemetry::event!("overflow", data = "x".repeat(4 * 1024 * 1024));
         monotelemetry::event!("too.large", data = "x".repeat(8 * 1024 * 1024));
@@ -432,7 +433,7 @@ async fn a_full_stream_keeps_queued_events_and_drops_the_newest() {
         .unwrap();
     let emitter = Emitter::builder().sink(sink.clone()).build();
     {
-        let _emitter = emitter.bind();
+        let _emitter = Scope::bind(emitter);
         for index in 0_u64..4096 {
             monotelemetry::event!("queued", index);
         }

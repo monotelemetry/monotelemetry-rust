@@ -303,7 +303,7 @@ impl Sink for Batch {
 
 fn run(
     rx: Receiver<Message>,
-    name: &str,
+    name: &'static str,
     state: Weak<State>,
     mut write: impl FnMut(&[Event]) -> io::Result<()>,
 ) {
@@ -360,8 +360,8 @@ fn run(
                 };
                 diagnostic(
                     name,
-                    format_args!("batch write failed ({reason})"),
-                    format_args!(" [batch size: {}]", rows.len()),
+                    "batch write failed",
+                    format_args!("{reason}, batch size: {}", rows.len()),
                 );
             }
             buffered = 0;

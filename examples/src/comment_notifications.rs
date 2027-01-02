@@ -33,7 +33,7 @@ async fn notify(State(notifications): State<Emitter>, Path(recipient_id): Path<S
     let task = async move {
         monotelemetry::event!("notification.sent", recipient_id);
     };
-    tokio::spawn(task.bind(&notifications).in_current_scope())
+    tokio::spawn(task.bind(notifications).in_current_scope())
         .await
         .unwrap();
 }

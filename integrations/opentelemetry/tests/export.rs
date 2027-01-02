@@ -52,7 +52,8 @@ fn capture(emit: impl FnOnce(&Scope)) -> Vec<SdkLogRecord> {
     let emitter = Emitter::builder()
         .sink(OpenTelemetrySink::new(provider))
         .build();
-    emit(&Scope::current().with(&emitter));
+    let scope = Scope::current().with(emitter);
+    emit(&scope);
     exporter
         .get_emitted_logs()
         .unwrap()
@@ -356,7 +357,7 @@ fn locations_preserve_drive_letters_and_skip_incomplete_coordinates() {
         let emitter = Emitter::builder()
             .source("component", "driver")
             .source("code_location", location);
-        let _emitter = emitter.sink(sink.clone()).build().bind();
+        let _emitter = Scope::bind(emitter.sink(sink.clone()).build());
         dispatch::prepare("query")
             .unwrap()
             .emit(|_, _| Body::default());
@@ -488,16 +489,18 @@ fn recorded_ids_take_precedence_without_mixing_spans() {
         }
         let _scope = ctx.enter();
         {
-            let _matching = Context::current()
-                .with("trace_id", active.trace_id())
-                .with("span_id", active.span_id())
-                .bind();
+            let _matching = Scope::bind(
+                Context::current()
+                    .with("trace_id", active.trace_id())
+                    .with("span_id", active.span_id()),
+            );
             monotelemetry::event!("matching.pair");
         }
-        let _other = Context::current()
-            .with("trace_id", "11".repeat(16))
-            .with("span_id", "22".repeat(8))
-            .bind();
+        let _other = Scope::bind(
+            Context::current()
+                .with("trace_id", "11".repeat(16))
+                .with("span_id", "22".repeat(8)),
+        );
         monotelemetry::event!("other", trace_flags = 3);
         monotelemetry::event!(
             "span",
@@ -757,7 +760,7 @@ fn rewritten_logs_only_export_the_remaining_error_field() {
         .with_scope(InstrumentationScope::builder("app").build());
     let app = Emitter::builder().sink(Filter(sink)).build();
     {
-        let _emitter = app.bind();
+        let _emitter = Scope::bind(app);
         let error = std::io::Error::other("offline");
         monotelemetry_log::Translator::default().log(
             &log::Record::builder()
@@ -823,14 +826,14 @@ fn span_context_fills_only_compatible_ids() {
     let provider = SdkTracerProvider::builder().build();
     let span = provider.tracer("app").start("job");
     let ids = span.span_context();
-    let _app = app.bind();
+    let _app = Scope::bind(app);
     let empty = Context::current();
     let trace = empty.clone().with("trace_id", ids.trace_id());
     let span_only = empty.clone().with("span_id", ids.span_id());
     let pair = trace.clone().with("span_id", ids.span_id());
     let _active = opentelemetry::Context::current_with_span(span).attach();
     for fields in [empty.clone(), trace, span_only, pair.clone()] {
-        let _scope = fields.bind();
+        let _scope = Scope::bind(fields);
         monotelemetry::event!("job.started");
         assert_eq!(output.take()[0].context, pair);
     }
@@ -839,7 +842,7 @@ fn span_context_fills_only_compatible_ids() {
         empty.clone().with("span_id", ""),
         pair.with("span_id", "other"),
     ] {
-        let _scope = fields.clone().bind();
+        let _scope = Scope::bind(fields.clone());
         monotelemetry::event!("job.started");
         assert_eq!(output.take()[0].context, fields);
     }
@@ -861,7 +864,7 @@ fn incoming_and_active_ids_follow_wrapper_order() {
         .sink(TraceIdSink::new(SpanContextSink::new(mtel.clone())))
         .sink(SpanContextSink::new(TraceIdSink::new(otel.clone())))
         .build();
-    let _guard = app.bind();
+    let _guard = Scope::bind(app);
     monotelemetry::event!("scheduled");
     let _scope = propagation::receive(&Scope::current(), |name| {
         (name == "traceparent").then_some(parent.as_bytes())
@@ -869,14 +872,14 @@ fn incoming_and_active_ids_follow_wrapper_order() {
     .enter();
     monotelemetry::event!("received");
     {
-        let _guard = Context::current().with("span_id", "other").bind();
+        let _guard = Scope::bind(Context::current().with("span_id", "other"));
         monotelemetry::event!("conflicting");
     }
     {
-        let _guard = Context::current().with("span_id", &id).bind();
+        let _guard = Scope::bind(Context::current().with("span_id", &id));
         monotelemetry::event!("matching");
     }
-    let _empty = Context::current().with("trace_id", "").bind();
+    let _empty = Scope::bind(Context::current().with("trace_id", ""));
     monotelemetry::event!("explicit");
     let pair = (Some(local.as_str()), Some(id.as_str()));
     let explicit = (Some(""), None);

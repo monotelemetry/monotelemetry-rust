@@ -46,7 +46,7 @@ fn delivers_on_interval_and_on_last_drop_without_a_runtime() {
             .sink(batch)
             .build();
         Scope::current()
-            .with(&emitter)
+            .with(emitter)
             .with(Context::current().with("user_id", "U7"))
     };
     {
@@ -155,7 +155,7 @@ async fn slow_writer_bounds_the_queue_and_drains_after_cancelled_shutdown() {
     monotelemetry::event!(emitter, "comment.posted");
     assert_eq!(received.recv_timeout(Duration::from_secs(5)).unwrap(), 1);
     {
-        let _emitter = emitter.bind();
+        let _emitter = Scope::bind(emitter);
         for i in 0..8193 {
             monotelemetry::event!("comment.indexed", i);
         }
@@ -206,8 +206,7 @@ async fn reports_rejections_and_write_errors_once_on_stderr() {
         let text = String::from_utf8(child.stderr).unwrap();
         assert_eq!(text.matches("test-writer dropped an oversized").count(), 1);
         assert_eq!(text.matches("test-writer batch write failed").count(), 1);
-        assert!(text.contains("timed out"));
-        assert!(text.contains("[batch size: 2]"));
+        assert!(text.contains("test-writer batch write failed (timed out, batch size: 2)"));
         assert!(text.contains("sink is closed"));
         assert!(text.contains("custom batch write failed"));
         assert!(!text.contains("private data"));
@@ -219,7 +218,12 @@ async fn reports_rejections_and_write_errors_once_on_stderr() {
             max_buffered_bytes: 4096,
             ..QueueConfig::default()
         },
-        |_| Err(io::ErrorKind::TimedOut.into()),
+        |rows| {
+            if rows.len() == 2 {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            Err(io::ErrorKind::ConnectionReset.into())
+        },
     )
     .unwrap();
     let app = Emitter::builder().sink(batch.clone()).build();

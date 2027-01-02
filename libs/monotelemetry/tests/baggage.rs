@@ -32,7 +32,7 @@ fn global_emitter_does_not_capture_the_installing_threads_context() {
     let app = Emitter::builder().sink(log.clone()).build();
     let request = read("user_id=U7;origin=edge;flag");
     {
-        let _guard = request.clone().bind();
+        let _guard = Scope::bind(request.clone());
         app.install().unwrap();
         assert_eq!(Context::current(), request);
         monotelemetry::event!("inside");
@@ -58,12 +58,12 @@ fn binding_fields_leaves_live_keys_and_emitters_independent() {
 
     let events = Recorder::default();
     let app = Emitter::builder().sink(events.clone()).build();
-    let _app = app.bind();
-    let _tenant = TENANT.value("outer").bind();
-    let inner = TENANT.value("inner").bind();
+    let _app = Scope::bind(app);
+    let _tenant = Scope::bind(TENANT.value("outer"));
+    let inner = Scope::bind(TENANT.value("inner"));
     let other = Emitter::default();
-    let route = other.bind();
-    let fields = Context::current().with("file_id", "F42").bind();
+    let route = Scope::bind(other);
+    let fields = Scope::bind(Context::current().with("file_id", "F42"));
     let saved: scopes::Scope = Scope::current();
     drop(inner);
     drop(route);

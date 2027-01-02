@@ -29,15 +29,15 @@ cargo add monotelemetry
 ```
 
 ```rust
-use monotelemetry::Context;
+use monotelemetry::{Context, Scope};
 use monotelemetry::sink::TerminalSink;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     monotelemetry::init("uploads", TerminalSink::new())?;
-    let _file = Context::current()
+    let file = Context::current()
         .with("project_id", "P7")
-        .with("file_id", "F42")
-        .bind();
+        .with("file_id", "F42");
+    let _guard = Scope::bind(file);
 
     monotelemetry::event!("file.uploaded", size_bytes = 4096);
     monotelemetry::event!("file.indexed", pages = 3);
@@ -53,7 +53,7 @@ Run `cargo run`. Both lines in the terminal should include `project_id="P7"` and
 
 ## Carry IDs into a task
 
-A direct `.await` keeps the current scope. When spawning a Tokio task, capture the caller’s scope with `.in_current_scope()`. Use `.bind(file)` to replace only the IDs, `.bind(&emitter)` to select an output, or `.in_scope(snapshot)` to run with all the captured bindings. Drop synchronous guards before awaiting.
+A direct `.await` keeps the current scope. When spawning a Tokio task, capture the caller’s scope with `.in_current_scope()`. Use `.bind(file)` to replace only the IDs, `.bind(emitter)` to select an output, or `.in_scope(snapshot)` to run with all the captured bindings. Use `.bind(emitter.clone())` to keep using the same emitter elsewhere. Drop synchronous guards before awaiting.
 
 Add Tokio and replace `src/main.rs` with this example.
 

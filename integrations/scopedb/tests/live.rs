@@ -48,7 +48,7 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
     let run_id = Timestamp::now().as_nanosecond().to_string();
     let producer = emitter("comments");
     let indexer = emitter("indexer");
-    let comments = Scope::current().with(&producer).with(
+    let comments = Scope::current().with(producer).with(
         Context::current()
             .with("run_id", &run_id)
             .with("post_id", "P42")
@@ -68,7 +68,7 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
     }
     sink.flush().await;
     let outgoing = propagation::inject(&comments, |_| None);
-    let incoming = propagation::receive(&Scope::current().with(&indexer), |name| {
+    let incoming = propagation::receive(&Scope::current().with(indexer), |name| {
         outgoing
             .iter()
             .filter(move |(k, _)| *k == name)

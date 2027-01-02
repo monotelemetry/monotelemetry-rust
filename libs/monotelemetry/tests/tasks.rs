@@ -36,7 +36,7 @@ fn entered_scopes_restore_the_live_parent_after_early_exit() {
     }
 
     let events = Recorder::default();
-    let root = Scope::current().with(&Emitter::builder().sink(events.clone()).build());
+    let root = Scope::current().with(Emitter::builder().sink(events.clone()).build());
     let _guard = root.enter();
     let outer = root
         .with(Context::from(&root).with("comment_id", "C1"))
@@ -84,7 +84,7 @@ async fn in_scope_captures_at_binding_even_when_spawned_elsewhere() {
         .sink(events.clone())
         .build();
     let scope = Scope::current()
-        .with(&service)
+        .with(service.clone())
         .with(Context::current().with("comment_id", "C9"));
     let task = async {
         tokio::task::yield_now().await;
@@ -99,7 +99,7 @@ async fn in_scope_captures_at_binding_even_when_spawned_elsewhere() {
         task.in_current_scope()
     };
     let other = Scope::current()
-        .with(&service)
+        .with(service)
         .with(Context::current().with("comment_id", "C10"));
     async {
         tokio::spawn(child).await.unwrap();
@@ -123,7 +123,7 @@ async fn local_tasks_keep_independent_scopes_on_one_thread() {
             let mut tasks = Vec::new();
             for id in ["U7", "U2"] {
                 let value = Rc::new(id);
-                let _scope = Context::current().with("user_id", id).bind();
+                let _scope = Scope::bind(Context::current().with("user_id", id));
                 let task = async move {
                     tokio::task::yield_now().await;
                     assert_eq!(Context::current().get("user_id"), Some(*value));
@@ -187,7 +187,7 @@ async fn streams_restore_the_consumer_scope_on_pending_items_and_drop() {
     }
 
     let events = Recorder::default();
-    let scope = Scope::current().with(&Emitter::builder().sink(events.clone()).build());
+    let scope = Scope::current().with(Emitter::builder().sink(events.clone()).build());
     let mut chunks = {
         let _scope = scope
             .with(Context::from(&scope).with("request_id", "R1"))
@@ -217,14 +217,17 @@ async fn the_innermost_emitter_handles_the_task_and_its_callers_route_is_restore
     let audit = Emitter::builder().sink(audit_records.clone()).build();
     let app = Emitter::builder().sink(app_records.clone()).build();
     let file = Context::current().with("file_id", "F42");
-    let base = Scope::new().with(&audit).with(&app).with(file);
+    let base = Scope::new()
+        .with(audit.clone())
+        .with(app.clone())
+        .with(file);
     async {
         async {
             tokio::task::yield_now().await;
             monotelemetry::event!("file.checked");
         }
-        .bind(&audit)
-        .bind(&app)
+        .bind(audit)
+        .bind(app)
         .await;
         monotelemetry::event!("file.saved");
     }

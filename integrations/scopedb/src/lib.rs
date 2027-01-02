@@ -269,7 +269,7 @@ impl ScopeDBSinkBuilder {
                     _ => "could not confirm the batch write",
                 };
                 if let Some(status) = failure.error.http_status() {
-                    diagnostic("ScopeDB", format_args!("{reason} (HTTP {status})"), "");
+                    diagnostic("ScopeDB", reason, format_args!("HTTP {status}"));
                 } else {
                     diagnostic("ScopeDB", reason, "");
                 }

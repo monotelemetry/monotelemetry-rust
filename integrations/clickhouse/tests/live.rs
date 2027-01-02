@@ -68,7 +68,7 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
         .sink(memory.clone())
         .sink(sink.clone())
         .build();
-    let scope = Scope::current().with(&emitter).with(
+    let scope = Scope::current().with(emitter).with(
         Context::current()
             .with("run_id", &run_id)
             .with("user_id", "U7"),

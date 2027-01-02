@@ -15,6 +15,7 @@
 use std::time::Instant;
 
 use monotelemetry::Emitter;
+use monotelemetry::Scope;
 use monotelemetry::event;
 use monotelemetry::sink::FilterSink;
 use monotelemetry::sink::TerminalSink;
@@ -40,7 +41,7 @@ fn main() {
     let query = monotelemetry::Context::current()
         .with("tenant_id", "acme")
         .with("query_id", "q42");
-    let _guard = query.bind();
+    let _guard = Scope::bind(query);
     let started = Instant::now();
     event!("query.started", route = "/queries/{id}");
     event!("query.plan", plan = format_args!("scan {}", 7));

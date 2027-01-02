@@ -9,13 +9,13 @@ cargo add monotelemetry monotelemetry-tracing tracing
 ```
 
 ```rust
-use monotelemetry::Context;
+use monotelemetry::{Context, Scope};
 use monotelemetry::sink::TerminalSink;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     monotelemetry::init("uploads", TerminalSink::new())?;
     monotelemetry_tracing::install()?;
-    let _file = Context::current().with("file_id", "F42").bind();
+    let _file = Scope::bind(Context::current().with("file_id", "F42"));
     tracing::info!(size_bytes = 4096, "upload accepted");
     Ok(())
 }

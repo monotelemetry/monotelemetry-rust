@@ -8,6 +8,7 @@ cargo add tokio --features macros,rt
 ```
 
 ```rust
+use monotelemetry::{Context, Scope};
 use monotelemetry_duckdb::{duckdb::Connection, DuckDBSink};
 
 #[tokio::main(flavor = "current_thread")]
@@ -20,10 +21,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     monotelemetry::init("uploads", sink.clone())?;
     {
-        let _file = monotelemetry::Context::current()
+        let file = Context::current()
             .with("project_id", "P7")
-            .with("file_id", "F42")
-            .bind();
+            .with("file_id", "F42");
+        let _guard = Scope::bind(file);
         monotelemetry::event!("file.uploaded", size_bytes = 4096);
         monotelemetry::event!("file.indexed", pages = 3);
     }

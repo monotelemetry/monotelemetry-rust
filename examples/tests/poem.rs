@@ -61,7 +61,7 @@ async fn reqwest_propagates_to_selected_poem_routes() {
     .with(propagation_poem::server())
     .around(move |inner, request| {
         let local = Scope::current()
-            .with(&app)
+            .with(app.clone())
             .with(Context::current().with("workspace_id", "local"));
         async move { inner.call(request).await }.in_scope(local)
     });
@@ -199,7 +199,7 @@ async fn poem_scopes_stream_polling_and_cancellation() {
     let request = Request::builder()
         .header("baggage", "file_id=F42,other=shared")
         .finish();
-    let response = route.call(request).bind(&app).await.unwrap();
+    let response = route.call(request).bind(app).await.unwrap();
     let mut stream = response.into_body().into_bytes_stream();
     assert_eq!(stream.next().await.unwrap().unwrap(), "first");
     drop(stream);

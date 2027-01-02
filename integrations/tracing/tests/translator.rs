@@ -19,6 +19,7 @@ use std::time::SystemTime;
 
 use monotelemetry::Context;
 use monotelemetry::Emitter;
+use monotelemetry::Scope;
 use monotelemetry::sink::FilterSink;
 use monotelemetry::suppress;
 use monotelemetry_test::Recorder;
@@ -45,7 +46,7 @@ fn sinks_can_exclude_specific_levels_without_losing_unleveled_events() {
         .build();
     let subscriber = registry().with(monotelemetry_tracing::layer());
     with_default(subscriber, || {
-        let _emitter = emitter.bind();
+        let _emitter = Scope::bind(emitter);
         tracing::trace!("trace");
         tracing::debug!("debug");
         tracing::info!("info");
@@ -130,7 +131,7 @@ fn the_translator_does_not_filter_sibling_layers() {
         request.record("request_id", "r1");
         record();
         {
-            let _emitter = emitter.bind();
+            let _emitter = Scope::bind(emitter.clone());
             let _request = request.enter();
             let session = tracing::info_span!("session", user_id = tracing::field::Empty);
             session.record("user_id", 42);
@@ -170,7 +171,7 @@ fn explicit_names_and_raw_targets_are_independent() {
     let emitter = Emitter::builder().sink(memory.clone()).build();
     let subscriber = registry().with(monotelemetry_tracing::layer());
     with_default(subscriber, || {
-        let _emitter = emitter.bind();
+        let _emitter = Scope::bind(emitter);
         tracing::info!(target: "sqlx::pool", "ready");
         tracing::info!(name: "acquire", target: "sqlx::pool", duration_ms = 12);
         tracing::info!(name: "sqlx::pool::release", target: "sqlx::pool", "released");
@@ -211,8 +212,8 @@ fn nested_span_fields_stay_on_their_own_completion_events() {
     let emitter = Emitter::builder().sink(memory.clone()).build();
     let subscriber = registry().with(monotelemetry_tracing::layer());
     with_default(subscriber, || {
-        let _emitter = emitter.bind();
-        let _scope = Context::current().with("file_id", "F42").bind();
+        let _emitter = Scope::bind(emitter);
+        let _scope = Scope::bind(Context::current().with("file_id", "F42"));
         let _request = tracing::info_span!(
             "request",
             request_id = "r1",
@@ -268,7 +269,7 @@ fn explicit_span_kind_and_status_survive_capture() {
     let memory = Recorder::default();
     let emitter = Emitter::builder().sink(memory.clone()).build();
     with_default(registry().with(monotelemetry_tracing::layer()), || {
-        let _scope = emitter.bind();
+        let _scope = Scope::bind(emitter);
         let span = tracing::info_span!(
             "db.query",
             otel.kind = "client",
@@ -306,8 +307,8 @@ fn entering_a_span_does_not_restore_its_creation_scope() {
     };
     with_default(registry().with(monotelemetry_tracing::layer()), || {
         let request = {
-            let _emitter = emitter.bind();
-            let _scope = Context::current().with("request_id", "R1").bind();
+            let _emitter = Scope::bind(emitter.clone());
+            let _scope = Scope::bind(Context::current().with("request_id", "R1"));
             tracing::info_span!("request")
         };
         {
@@ -316,11 +317,11 @@ fn entering_a_span_does_not_restore_its_creation_scope() {
             tracing::warn!("unbound");
             assert_eq!(Context::current().get("request_id"), None);
         }
-        let _emitter = emitter.bind();
-        let _scope = Context::current().with("request_id", "R2").bind();
+        let _emitter = Scope::bind(emitter);
+        let _scope = Scope::bind(Context::current().with("request_id", "R2"));
         let filtered = tracing::info_span!("filtered");
         {
-            let _disabled = Emitter::default().bind();
+            let _disabled = Scope::bind(Emitter::default());
             drop(filtered);
         }
         request.in_scope(|| tracing::info!("local"));
@@ -345,8 +346,8 @@ fn tracing_keeps_the_application_span_id() {
     let emitter = Emitter::builder().sink(memory.clone()).build();
     let subscriber = registry().with(monotelemetry_tracing::layer());
     with_default(subscriber, || {
-        let _emitter = emitter.bind();
-        let _scope = Context::current().with("span_id", "local").bind();
+        let _emitter = Scope::bind(emitter);
+        let _scope = Scope::bind(Context::current().with("span_id", "local"));
         let _request = tracing::info_span!("request").entered();
         tracing::warn!("missing");
     });
@@ -367,12 +368,12 @@ fn span_fields_survive_creation_and_updates_under_a_log_only_emitter() {
     let subscriber = registry().with(monotelemetry_tracing::layer().with_filter(LevelFilter::INFO));
     with_default(subscriber, || {
         let span = {
-            let _logs = logs.bind();
+            let _logs = Scope::bind(logs);
             let span = tracing::info_span!("checkout", order = "A", keep = "yes");
             span.record("order", "B");
             span
         };
-        let _emitter = emitter.bind();
+        let _emitter = Scope::bind(emitter);
         let _enter = span.entered();
         drop(tracing::debug_span!("excluded"));
         tracing::info!(target: "shop::orders", "finished");
@@ -396,8 +397,8 @@ fn logs_and_span_summaries_use_the_scope_active_at_emission() {
     let other = Emitter::builder().sink(worker.clone()).build();
     with_default(registry().with(monotelemetry_tracing::layer()), || {
         let request = {
-            let _emitter = emitter.bind();
-            let _scope = Context::current().with("request_id", "R1").bind();
+            let _emitter = Scope::bind(emitter);
+            let _scope = Scope::bind(Context::current().with("request_id", "R1"));
             tracing::info_span!(
                 "request",
                 count = 1,
@@ -405,9 +406,9 @@ fn logs_and_span_summaries_use_the_scope_active_at_emission() {
                 otel.name = "read"
             )
         };
-        let _worker = other.bind();
+        let _worker = Scope::bind(other);
         tracing::info!(parent: &request, "explicit");
-        let _fields = Context::current().with("step", "parse").bind();
+        let _fields = Scope::bind(Context::current().with("step", "parse"));
         let request = request.entered();
         request.record("count", 2);
         tracing::info!("inside");

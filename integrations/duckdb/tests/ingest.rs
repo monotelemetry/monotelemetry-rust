@@ -19,6 +19,7 @@ use std::sync::atomic::Ordering;
 use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::Event;
+use monotelemetry::Scope;
 use monotelemetry::Sink;
 use monotelemetry::event::Body;
 use monotelemetry::event::capture;
@@ -109,7 +110,7 @@ async fn rolls_back_the_whole_batch_and_accepts_later_events() {
     let sink = DuckDBSink::new(db.try_clone().unwrap(), "events").unwrap();
     let emitter = Emitter::builder().sink(sink.clone()).build();
     {
-        let _emitter = emitter.bind();
+        let _emitter = Scope::bind(emitter.clone());
         monotelemetry::event!("first");
         monotelemetry::event!("duplicate");
         monotelemetry::event!("duplicate");

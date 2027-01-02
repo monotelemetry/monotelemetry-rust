@@ -226,11 +226,7 @@ impl<W: io::Write + Send + 'static> JsonSink<W> {
         suppress(|| {
             let mut writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
             if let Err(error) = writer.flush() {
-                diagnostic(
-                    "JsonSink",
-                    "flush failed",
-                    format_args!(" ({})", error.kind()),
-                );
+                diagnostic("JsonSink", "flush failed", error.kind());
             }
         });
     }
@@ -251,11 +247,7 @@ impl<W: io::Write + Send + 'static> Sink for JsonSink<W> {
             suppress(|| {
                 let mut writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
                 if let Err(error) = writer.write_all(line) {
-                    diagnostic(
-                        "JsonSink",
-                        "write failed",
-                        format_args!(" ({})", error.kind()),
-                    );
+                    diagnostic("JsonSink", "write failed", error.kind());
                 }
             });
         });

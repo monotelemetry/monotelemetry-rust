@@ -104,7 +104,7 @@ async fn postgres_round_trip() {
         .sink(sink.clone())
         .build();
     let scope = Scope::current()
-        .with(&emitter)
+        .with(emitter)
         .with(Context::current().with("user_id", "U7"));
     {
         let _scope = scope.enter();

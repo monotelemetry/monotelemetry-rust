@@ -15,6 +15,7 @@
 use jiff::Timestamp;
 use monotelemetry::Context;
 use monotelemetry::Emitter;
+use monotelemetry::Scope;
 use serde_json::Value;
 use serde_json::json;
 use ureq::http::HeaderValue;
@@ -83,8 +84,8 @@ async fn round_trip(
         .build();
     let key = Timestamp::now().as_nanosecond().to_string();
     {
-        let _emitter = app.bind();
-        let _scope = Context::current().with("request_id", &key).bind();
+        let _emitter = Scope::bind(app);
+        let _scope = Scope::bind(Context::current().with("request_id", &key));
         monotelemetry::event!("comment.posted", data = ("中文", true, 42));
         monotelemetry::event!("oversized", payload = "x".repeat(10_000_000));
         monotelemetry::event!("comment.indexed", data = ("中文", true, 42));

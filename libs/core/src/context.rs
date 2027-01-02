@@ -18,12 +18,12 @@ use std::fmt;
 use baggage::Baggage;
 use scopes::Binding;
 use scopes::Scope;
-use scopes::ScopeGuard;
 use serde::Serialize;
 
 /// Shared string fields that related events inherit. A field added here can also travel to other
-/// services through installed middleware. Use `work.bind(context)` to replace only the
-/// shared fields while polling, or `base.with(context)` to derive a new scope snapshot.
+/// services through installed middleware. Use `Scope::bind(context)` for a synchronous block,
+/// `work.bind(context)` for a task or `base.with(context)` for a snapshot. Each replaces only
+/// the shared fields, keeping the emitter and other bindings intact.
 ///
 /// ```rust
 /// # use monotelemetry_core::Context;
@@ -44,28 +44,12 @@ impl Context {
     /// ```rust
     /// # use monotelemetry_core as monotelemetry;
     /// use monotelemetry::Context;
-    /// let _file = Context::current().with("file_id", "F42").bind();
+    /// use monotelemetry::Scope;
+    /// let _file = Scope::bind(Context::current().with("file_id", "F42"));
     /// assert_eq!(Context::current().get("file_id"), Some("F42"));
     /// ```
     pub fn current() -> Self {
         Self(Baggage::current())
-    }
-
-    /// Replaces the shared fields until the guard drops. The local emitter and other scope bindings
-    /// stay independent. Drop the guard before awaiting.
-    ///
-    /// ```rust
-    /// # use monotelemetry_core as monotelemetry;
-    /// use monotelemetry::Context;
-    /// let _project = Context::current().with("project_id", "P7").bind();
-    /// {
-    ///     let _file = Context::current().with("file_id", "F42").bind();
-    ///     assert_eq!(Context::current().get("project_id"), Some("P7"));
-    /// }
-    /// assert_eq!(Context::current().get("file_id"), None);
-    /// ```
-    pub fn bind(self) -> ScopeGuard {
-        Binding::from(self).bind()
     }
 
     /// Adds or replaces a field using its `Display` representation. Empty keys are ignored.

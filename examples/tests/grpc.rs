@@ -101,7 +101,7 @@ async fn grpc_isolates_concurrent_calls_and_reuses_the_channel() {
             .sink(output.clone())
             .build();
         Scope::current()
-            .with(&emitter)
+            .with(emitter)
             .with(Context::current().with("tenant_id", "local"))
     };
     let server_layer = tower::layer::layer_fn(move |routes: tonic::service::Routes| {

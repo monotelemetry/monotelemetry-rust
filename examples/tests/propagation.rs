@@ -122,14 +122,14 @@ async fn request_scope_carries_baggage_properties_and_trace_separately() {
         .sink(TraceIdSink::new(mapped.clone()))
         .build();
     let request = receive(
-        Scope::current().with(&app),
+        Scope::current().with(app),
         &[b"post_id=P42;flag,trace_id=custom,traceparent=local"],
     )
     .await;
     let task = {
         let _guard = request.enter();
         assert_eq!(Context::current().get("post_id"), Some("P42"));
-        let _user = Context::current().with("user_id", "U7").bind();
+        let _user = Scope::bind(Context::current().with("user_id", "U7"));
         async {
             monotelemetry::event!("comment.posted");
             let mut request = Request::new(());
@@ -168,7 +168,7 @@ fn trace_id_sink_reads_the_scope_saved_at_prepare() {
     let app = Emitter::builder()
         .sink(TraceIdSink::new(output.clone()))
         .build();
-    let base = Scope::current().with(&app);
+    let base = Scope::current().with(app);
     let other = PARENT.replace("4bf9", "cccc");
     let remote = Protocols::default().receive(&base, |name| {
         (name == "traceparent").then_some(other.as_bytes())
@@ -188,7 +188,7 @@ fn trace_id_sink_reads_the_scope_saved_at_prepare() {
         monotelemetry::event!("local");
     }
     {
-        let _inner = Context::current().with("trace_id", "").bind();
+        let _inner = Scope::bind(Context::current().with("trace_id", ""));
         monotelemetry::event!("explicit");
     }
     monotelemetry::event!("current");
@@ -213,7 +213,7 @@ async fn cancellation_runs_cleanup_in_the_original_scope() {
         .build();
     let inner = Protocols::default().receive(
         &Scope::current()
-            .with(&app)
+            .with(app)
             .with(Context::current().with("id", "inner")),
         |name| (name == "traceparent").then_some(PARENT.as_bytes()),
     );
@@ -229,7 +229,7 @@ async fn cancellation_runs_cleanup_in_the_original_scope() {
         Poll::Ready(())
     })
     .await;
-    let _outer = Context::current().with("id", "outer").bind();
+    let _outer = Scope::bind(Context::current().with("id", "outer"));
     drop(child);
     let events = output.take();
     assert_eq!(events[0].context.get("id"), Some("inner"));
@@ -245,20 +245,20 @@ async fn captured_and_ambient_routes_are_independent() {
     let b = Emitter::builder()
         .sink(TraceIdSink::new(right.clone()))
         .build();
-    let saved = receive(Scope::current().with(&a), &[b"project_id=P7"]).await;
-    let _another = Context::current().with("project_id", "other").bind();
+    let saved = receive(Scope::current().with(a), &[b"project_id=P7"]).await;
+    let _another = Scope::bind(Context::current().with("project_id", "other"));
     assert_eq!(
-        Context::from(&Scope::current().with(&b)).get("project_id"),
+        Context::from(&Scope::current().with(b.clone())).get("project_id"),
         Some("other")
     );
     let routed = {
         let _guard = saved.enter();
         let child = Scope::current()
-            .with(&b)
+            .with(b.clone())
             .with(Context::current().with("file_id", "F42"));
         assert_eq!(Context::from(&child).get("project_id"), Some("P7"));
         {
-            let _b = b.bind();
+            let _b = Scope::bind(b.clone());
             monotelemetry::event!("bound");
         }
         monotelemetry::event!(b, "explicit");

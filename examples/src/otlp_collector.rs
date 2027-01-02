@@ -158,7 +158,7 @@ async fn main() {
     );
     let memory = Recorder::default();
     let outputs: Vec<Box<dyn Sink>> = vec![Box::new(export), Box::new(memory.clone())];
-    let request = Scope::current().with(&emitter.sink(TraceIdSink::new(outputs)).build());
+    let request = Scope::current().with(emitter.sink(TraceIdSink::new(outputs)).build());
     monotelemetry_log::install().unwrap();
     monotelemetry_tracing::install().unwrap();
 

@@ -22,6 +22,7 @@ use actix_web::dev::Service;
 use actix_web::web;
 use monotelemetry::Context;
 use monotelemetry::Emitter;
+use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
 use monotelemetry::event;
 use monotelemetry_tracecontext::TraceIdSink;
@@ -53,11 +54,12 @@ async fn concurrent_actix_requests_reach_the_otlp_receiver() {
         App::new()
             .wrap(propagation_actix::server())
             .wrap_fn(move |request, service| {
-                let _emitter = emitter.bind();
-                let _fields = Context::current()
-                    .with("tenant_id", "verified")
-                    .with("service", "context")
-                    .bind();
+                let _emitter = Scope::bind(emitter.clone());
+                let _fields = Scope::bind(
+                    Context::current()
+                        .with("tenant_id", "verified")
+                        .with("service", "context"),
+                );
                 service.call(request)
             })
             .route(
@@ -210,7 +212,9 @@ async fn streaming_and_cancelled_responses_keep_the_request_scope() {
             .insert_header(("baggage", format!("user_id={user}")))
             .insert_header(("traceparent", parent))
             .to_request();
-        let response = test::call_service(&app, request).bind(&emitter).await;
+        let response = test::call_service(&app, request)
+            .bind(emitter.clone())
+            .await;
         if user == "U7" {
             assert_eq!(test::read_body(response).await, "onetwo");
         } else {

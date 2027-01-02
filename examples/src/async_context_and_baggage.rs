@@ -39,9 +39,9 @@ async fn main() {
     let request = Context::current()
         .with("query_id", "q42")
         .with("session_id", "s7");
-    execute(Scope::new().with(&worker))
+    execute(Scope::new().with(worker))
         .bind(request)
-        .bind(&gateway)
+        .bind(gateway)
         .await;
 
     let events = output.take();
@@ -77,7 +77,7 @@ async fn execute(worker: Scope) {
 
 async fn read_partition() {
     tokio::task::yield_now().await;
-    let _partition = Context::current().with("partition_id", "scan-7").bind();
+    let _partition = Scope::bind(Context::current().with("partition_id", "scan-7"));
     let rows = 1024;
     let read_bytes = 8192;
     monotelemetry::event!("partition.read", rows, read_bytes);

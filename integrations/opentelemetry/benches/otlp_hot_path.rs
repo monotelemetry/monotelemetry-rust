@@ -52,7 +52,7 @@ fn bench_concurrent_producers(threads: usize, iters: usize) {
     let emitter = Emitter::builder()
         .sink(OpenTelemetrySink::new(provider.clone()).with_scope(scope))
         .build();
-    let request = Scope::current().with(&emitter).with(
+    let request = Scope::current().with(emitter).with(
         Context::current()
             .with("tenant_id", "acme")
             .with("request_id", "req-bench-1")

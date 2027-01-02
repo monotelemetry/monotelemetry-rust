@@ -80,7 +80,7 @@ async fn writes_typed_rows_with_credentials_only_in_headers() {
         .sink(sink.clone())
         .build();
     let scope = Scope::current()
-        .with(&emitter)
+        .with(emitter)
         .with(Context::current().with("user_id", "U7"));
     {
         let _scope = scope.enter();

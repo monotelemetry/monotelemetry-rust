@@ -172,8 +172,8 @@ async fn inbound_requests_preserve_local_ids_and_bindings_and_replace_the_trace(
     let events = Recorder::default();
     let emitter = Emitter::builder().sink(events.clone()).build();
     let outer = {
-        let _tenant = TENANT.value("current").bind();
-        let _emitter = emitter.bind();
+        let _tenant = Scope::bind(TENANT.value("current"));
+        let _emitter = Scope::bind(emitter);
         Protocols::default().receive(
             &Scope::current().with(Context::current().with("user", "outer")),
             |name| (name == "traceparent").then_some(PARENT.as_bytes()),

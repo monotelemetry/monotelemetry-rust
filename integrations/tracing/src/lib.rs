@@ -23,11 +23,13 @@ use std::time::Instant;
 
 use monotelemetry::Context;
 use monotelemetry::Emitter;
+use monotelemetry::Scope;
 use monotelemetry::event::Body;
 use monotelemetry::event::Source;
 use monotelemetry::event::Text;
 use monotelemetry::event::Value;
 use monotelemetry::event::capture;
+use monotelemetry::scope::Binding;
 use monotelemetry::suppress;
 use monotelemetry_core::dispatch::prepare;
 use tracing_core::Dispatch;
@@ -78,7 +80,7 @@ where
     S: Subscriber + for<'a> LookupSpan<'a> + 'static,
 {
     TranslationLayer {
-        emitter: Some(emitter),
+        emitter: Some(emitter.into()),
         ..Default::default()
     }
     .filtered()
@@ -105,7 +107,7 @@ where
     S: Subscriber + for<'a> LookupSpan<'a> + 'static,
 {
     TranslationLayer {
-        emitter,
+        emitter: emitter.map(Binding::from),
         enrich: Some(Box::new(enrich)),
         dispatch: OnceLock::new(),
     }
@@ -127,11 +129,11 @@ pub fn install() -> Result<(), SetGlobalDefaultError> {
     tracing_core::dispatcher::set_global_default(Dispatch::new(subscriber))
 }
 
-fn enabled(meta: &Metadata<'_>, emitter: Option<&Emitter>) -> bool {
+fn enabled(meta: &Metadata<'_>, emitter: Option<&Binding>) -> bool {
     if meta.is_span() {
         return true;
     }
-    let _emitter = emitter.map(Emitter::bind);
+    let _emitter = emitter.cloned().map(Scope::bind);
     prepare(event_name(meta)).is_some()
 }
 
@@ -268,7 +270,7 @@ type Enrich = dyn Fn(&span::Id, &Dispatch, &mut Context) + Send + Sync;
 
 #[derive(Default)]
 struct TranslationLayer {
-    emitter: Option<Emitter>,
+    emitter: Option<Binding>,
     enrich: Option<Box<Enrich>>,
     dispatch: OnceLock<WeakDispatch>,
 }
@@ -329,7 +331,7 @@ where
             };
             (fields, active.started)
         };
-        let _emitter = self.emitter.as_ref().map(Emitter::bind);
+        let _emitter = self.emitter.clone().map(Scope::bind);
         let Some(pending) = prepare("span") else {
             return;
         };
@@ -357,7 +359,7 @@ where
     }
 
     fn on_event(&self, event: &tracing_core::Event<'_>, _: layer::Context<'_, S>) {
-        let _emitter = self.emitter.as_ref().map(Emitter::bind);
+        let _emitter = self.emitter.clone().map(Scope::bind);
         let normalized = event.normalized_metadata();
         let meta = normalized.as_ref().unwrap_or_else(|| event.metadata());
         let Some(pending) = prepare(event_name(meta)) else {
