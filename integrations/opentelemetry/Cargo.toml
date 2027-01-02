@@ -14,7 +14,7 @@
 
 [package]
 name = "monotelemetry-opentelemetry"
-version = "0.0.3"
+version = "0.1.0"
 
 description = "Export MonoTelemetry events as OpenTelemetry log records and correlate tracing spans."
 documentation = "https://docs.rs/monotelemetry-opentelemetry"

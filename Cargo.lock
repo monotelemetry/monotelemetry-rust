@@ -639,8 +639,8 @@ dependencies = [
 
 [[package]]
 name = "baggage"
-version = "0.0.4"
-source = "git+https://github.com/monotelemetry/baggage?rev=1abeb0581c1520270e28c49ba7cf788b3844cb2d#1abeb0581c1520270e28c49ba7cf788b3844cb2d"
+version = "0.1.0"
+source = "git+https://github.com/monotelemetry/baggage?rev=e5e31dee99e98a70e99e17f48ecbb44c2097afe0#e5e31dee99e98a70e99e17f48ecbb44c2097afe0"
 dependencies = [
  "scopes",
  "serde",
@@ -2415,7 +2415,7 @@ dependencies = [
 
 [[package]]
 name = "monotelemetry"
-version = "0.0.3"
+version = "0.1.0"
 dependencies = [
  "async-trait",
  "baggage",
@@ -2434,7 +2434,7 @@ dependencies = [
 
 [[package]]
 name = "monotelemetry-batch"
-version = "0.0.3"
+version = "0.1.0"
 dependencies = [
  "flume",
  "monotelemetry",
@@ -2443,7 +2443,7 @@ dependencies = [
 
 [[package]]
 name = "monotelemetry-bigquery"
-version = "0.0.3"
+version = "0.1.0"
 dependencies = [
  "flume",
  "gcp_auth",
@@ -2458,7 +2458,7 @@ dependencies = [
 
 [[package]]
 name = "monotelemetry-clickhouse"
-version = "0.0.3"
+version = "0.1.0"
 dependencies = [
  "axum",
  "clickhouse",
@@ -2473,7 +2473,7 @@ dependencies = [
 
 [[package]]
 name = "monotelemetry-core"
-version = "0.0.3"
+version = "0.1.0"
 dependencies = [
  "baggage",
  "monotelemetry-value",
@@ -2485,7 +2485,7 @@ dependencies = [
 
 [[package]]
 name = "monotelemetry-duckdb"
-version = "0.0.3"
+version = "0.1.0"
 dependencies = [
  "duckdb",
  "flume",
@@ -2498,7 +2498,7 @@ dependencies = [
 
 [[package]]
 name = "monotelemetry-log"
-version = "0.0.3"
+version = "0.1.0"
 dependencies = [
  "log",
  "monotelemetry",
@@ -2508,7 +2508,7 @@ dependencies = [
 
 [[package]]
 name = "monotelemetry-macros"
-version = "0.0.3"
+version = "0.1.0"
 dependencies = [
  "monotelemetry",
  "proc-macro-crate",
@@ -2519,7 +2519,7 @@ dependencies = [
 
 [[package]]
 name = "monotelemetry-opentelemetry"
-version = "0.0.3"
+version = "0.1.0"
 dependencies = [
  "log",
  "monotelemetry",
@@ -2543,7 +2543,7 @@ dependencies = [
 
 [[package]]
 name = "monotelemetry-postgres"
-version = "0.0.3"
+version = "0.1.0"
 dependencies = [
  "jiff",
  "monotelemetry",
@@ -2555,7 +2555,7 @@ dependencies = [
 
 [[package]]
 name = "monotelemetry-scopedb"
-version = "0.0.3"
+version = "0.1.0"
 dependencies = [
  "axum",
  "baggage",
@@ -2575,7 +2575,7 @@ dependencies = [
 
 [[package]]
 name = "monotelemetry-snowflake"
-version = "0.0.3"
+version = "0.1.0"
 dependencies = [
  "axum",
  "flume",
@@ -2597,7 +2597,7 @@ dependencies = [
 
 [[package]]
 name = "monotelemetry-tracecontext"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "monotelemetry",
  "tracecontext",
@@ -2605,7 +2605,7 @@ dependencies = [
 
 [[package]]
 name = "monotelemetry-tracing"
-version = "0.0.3"
+version = "0.1.0"
 dependencies = [
  "log",
  "monotelemetry",
@@ -2621,7 +2621,7 @@ dependencies = [
 
 [[package]]
 name = "monotelemetry-value"
-version = "0.0.3"
+version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2975,8 +2975,8 @@ dependencies = [
 
 [[package]]
 name = "propagation"
-version = "0.0.1"
-source = "git+https://github.com/monotelemetry/propagation?rev=1a36df139684190781ae0fc0b42e5061fc74a6e4#1a36df139684190781ae0fc0b42e5061fc74a6e4"
+version = "0.1.0"
+source = "git+https://github.com/monotelemetry/propagation?rev=913e7cfb27db0ea37c400c7afe8e04dc85763912#913e7cfb27db0ea37c400c7afe8e04dc85763912"
 dependencies = [
  "baggage",
  "scopes",
@@ -2985,8 +2985,8 @@ dependencies = [
 
 [[package]]
 name = "propagation-actix"
-version = "0.0.1"
-source = "git+https://github.com/monotelemetry/propagation?rev=1a36df139684190781ae0fc0b42e5061fc74a6e4#1a36df139684190781ae0fc0b42e5061fc74a6e4"
+version = "0.1.0"
+source = "git+https://github.com/monotelemetry/propagation?rev=913e7cfb27db0ea37c400c7afe8e04dc85763912#913e7cfb27db0ea37c400c7afe8e04dc85763912"
 dependencies = [
  "actix-http",
  "actix-service",
@@ -2999,8 +2999,8 @@ dependencies = [
 
 [[package]]
 name = "propagation-poem"
-version = "0.0.1"
-source = "git+https://github.com/monotelemetry/propagation?rev=1a36df139684190781ae0fc0b42e5061fc74a6e4#1a36df139684190781ae0fc0b42e5061fc74a6e4"
+version = "0.1.0"
+source = "git+https://github.com/monotelemetry/propagation?rev=913e7cfb27db0ea37c400c7afe8e04dc85763912#913e7cfb27db0ea37c400c7afe8e04dc85763912"
 dependencies = [
  "http 1.6.0",
  "http-body",
@@ -3012,8 +3012,8 @@ dependencies = [
 
 [[package]]
 name = "propagation-reqwest"
-version = "0.0.1"
-source = "git+https://github.com/monotelemetry/propagation?rev=1a36df139684190781ae0fc0b42e5061fc74a6e4#1a36df139684190781ae0fc0b42e5061fc74a6e4"
+version = "0.1.0"
+source = "git+https://github.com/monotelemetry/propagation?rev=913e7cfb27db0ea37c400c7afe8e04dc85763912#913e7cfb27db0ea37c400c7afe8e04dc85763912"
 dependencies = [
  "async-trait",
  "http 1.6.0",
@@ -3024,8 +3024,8 @@ dependencies = [
 
 [[package]]
 name = "propagation-tower"
-version = "0.0.1"
-source = "git+https://github.com/monotelemetry/propagation?rev=1a36df139684190781ae0fc0b42e5061fc74a6e4#1a36df139684190781ae0fc0b42e5061fc74a6e4"
+version = "0.1.0"
+source = "git+https://github.com/monotelemetry/propagation?rev=913e7cfb27db0ea37c400c7afe8e04dc85763912#913e7cfb27db0ea37c400c7afe8e04dc85763912"
 dependencies = [
  "http 1.6.0",
  "http-body",
@@ -3472,8 +3472,8 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "scopes"
-version = "0.0.2"
-source = "git+https://github.com/monotelemetry/scopes?rev=50d7887d1d615abdbed2b13fb8d3aba22343e96d#50d7887d1d615abdbed2b13fb8d3aba22343e96d"
+version = "0.1.0"
+source = "git+https://github.com/monotelemetry/scopes?rev=062348393af94d78ec46a1ac37ed64117c7fb3b6#062348393af94d78ec46a1ac37ed64117c7fb3b6"
 dependencies = [
  "futures-core",
 ]
@@ -4389,8 +4389,8 @@ checksum = "8df9b6e13f2d32c91b9bd719c00d1958837bc7dec474d94952798cc8e69eeec3"
 
 [[package]]
 name = "tracecontext"
-version = "0.0.2"
-source = "git+https://github.com/monotelemetry/tracecontext?rev=51e34bb4ec6074b3becabd393c6b4c02311bba61#51e34bb4ec6074b3becabd393c6b4c02311bba61"
+version = "0.1.0"
+source = "git+https://github.com/monotelemetry/tracecontext?rev=a4882bbf5032625a1d90897ee0a7a259822de0a0#a4882bbf5032625a1d90897ee0a7a259822de0a0"
 dependencies = [
  "scopes",
 ]

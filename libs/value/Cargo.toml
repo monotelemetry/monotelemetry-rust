@@ -14,7 +14,7 @@
 
 [package]
 name = "monotelemetry-value"
-version = "0.0.3"
+version = "0.1.0"
 
 description = "Owned JSON values for MonoTelemetry events."
 documentation = "https://docs.rs/monotelemetry-value"

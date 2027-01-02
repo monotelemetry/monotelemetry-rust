@@ -14,7 +14,7 @@
 
 [package]
 name = "monotelemetry"
-version = "0.0.3"
+version = "0.1.0"
 
 description = "Structured events with scoped context for Rust."
 documentation = "https://docs.rs/monotelemetry"

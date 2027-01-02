@@ -14,7 +14,7 @@
 
 [package]
 name = "monotelemetry-core"
-version = "0.0.3"
+version = "0.1.0"
 
 description = "Shared event, scope, and dispatch types for MonoTelemetry."
 documentation = "https://docs.rs/monotelemetry-core"

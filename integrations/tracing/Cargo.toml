@@ -14,7 +14,7 @@
 
 [package]
 name = "monotelemetry-tracing"
-version = "0.0.3"
+version = "0.1.0"
 
 description = "Translate dependency tracing events into MonoTelemetry events."
 documentation = "https://docs.rs/monotelemetry-tracing"

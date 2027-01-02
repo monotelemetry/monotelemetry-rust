@@ -1,5 +1,80 @@
 # Changelog
 
+## monotelemetry-value-v0.1.0 (2027-01-02)
+
+- Match on `Value` to inspect owned JSON values. Use `Text::from_static` for static strings and edit nested `Array` and `Object` values in place.
+- Use `to_value` from the default `capture` feature to convert Serde inputs.
+
+## monotelemetry-core-v0.1.0 (2027-01-02)
+
+- Use `Context` for shared string fields and `Scope::bind` to install a binding. The `scopes` crate handles snapshots and task propagation.
+- Replace `Scope::emit` with `dispatch::prepare` and build the body only when preparation returns a pending event. Event timestamps use Unix nanoseconds.
+- Read body and source fields through the shared `Value` type. Configure sinks and emitters in `monotelemetry`.
+
+## monotelemetry-macros-v0.1.0 (2027-01-02)
+
+- Support an explicit emitter in `event!` and capture fields with the SDK value types. Bind fields from function arguments with `#[scope]`.
+
+## monotelemetry-v0.1.0 (2027-01-02)
+
+- Import `TerminalSink`, `JsonSink`, `FilterSink` and `MapSink` from `monotelemetry::sink`. Use `Emitter::builder()` to configure outputs and `Emitter::install()` to set the process default.
+- Bind shared fields with `Scope::bind(Context::current().with("file_id", "F42"))`. Pass an emitter to `event!` to select a destination for one event.
+- Keep a handle to buffered writers and call their `flush` or `shutdown` methods directly. The emitter does not own the lifetime of these resources.
+- Use the `propagation-tower`, `propagation-actix`, `propagation-poem` and `propagation-reqwest` crates in place of the corresponding `monotelemetry-*` transport adapters.
+
+## monotelemetry-batch-v0.1.0 (2027-01-02)
+
+- Use `Batch` to write events on a bounded worker queue. Clones share the writer and its lifecycle. The worker suppresses recursive event capture during writes.
+- Report dropped batches with rate-limited diagnostics and keep raw driver errors out of stderr.
+
+## monotelemetry-log-v0.1.0 (2027-01-02)
+
+- Route captured records to a separate emitter with `Translator::new(emitter)` or use the emitter in the active scope. Keep explicit record fields during capture.
+
+## monotelemetry-tracing-v0.1.0 (2027-01-02)
+
+- Emit the span summary at close time and retain `body.duration_s`. Tracing spans do not carry MonoTelemetry bindings between tasks.
+- Use `layer_for` to select an emitter and `layer_with_close_hook` to enrich the completion event before field filtering.
+
+## monotelemetry-opentelemetry-v0.1.0 (2027-01-02)
+
+- Register `tracing_layer` or `tracing_layer_for` once to associate a closing span with its own OpenTelemetry IDs. The native tracing layer keeps its span attributes and resource.
+- Wrap an output with `SpanContextSink` for ordinary events. Use `OpenTelemetrySink::from_source` to build a resource at setup or supply an existing logger provider with `OpenTelemetrySink::new`.
+
+## monotelemetry-tracecontext-v0.1.0 (2027-01-02)
+
+- Wrap an output in `TraceIdSink` to add the incoming W3C trace ID to ordinary events missing both IDs. Span summaries keep their own IDs. Configure HTTP propagation separately.
+
+## monotelemetry-bigquery-v0.1.0 (2027-01-02)
+
+- Enable `auto_create_table(true)` on the sink builder to create a missing BigQuery table at startup. Existing tables keep their schema.
+- Keep a clone of the sink to flush or shut down the shared writer after the last event.
+
+## monotelemetry-clickhouse-v0.1.0 (2027-01-02)
+
+- Enable `auto_create_table(true)` on the sink builder to create a missing ClickHouse table at startup. Existing tables keep their schema.
+- Keep a clone of the sink to flush or shut down the shared writer after the last event.
+
+## monotelemetry-duckdb-v0.1.0 (2027-01-02)
+
+- Enable `auto_create_table(true)` on the sink builder to create a missing DuckDB table at startup. Existing tables keep their schema.
+- Keep a clone of the sink to flush or shut down the shared writer after the last event.
+
+## monotelemetry-postgres-v0.1.0 (2027-01-02)
+
+- Enable `auto_create_table(true)` on the sink builder to create a missing PostgreSQL table at startup. Existing tables keep their schema.
+- Keep a clone of the sink to flush or shut down the shared writer after the last event.
+
+## monotelemetry-scopedb-v0.1.0 (2027-01-02)
+
+- Enable `auto_create_table(true)` on the sink builder to create a missing ScopeDB table at startup. Existing tables keep their schema.
+- Keep a clone of the sink to flush or shut down the shared writer after the last event.
+
+## monotelemetry-snowflake-v0.1.0 (2027-01-02)
+
+- Enable `auto_create_table(true)` on the sink builder to create a missing Snowflake table at startup. Existing tables keep their schema.
+- Keep a clone of the sink to flush or shut down the shared writer after the last event.
+
 ## monotelemetry-core-v0.0.3 (2026-12-30)
 
 - Pass a closure returning `Body` to `Scope::emit`. Use JSON values in place of the borrowed `Fields`, `Value` and `ValueVisitor` APIs. `Event::name` accepts owned names through `Cow<'static, str>`.

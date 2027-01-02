@@ -14,7 +14,7 @@
 
 [package]
 name = "monotelemetry-snowflake"
-version = "0.0.3"
+version = "0.1.0"
 
 description = "Write MonoTelemetry events to Snowflake."
 documentation = "https://docs.rs/monotelemetry-snowflake"

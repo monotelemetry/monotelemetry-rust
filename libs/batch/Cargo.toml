@@ -14,7 +14,7 @@
 
 [package]
 name = "monotelemetry-batch"
-version = "0.0.3"
+version = "0.1.0"
 
 description = "Batch delivery for MonoTelemetry sinks."
 documentation = "https://docs.rs/monotelemetry-batch"
