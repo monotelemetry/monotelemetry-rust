@@ -207,6 +207,37 @@ fn explicit_names_and_raw_targets_are_independent() {
 }
 
 #[test]
+fn close_hook_only_enriches_accepted_span_summaries() {
+    let events = Recorder::default();
+    let emitter = Emitter::builder().sink(events.clone()).build();
+    let capture = monotelemetry_tracing::layer_with_close_hook(Some(emitter), |span, fields| {
+        fields.insert("operation", span.metadata().name());
+    });
+    let _scope = Scope::bind(Context::current().with("job", "one"));
+    with_default(registry().with(capture), || {
+        let _guard = tracing::info_span!("read").entered();
+        tracing::info!("reading");
+    });
+    let records = events.take();
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0].context.get("operation"), None);
+    assert_eq!(records[1].context.get("operation"), Some("read"));
+    assert_eq!(records[1].context.get("job"), Some("one"));
+    assert_eq!(Context::current().get("operation"), None);
+
+    let emitter = Emitter::builder()
+        .sink(FilterSink::by_name(events.clone(), |name| name != "span"))
+        .build();
+    let capture = monotelemetry_tracing::layer_with_close_hook(Some(emitter), |_, _| {
+        panic!("filtered span reached the close hook");
+    });
+    with_default(registry().with(capture), || {
+        drop(tracing::info_span!("filtered"))
+    });
+    assert!(events.take().is_empty());
+}
+
+#[test]
 fn nested_span_fields_stay_on_their_own_completion_events() {
     let memory = Recorder::default();
     let emitter = Emitter::builder().sink(memory.clone()).build();

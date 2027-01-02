@@ -28,20 +28,19 @@ struct Stats {
 }
 
 fn main() {
-    Emitter::builder()
+    let emitter = Emitter::builder()
         .source("service", "query")
         .source("service_instance_id", "api-0")
         .sink(FilterSink::by_name(TerminalSink::new(), |name| {
             name != "query.plan"
         }))
-        .build()
-        .install()
-        .unwrap();
+        .build();
+    let _output = Scope::bind(emitter);
 
     let query = monotelemetry::Context::current()
         .with("tenant_id", "acme")
         .with("query_id", "q42");
-    let _guard = Scope::bind(query);
+    let _query = Scope::bind(query);
     let started = Instant::now();
     event!("query.started", route = "/queries/{id}");
     event!("query.plan", plan = format_args!("scan {}", 7));

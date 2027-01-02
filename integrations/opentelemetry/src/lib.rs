@@ -103,15 +103,11 @@ fn capture_layer<S>(otel: impl Layer<S>, emitter: Option<Emitter>) -> impl Layer
 where
     S: Subscriber + for<'a> LookupSpan<'a> + 'static,
 {
-    let capture =
-        monotelemetry_tracing::layer_with_span_context(emitter, |id, dispatch, fields| {
-            let Some(span) = dispatch.downcast_ref::<S>().and_then(|s| s.span(id)) else {
-                return;
-            };
-            if let Some(ClosingSpan(context)) = span.extensions().get::<ClosingSpan>() {
-                fill_span_ids(fields, context);
-            }
-        });
+    let capture = monotelemetry_tracing::layer_with_close_hook::<S>(emitter, |span, fields| {
+        if let Some(ClosingSpan(context)) = span.extensions().get::<ClosingSpan>() {
+            fill_span_ids(fields, context);
+        }
+    });
     CaptureIds::default().and_then(otel).and_then(capture)
 }
 

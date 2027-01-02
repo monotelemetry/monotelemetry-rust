@@ -127,6 +127,9 @@ impl Batch {
     /// Starts a worker with the default [`QueueConfig`]. The writer runs synchronously on that
     /// worker. Returns an error if the worker cannot start.
     ///
+    /// If a write fails, the worker drops that batch and reports the error kind and batch size.
+    /// Use [`write_error`] to include a safe reason in place of the error kind.
+    ///
     /// ```rust
     /// use monotelemetry_batch::Batch;
     /// let output = Batch::new("Names", |events| {
@@ -145,7 +148,8 @@ impl Batch {
     }
 
     /// Starts a worker with explicit limits. Zero limits fail at setup. Oversized events and events
-    /// that cannot fit are dropped with a diagnostic.
+    /// that cannot fit are dropped with a diagnostic. Write failures follow the same rules as
+    /// [`Batch::new`].
     ///
     /// ```rust
     /// use monotelemetry_batch::Batch;

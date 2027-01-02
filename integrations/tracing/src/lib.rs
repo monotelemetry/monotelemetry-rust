@@ -18,7 +18,6 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::OnceLock;
 use std::time::Instant;
 
 use monotelemetry::Context;
@@ -36,7 +35,6 @@ use tracing_core::Dispatch;
 use tracing_core::Metadata;
 use tracing_core::Subscriber;
 use tracing_core::dispatcher::SetGlobalDefaultError;
-use tracing_core::dispatcher::WeakDispatch;
 use tracing_core::field::Field;
 use tracing_core::field::Visit;
 use tracing_core::span;
@@ -48,6 +46,7 @@ use tracing_subscriber::filter::dynamic_filter_fn;
 use tracing_subscriber::layer;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::registry::LookupSpan;
+use tracing_subscriber::registry::SpanRef;
 
 /// Creates a layer to add to an existing subscriber. Its filter applies only to this layer.
 ///
@@ -61,7 +60,7 @@ pub fn layer<S>() -> impl Layer<S>
 where
     S: Subscriber + for<'a> LookupSpan<'a> + 'static,
 {
-    TranslationLayer::default().filtered()
+    TranslationLayer::new(None).filtered()
 }
 
 /// Routes tracing events and span summaries to a fixed emitter, preserving the
@@ -79,29 +78,23 @@ pub fn layer_for<S>(emitter: Emitter) -> impl Layer<S>
 where
     S: Subscriber + for<'a> LookupSpan<'a> + 'static,
 {
-    TranslationLayer {
-        emitter: Some(emitter.into()),
-        ..Default::default()
-    }
-    .filtered()
+    TranslationLayer::new(Some(emitter)).filtered()
 }
 
-/// Adds fields to the completion event using the closing span’s ID and subscriber.
+/// Adds fields to the completion event from the closing span.
 /// The callback runs only for accepted spans and leaves the active scope unchanged.
 ///
 /// ```rust
 /// use tracing_subscriber::layer::SubscriberExt;
 ///
-/// let capture = monotelemetry_tracing::layer_with_span_context(None, |_, _, fields| {
-///     if let Some(name) = std::thread::current().name() {
-///         fields.insert("closing_thread", name.to_owned());
-///     }
+/// let capture = monotelemetry_tracing::layer_with_close_hook(None, |span, fields| {
+///     fields.insert("component", span.metadata().target());
 /// });
 /// let subscriber = tracing_subscriber::registry().with(capture);
 /// ```
-pub fn layer_with_span_context<S>(
+pub fn layer_with_close_hook<S>(
     emitter: Option<Emitter>,
-    enrich: impl Fn(&span::Id, &Dispatch, &mut Context) + Send + Sync + 'static,
+    enrich: impl Fn(&SpanRef<'_, S>, &mut Context) + Send + Sync + 'static,
 ) -> impl Layer<S>
 where
     S: Subscriber + for<'a> LookupSpan<'a> + 'static,
@@ -109,7 +102,6 @@ where
     TranslationLayer {
         emitter: emitter.map(Binding::from),
         enrich: Some(Box::new(enrich)),
-        dispatch: OnceLock::new(),
     }
     .filtered()
 }
@@ -124,7 +116,7 @@ where
 /// ```
 pub fn install() -> Result<(), SetGlobalDefaultError> {
     let subscriber = tracing_subscriber::registry()
-        .with(TranslationLayer::default())
+        .with(TranslationLayer::new(None))
         .with(dynamic_filter_fn(|meta, _| enabled(meta, None)));
     tracing_core::dispatcher::set_global_default(Dispatch::new(subscriber))
 }
@@ -266,20 +258,25 @@ struct ActiveSpan {
     fields: Recorded,
 }
 
-type Enrich = dyn Fn(&span::Id, &Dispatch, &mut Context) + Send + Sync;
+type Enrich<S> = dyn Fn(&SpanRef<'_, S>, &mut Context) + Send + Sync;
 
-#[derive(Default)]
-struct TranslationLayer {
+struct TranslationLayer<S: for<'a> LookupSpan<'a>> {
     emitter: Option<Binding>,
-    enrich: Option<Box<Enrich>>,
-    dispatch: OnceLock<WeakDispatch>,
+    enrich: Option<Box<Enrich<S>>>,
 }
 
-impl TranslationLayer {
-    fn filtered<S>(self) -> impl Layer<S>
-    where
-        S: Subscriber + for<'a> LookupSpan<'a> + 'static,
-    {
+impl<S> TranslationLayer<S>
+where
+    S: Subscriber + for<'a> LookupSpan<'a> + 'static,
+{
+    fn new(emitter: Option<Emitter>) -> Self {
+        Self {
+            emitter: emitter.map(Binding::from),
+            enrich: None,
+        }
+    }
+
+    fn filtered(self) -> impl Layer<S> {
         let emitter = self.emitter.clone();
         self.with_filter(dynamic_filter_fn(move |meta, _| {
             enabled(meta, emitter.as_ref())
@@ -287,16 +284,10 @@ impl TranslationLayer {
     }
 }
 
-impl<S> Layer<S> for TranslationLayer
+impl<S> Layer<S> for TranslationLayer<S>
 where
     S: Subscriber + for<'a> LookupSpan<'a>,
 {
-    fn on_register_dispatch(&self, dispatch: &Dispatch) {
-        if self.enrich.is_some() {
-            self.dispatch.get_or_init(|| dispatch.downgrade());
-        }
-    }
-
     fn on_new_span(&self, attrs: &span::Attributes<'_>, id: &span::Id, ctx: layer::Context<'_, S>) {
         let Some(span) = ctx.span(id) else {
             return;
@@ -338,10 +329,8 @@ where
         let body = fields.summary(span.metadata(), started);
         pending.emit(|source, context| {
             set_source(source, span.metadata());
-            if let Some(enrich) = &self.enrich
-                && let Some(dispatch) = self.dispatch.get().and_then(WeakDispatch::upgrade)
-            {
-                enrich(&id, &dispatch, context);
+            if let Some(enrich) = &self.enrich {
+                enrich(&span, context);
             }
             body
         });

@@ -33,6 +33,7 @@ use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest;
 use opentelemetry_proto::tonic::common::v1::KeyValue;
 use opentelemetry_proto::tonic::common::v1::any_value::Value;
 use opentelemetry_proto::tonic::logs::v1::LogRecord;
+use propagation::Protocols;
 use prost::Message;
 use tokio::io::AsyncBufReadExt as _;
 use tokio::io::AsyncReadExt as _;
@@ -41,7 +42,6 @@ use tokio::io::BufReader;
 use tokio::net::TcpListener;
 use tokio::net::TcpStream;
 use tokio::sync::oneshot;
-use tracecontext::propagation;
 
 const TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -175,7 +175,7 @@ async fn main() {
     .await;
 
     let parent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
-    let incoming = propagation::receive(&request, |name| {
+    let incoming = Protocols::default().receive(&request, |name| {
         (name == "traceparent").then_some(parent.as_bytes())
     });
     async {

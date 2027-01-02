@@ -26,8 +26,8 @@ repository = "https://github.com/monotelemetry/monotelemetry-rust"
 rust-version = "1.91.0"
 
 [workspace.dependencies]
-baggage = { version = "0.0.4", git = "https://github.com/monotelemetry/baggage", rev = "b3c4c706f943a37159599d4c38d9e826ebce1130", features = [
-  "propagation",
+baggage = { version = "0.0.4", git = "https://github.com/monotelemetry/baggage", rev = "8c404de708b21acf15e88e749af9dd4610dcc20d", features = [
+  "scopes",
 ] }
 monotelemetry = { version = "0.0.3", path = "libs/monotelemetry" }
 monotelemetry-batch = { version = "0.0.3", path = "libs/batch" }
@@ -39,14 +39,14 @@ monotelemetry-test = { path = "test-support" }
 monotelemetry-tracecontext = { path = "integrations/tracecontext" }
 monotelemetry-tracing = { version = "0.0.3", path = "integrations/tracing" }
 monotelemetry-value = { version = "0.0.3", path = "libs/value", default-features = false }
-propagation = { version = "0.0.1", git = "https://github.com/monotelemetry/propagation", rev = "668159021f6b50fb0ec3a9371844e4818db6d4b3" }
-propagation-actix = { version = "0.0.1", git = "https://github.com/monotelemetry/propagation", rev = "668159021f6b50fb0ec3a9371844e4818db6d4b3" }
-propagation-poem = { version = "0.0.1", git = "https://github.com/monotelemetry/propagation", rev = "668159021f6b50fb0ec3a9371844e4818db6d4b3" }
-propagation-reqwest = { version = "0.0.1", git = "https://github.com/monotelemetry/propagation", rev = "668159021f6b50fb0ec3a9371844e4818db6d4b3" }
-propagation-tower = { version = "0.0.1", git = "https://github.com/monotelemetry/propagation", rev = "668159021f6b50fb0ec3a9371844e4818db6d4b3" }
-scopes = { version = "0.0.2", git = "https://github.com/monotelemetry/scopes", rev = "f20a36046184eb8f352f5f95ea6a4e72c3b25623" }
-tracecontext = { version = "0.0.2", git = "https://github.com/monotelemetry/tracecontext", rev = "401feceab3dae6195cfc28bdeaed35bed36be9e0", features = [
-  "propagation",
+propagation = { version = "0.0.1", git = "https://github.com/monotelemetry/propagation", rev = "af7999c8573c30603ea939fcd2450ef01c8d16ed" }
+propagation-actix = { version = "0.0.1", git = "https://github.com/monotelemetry/propagation", rev = "af7999c8573c30603ea939fcd2450ef01c8d16ed" }
+propagation-poem = { version = "0.0.1", git = "https://github.com/monotelemetry/propagation", rev = "af7999c8573c30603ea939fcd2450ef01c8d16ed" }
+propagation-reqwest = { version = "0.0.1", git = "https://github.com/monotelemetry/propagation", rev = "af7999c8573c30603ea939fcd2450ef01c8d16ed" }
+propagation-tower = { version = "0.0.1", git = "https://github.com/monotelemetry/propagation", rev = "af7999c8573c30603ea939fcd2450ef01c8d16ed" }
+scopes = { version = "0.0.2", git = "https://github.com/monotelemetry/scopes", rev = "7953f4879c0bdda5efbc57c6b07ec98c0e482ef0" }
+tracecontext = { version = "0.0.2", git = "https://github.com/monotelemetry/tracecontext", rev = "387f3f7a068087c918afdd14fad5f66329a05b88", features = [
+  "scopes",
 ] }
 
 actix-web = { version = "4.23.0", default-features = false }

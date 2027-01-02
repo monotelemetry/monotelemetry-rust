@@ -42,7 +42,7 @@ use opentelemetry_sdk::logs::InMemoryLogExporter;
 use opentelemetry_sdk::logs::SdkLogRecord;
 use opentelemetry_sdk::logs::SdkLoggerProvider;
 use opentelemetry_sdk::trace::SdkTracerProvider;
-use tracecontext::propagation;
+use tracecontext::TraceContext;
 
 fn capture(emit: impl FnOnce(&Scope)) -> Vec<SdkLogRecord> {
     let exporter = InMemoryLogExporter::default();
@@ -866,10 +866,7 @@ fn incoming_and_active_ids_follow_wrapper_order() {
         .build();
     let _guard = Scope::bind(app);
     monotelemetry::event!("scheduled");
-    let _scope = propagation::receive(&Scope::current(), |name| {
-        (name == "traceparent").then_some(parent.as_bytes())
-    })
-    .enter();
+    let _scope = Scope::bind(TraceContext::from_headers(parent, None).unwrap());
     monotelemetry::event!("received");
     {
         let _guard = Scope::bind(Context::current().with("span_id", "other"));

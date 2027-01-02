@@ -328,16 +328,6 @@ fn reqwest_and_awc_forward_to_actix_with_redirect_and_header_boundaries() {
             assert_eq!(response.status(), 302);
             assert_eq!(response.text().await.unwrap(), "- - -");
 
-            let client = propagation_reqwest::client(reqwest::Client::builder().no_proxy())
-                .build()
-                .unwrap();
-            let response = client.get(&url).send().await.unwrap();
-            assert_eq!(response.status(), 302);
-            assert_eq!(
-                response.text().await.unwrap(),
-                format!("alice domain {PARENT}")
-            );
-
             let client = reqwest_middleware::ClientBuilder::new(plain)
                 .with(propagation_reqwest::ClientPropagation::default())
                 .build();

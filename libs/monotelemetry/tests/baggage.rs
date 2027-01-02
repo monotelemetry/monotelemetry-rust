@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use ::baggage::propagation;
+use baggage::Baggage;
 use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::Scope;
@@ -20,10 +20,8 @@ use monotelemetry_test::Recorder;
 use scopes::Key;
 
 fn read(header: &str) -> Context {
-    let request = propagation::receive(&Scope::new(), |name| {
-        (name == "baggage").then_some(header.as_bytes())
-    });
-    Context::from(&request)
+    let bag = Baggage::from_header(header).unwrap();
+    Context::from(&Scope::new().with(bag))
 }
 
 #[test]

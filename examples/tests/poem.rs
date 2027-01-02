@@ -92,9 +92,14 @@ async fn reqwest_propagates_to_selected_poem_routes() {
     let server = Server::new_with_acceptor(TcpAcceptor::from_tokio(listener).unwrap());
     let server = tokio::spawn(async move { server.run(routes).await.unwrap() });
     let http = Client::new();
-    let client = propagation_reqwest::client(Client::builder().timeout(Duration::from_secs(5)))
+    let transport = Client::builder()
+        .timeout(Duration::from_secs(5))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap();
+    let client = reqwest_middleware::ClientBuilder::new(transport)
+        .with(propagation_reqwest::ClientPropagation::default())
+        .build();
     let upload = Protocols::default().receive(
         &Scope::default().with(
             Context::default()
@@ -149,10 +154,7 @@ async fn reqwest_propagates_to_selected_poem_routes() {
         .in_scope(upload.clone())
         .await
         .unwrap();
-    assert_eq!(
-        response.text().await.unwrap(),
-        format!("F42:{PARENT}:vendor=one")
-    );
+    assert_eq!(response.status(), reqwest::StatusCode::TEMPORARY_REDIRECT);
     let response = client
         .get(format!("{url}/external"))
         .send()

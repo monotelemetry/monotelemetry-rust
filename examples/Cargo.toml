@@ -24,7 +24,6 @@ rust-version = "1.95.0"
 
 [dependencies]
 axum = { workspace = true, features = ["http1", "tokio"] }
-baggage.workspace = true
 flate2 = { workspace = true }
 hyper-util = { workspace = true, features = [
   "client-legacy",
@@ -42,6 +41,7 @@ opentelemetry-otlp = { workspace = true, features = [
   "reqwest-blocking-client",
 ] }
 opentelemetry-proto = { workspace = true }
+propagation.workspace = true
 propagation-tower = { workspace = true }
 prost = { workspace = true }
 reqwest = { workspace = true }
@@ -56,14 +56,12 @@ tokio = { workspace = true, features = [
   "time",
 ] }
 tower = { workspace = true, features = ["buffer", "util"] }
-tracecontext.workspace = true
 tracing = { workspace = true }
 
 [dev-dependencies]
-propagation.workspace = true
-
 actix-web = { workspace = true, features = ["macros"] }
 awc = { workspace = true }
+baggage.workspace = true
 http = { workspace = true }
 http-body = { workspace = true }
 http-body-util = { workspace = true }
@@ -79,6 +77,7 @@ scopes = { workspace = true }
 tokio-stream = { workspace = true, features = ["net"] }
 tonic = { workspace = true, features = ["router", "transport"] }
 tonic-health = { workspace = true }
+tracecontext.workspace = true
 tracing-subscriber = { workspace = true }
 
 [[example]]

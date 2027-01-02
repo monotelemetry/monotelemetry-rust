@@ -14,13 +14,13 @@
 
 use std::time::Instant;
 
-use baggage::propagation;
 use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
 use monotelemetry::sink::TerminalSink;
 use monotelemetry_test::Recorder;
+use propagation::Protocols;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
@@ -59,8 +59,9 @@ async fn execute(worker: Scope) {
     let start = Instant::now();
     monotelemetry::event!("query.started");
     let current = Scope::current();
-    let outgoing = propagation::inject(&current, |_| None);
-    let remote = propagation::receive(&worker, |name| {
+    let protocols = Protocols::default();
+    let outgoing = protocols.inject(&current, |_| None);
+    let remote = protocols.receive(&worker, |name| {
         outgoing
             .iter()
             .filter(move |(k, _)| *k == name)

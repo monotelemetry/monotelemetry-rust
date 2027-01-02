@@ -63,12 +63,18 @@ impl Dispatch for Outputs {
 /// `base.with(emitter)` for a snapshot. Pass `emitter.clone()` to reuse the same output later.
 ///
 /// ```rust
-/// # use monotelemetry::{Emitter, Sink};
-/// fn for_uploads(output: impl Sink) -> Emitter {
-///     Emitter::builder()
-///         .source("service", "uploads")
-///         .sink(output)
-///         .build()
+/// use monotelemetry::Emitter;
+/// use monotelemetry::Scope;
+/// use monotelemetry::sink::TerminalSink;
+///
+/// let uploads = Emitter::builder()
+///     .source("service", "uploads")
+///     .sink(TerminalSink::new().show_source(true))
+///     .build();
+///
+/// {
+///     let _guard = Scope::bind(uploads);
+///     monotelemetry::event!("file.uploaded", size_bytes = 4096);
 /// }
 /// ```
 #[derive(Clone, Default)]
