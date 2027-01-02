@@ -12,11 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#![cfg_attr(docsrs, feature(doc_cfg))]
-#![deny(missing_docs)]
-#![forbid(unsafe_code)]
-#![doc = include_str!("../README.md")]
-
 use std::borrow::Cow;
 use std::fmt;
 use std::ops::Index;
@@ -31,13 +26,6 @@ pub use self::collections::Object;
 mod number;
 pub use self::number::Number;
 
-#[cfg(feature = "capture")]
-mod ser;
-#[cfg(feature = "capture")]
-pub use self::ser::CaptureError;
-#[cfg(feature = "capture")]
-pub use self::ser::to_value;
-
 /// An owned event field. Arrays and objects contain the same value type at every depth.
 ///
 /// Indexing a missing key, an out-of-bounds element or a value of the wrong type
@@ -46,7 +34,7 @@ pub use self::ser::to_value;
 /// retain their type even when they represent whole numbers.
 ///
 /// ```rust
-/// # use monotelemetry_value::Value;
+/// # use monotelemetry_core::event::Value;
 /// let file: Value = [("checksum", Value::Null)].into_iter().collect();
 /// assert_eq!(file.get("checksum"), Some(&Value::Null));
 /// assert_eq!(file.get("missing"), None);
@@ -73,7 +61,7 @@ impl Value {
     /// Borrows the text of a string.
     ///
     /// ```rust
-    /// # use monotelemetry_value::Value;
+    /// # use monotelemetry_core::event::Value;
     /// assert_eq!(Value::from("GET").as_str(), Some("GET"));
     /// ```
     pub fn as_str(&self) -> Option<&str> {
@@ -86,7 +74,7 @@ impl Value {
     /// Reads a boolean.
     ///
     /// ```rust
-    /// # use monotelemetry_value::Value;
+    /// # use monotelemetry_core::event::Value;
     /// assert_eq!(Value::from(true).as_bool(), Some(true));
     /// ```
     pub fn as_bool(&self) -> Option<bool> {
@@ -99,7 +87,7 @@ impl Value {
     /// Reads an integer in the signed 64-bit range.
     ///
     /// ```rust
-    /// # use monotelemetry_value::Value;
+    /// # use monotelemetry_core::event::Value;
     /// assert_eq!(Value::from(-1).as_i64(), Some(-1));
     /// ```
     pub fn as_i64(&self) -> Option<i64> {
@@ -112,7 +100,7 @@ impl Value {
     /// Reads a nonnegative integer.
     ///
     /// ```rust
-    /// # use monotelemetry_value::Value;
+    /// # use monotelemetry_core::event::Value;
     /// assert_eq!(Value::from(u64::MAX).as_u64(), Some(u64::MAX));
     /// ```
     pub fn as_u64(&self) -> Option<u64> {
@@ -125,7 +113,7 @@ impl Value {
     /// Reads a number as a float. Large integers can lose precision.
     ///
     /// ```rust
-    /// # use monotelemetry_value::Value;
+    /// # use monotelemetry_core::event::Value;
     /// assert_eq!(Value::from(0.25).as_f64(), Some(0.25));
     /// ```
     pub fn as_f64(&self) -> Option<f64> {
@@ -138,7 +126,7 @@ impl Value {
     /// Borrows the elements of an array.
     ///
     /// ```rust
-    /// # use monotelemetry_value::Value;
+    /// # use monotelemetry_core::event::Value;
     /// let ids = Value::from(vec![Value::from(3)]);
     /// assert_eq!(ids.as_array().unwrap()[0], 3);
     /// ```
@@ -152,7 +140,7 @@ impl Value {
     /// Borrows the elements of an array for editing.
     ///
     /// ```rust
-    /// # use monotelemetry_value::Value;
+    /// # use monotelemetry_core::event::Value;
     /// let mut ids = Value::from(vec![Value::from(3)]);
     /// ids.as_array_mut().unwrap()[0] = 4.into();
     /// assert_eq!(ids[0], 4);
@@ -167,7 +155,7 @@ impl Value {
     /// Borrows an object.
     ///
     /// ```rust
-    /// # use monotelemetry_value::Value;
+    /// # use monotelemetry_core::event::Value;
     /// let data: Value = [("id", 3.into())].into_iter().collect();
     /// assert_eq!(data.as_object().unwrap().len(), 1);
     /// ```
@@ -181,7 +169,7 @@ impl Value {
     /// Borrows an object for editing.
     ///
     /// ```rust
-    /// # use monotelemetry_value::Value;
+    /// # use monotelemetry_core::event::Value;
     /// let mut data: Value = [("token", "secret".into())].into_iter().collect();
     /// for (_, v) in data.as_object_mut().unwrap().iter_mut() {
     ///     *v = Value::Null;
@@ -198,7 +186,7 @@ impl Value {
     /// Borrows a named object field.
     ///
     /// ```rust
-    /// # use monotelemetry_value::Value;
+    /// # use monotelemetry_core::event::Value;
     /// let data: Value = [("id", 3.into())].into_iter().collect();
     /// assert_eq!(data.get("id").unwrap(), 3);
     /// ```
@@ -209,7 +197,7 @@ impl Value {
     /// Edits an existing object field without creating a missing key.
     ///
     /// ```rust
-    /// # use monotelemetry_value::Value;
+    /// # use monotelemetry_core::event::Value;
     /// let mut data: Value = [("id", 3.into())].into_iter().collect();
     /// *data.get_mut("id").unwrap() = 4.into();
     /// assert_eq!(data["id"], 4);
@@ -335,7 +323,7 @@ compare!(as_u64, u8, u16, u32, u64, usize);
 /// String contents of a [`Value::String`].
 ///
 /// ```rust
-/// # use monotelemetry_value::{Text, Value};
+/// # use monotelemetry_core::event::{Text, Value};
 /// let method = Value::String(Text::from("GET"));
 /// assert_eq!(method.as_str(), Some("GET"));
 /// ```
@@ -347,7 +335,7 @@ impl Text {
     /// Keeps a static string without allocating.
     ///
     /// ```rust
-    /// # use monotelemetry_value::{Text, Value};
+    /// # use monotelemetry_core::event::{Text, Value};
     /// const METHOD: Value = Value::String(Text::from_static("GET"));
     /// assert_eq!(METHOD.as_str(), Some("GET"));
     /// ```
@@ -358,7 +346,7 @@ impl Text {
     /// Borrows the string without copying it.
     ///
     /// ```rust
-    /// # use monotelemetry_value::Text;
+    /// # use monotelemetry_core::event::Text;
     /// let text = Text::from("GET");
     /// assert_eq!(text.as_str(), "GET");
     /// ```

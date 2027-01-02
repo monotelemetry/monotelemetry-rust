@@ -164,11 +164,10 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           cache-bin: "false"
-      - name: Run Miri on the value, core and facade crates
+      - name: Run Miri on the core and facade crates
         run: |
           cargo miri test --locked -p monotelemetry --all-features
           cargo miri test --locked -p monotelemetry-core --all-features
-          cargo miri test --locked -p monotelemetry-value --all-features
 
   integration:
     name: Integration
@@ -215,19 +214,8 @@ jobs:
       - name: Run the README example with the packaged crates
         run: |
           consumer=$(mktemp -d)
-          python3 - <<'PY' > "$consumer/pins.toml"
-          import tomllib
-
-          with open("Cargo.toml", "rb") as manifest:
-              dependencies = tomllib.load(manifest)["workspace"]["dependencies"]
-          print("[patch.crates-io]")
-          for name in ("baggage", "scopes"):
-              dep = dependencies[name]
-              if "git" in dep:
-                  print(f'{name} = {{ git = "{dep["git"]}", rev = "{dep["rev"]}" }}')
-          PY
-          cargo package --config "$consumer/pins.toml" --locked --target-dir "$consumer" -p monotelemetry-value -p monotelemetry-core -p monotelemetry-macros -p monotelemetry
-          for crate in monotelemetry monotelemetry-core monotelemetry-macros monotelemetry-value; do
+          cargo package --locked --target-dir "$consumer" -p monotelemetry-core -p monotelemetry-macros -p monotelemetry
+          for crate in monotelemetry monotelemetry-core monotelemetry-macros; do
             mv "$consumer/package/$crate"-[0-9]*/ "$consumer/$crate"
           done
           cargo new --quiet --vcs none "$consumer/uploads"
@@ -239,9 +227,8 @@ jobs:
           [patch.crates-io]
           monotelemetry-core = { path = "../monotelemetry-core" }
           monotelemetry-macros = { path = "../monotelemetry-macros" }
-          monotelemetry-value = { path = "../monotelemetry-value" }
           EOF
-          cargo run --config "$consumer/pins.toml" --quiet 2>&1 | tee events
+          cargo run --quiet 2>&1 | tee events
           grep -F 'file.uploaded' events | grep -Fq 'file_id="F42"'
           grep -F 'file.indexed' events | grep -Fq 'file_id="F42"'
       - run: cargo test --locked -p monotelemetry-postgres --test ingest -- --ignored

@@ -33,7 +33,7 @@ impl Number {
     /// Returns `None` for infinity and NaN.
     ///
     /// ```rust
-    /// # use monotelemetry_value::Number;
+    /// # use monotelemetry_core::event::Number;
     /// assert!(Number::from_f64(f64::NAN).is_none());
     /// ```
     pub fn from_f64(n: f64) -> Option<Self> {
@@ -47,7 +47,7 @@ impl Number {
     /// Reads an integer that fits in `i64`.
     ///
     /// ```rust
-    /// # use monotelemetry_value::Number;
+    /// # use monotelemetry_core::event::Number;
     /// assert_eq!(Number::from(u64::MAX).as_i64(), None);
     /// ```
     pub fn as_i64(&self) -> Option<i64> {
@@ -61,7 +61,7 @@ impl Number {
     /// Reads a nonnegative integer.
     ///
     /// ```rust
-    /// # use monotelemetry_value::Number;
+    /// # use monotelemetry_core::event::Number;
     /// assert_eq!(Number::from(42).as_u64(), Some(42));
     /// ```
     pub fn as_u64(&self) -> Option<u64> {
@@ -74,7 +74,7 @@ impl Number {
     /// Converts to `f64`. Large integers may lose precision.
     ///
     /// ```rust
-    /// # use monotelemetry_value::Number;
+    /// # use monotelemetry_core::event::Number;
     /// assert_eq!(Number::from(42).as_f64(), 42.0);
     /// ```
     pub fn as_f64(&self) -> f64 {

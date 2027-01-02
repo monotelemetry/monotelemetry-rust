@@ -639,8 +639,9 @@ dependencies = [
 
 [[package]]
 name = "baggage"
-version = "0.0.4"
-source = "git+https://github.com/monotelemetry/baggage?rev=1abeb0581c1520270e28c49ba7cf788b3844cb2d#1abeb0581c1520270e28c49ba7cf788b3844cb2d"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "93ac875ecb46c61dba7854a90dfb6f439e88729888ad96dad7e399a54c4bc708"
 dependencies = [
  "scopes",
  "serde",
@@ -2415,7 +2416,7 @@ dependencies = [
 
 [[package]]
 name = "monotelemetry"
-version = "0.0.3"
+version = "0.1.0"
 dependencies = [
  "async-trait",
  "baggage",
@@ -2423,7 +2424,6 @@ dependencies = [
  "monotelemetry-core",
  "monotelemetry-macros",
  "monotelemetry-test",
- "monotelemetry-value",
  "scopes",
  "serde",
  "serde_json",
@@ -2434,7 +2434,7 @@ dependencies = [
 
 [[package]]
 name = "monotelemetry-batch"
-version = "0.0.3"
+version = "0.1.0"
 dependencies = [
  "flume",
  "monotelemetry",
@@ -2443,7 +2443,7 @@ dependencies = [
 
 [[package]]
 name = "monotelemetry-bigquery"
-version = "0.0.3"
+version = "0.1.0"
 dependencies = [
  "flume",
  "gcp_auth",
@@ -2458,7 +2458,7 @@ dependencies = [
 
 [[package]]
 name = "monotelemetry-clickhouse"
-version = "0.0.3"
+version = "0.1.0"
 dependencies = [
  "axum",
  "clickhouse",
@@ -2473,19 +2473,19 @@ dependencies = [
 
 [[package]]
 name = "monotelemetry-core"
-version = "0.0.3"
+version = "0.1.0"
 dependencies = [
  "baggage",
- "monotelemetry-value",
  "scopes",
  "serde",
  "serde_json",
  "smallvec",
+ "smol_str",
 ]
 
 [[package]]
 name = "monotelemetry-duckdb"
-version = "0.0.3"
+version = "0.1.0"
 dependencies = [
  "duckdb",
  "flume",
@@ -2498,7 +2498,7 @@ dependencies = [
 
 [[package]]
 name = "monotelemetry-log"
-version = "0.0.3"
+version = "0.1.0"
 dependencies = [
  "log",
  "monotelemetry",
@@ -2508,7 +2508,7 @@ dependencies = [
 
 [[package]]
 name = "monotelemetry-macros"
-version = "0.0.3"
+version = "0.1.0"
 dependencies = [
  "monotelemetry",
  "proc-macro-crate",
@@ -2519,7 +2519,7 @@ dependencies = [
 
 [[package]]
 name = "monotelemetry-opentelemetry"
-version = "0.0.3"
+version = "0.1.0"
 dependencies = [
  "log",
  "monotelemetry",
@@ -2543,7 +2543,7 @@ dependencies = [
 
 [[package]]
 name = "monotelemetry-postgres"
-version = "0.0.3"
+version = "0.1.0"
 dependencies = [
  "jiff",
  "monotelemetry",
@@ -2555,7 +2555,7 @@ dependencies = [
 
 [[package]]
 name = "monotelemetry-scopedb"
-version = "0.0.3"
+version = "0.1.0"
 dependencies = [
  "axum",
  "baggage",
@@ -2575,7 +2575,7 @@ dependencies = [
 
 [[package]]
 name = "monotelemetry-snowflake"
-version = "0.0.3"
+version = "0.1.0"
 dependencies = [
  "axum",
  "flume",
@@ -2597,7 +2597,7 @@ dependencies = [
 
 [[package]]
 name = "monotelemetry-tracecontext"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "monotelemetry",
  "tracecontext",
@@ -2605,7 +2605,7 @@ dependencies = [
 
 [[package]]
 name = "monotelemetry-tracing"
-version = "0.0.3"
+version = "0.1.0"
 dependencies = [
  "log",
  "monotelemetry",
@@ -2617,15 +2617,6 @@ dependencies = [
  "tracing-core",
  "tracing-log",
  "tracing-subscriber",
-]
-
-[[package]]
-name = "monotelemetry-value"
-version = "0.0.3"
-dependencies = [
- "serde",
- "serde_json",
- "smol_str",
 ]
 
 [[package]]
@@ -2975,8 +2966,9 @@ dependencies = [
 
 [[package]]
 name = "propagation"
-version = "0.0.1"
-source = "git+https://github.com/monotelemetry/propagation?rev=1a36df139684190781ae0fc0b42e5061fc74a6e4#1a36df139684190781ae0fc0b42e5061fc74a6e4"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b857566dd1d16ec04e07436a6bd984a076fd2baf6df35768dc7c2f35496e72b1"
 dependencies = [
  "baggage",
  "scopes",
@@ -2985,8 +2977,9 @@ dependencies = [
 
 [[package]]
 name = "propagation-actix"
-version = "0.0.1"
-source = "git+https://github.com/monotelemetry/propagation?rev=1a36df139684190781ae0fc0b42e5061fc74a6e4#1a36df139684190781ae0fc0b42e5061fc74a6e4"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "88d2e9d3b53021d9eb87712703348f7f4b89f923efb2554591fae72ec76756fd"
 dependencies = [
  "actix-http",
  "actix-service",
@@ -2999,8 +2992,9 @@ dependencies = [
 
 [[package]]
 name = "propagation-poem"
-version = "0.0.1"
-source = "git+https://github.com/monotelemetry/propagation?rev=1a36df139684190781ae0fc0b42e5061fc74a6e4#1a36df139684190781ae0fc0b42e5061fc74a6e4"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2fa57a0a703bb5b59f7e6f0693a43138ff653bd11c40b66ef35bee847544d7b3"
 dependencies = [
  "http 1.6.0",
  "http-body",
@@ -3012,8 +3006,9 @@ dependencies = [
 
 [[package]]
 name = "propagation-reqwest"
-version = "0.0.1"
-source = "git+https://github.com/monotelemetry/propagation?rev=1a36df139684190781ae0fc0b42e5061fc74a6e4#1a36df139684190781ae0fc0b42e5061fc74a6e4"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "37e1875b8da1ab2ce8a309c9d73ccd3c2b582c63fc7d286b61ac8a52924ed4fd"
 dependencies = [
  "async-trait",
  "http 1.6.0",
@@ -3024,8 +3019,9 @@ dependencies = [
 
 [[package]]
 name = "propagation-tower"
-version = "0.0.1"
-source = "git+https://github.com/monotelemetry/propagation?rev=1a36df139684190781ae0fc0b42e5061fc74a6e4#1a36df139684190781ae0fc0b42e5061fc74a6e4"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2a2f05d6ff0dad67c6f60a470962efec2a75d530ebcad1c35301906f68e31d86"
 dependencies = [
  "http 1.6.0",
  "http-body",
@@ -3472,8 +3468,9 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "scopes"
-version = "0.0.2"
-source = "git+https://github.com/monotelemetry/scopes?rev=50d7887d1d615abdbed2b13fb8d3aba22343e96d#50d7887d1d615abdbed2b13fb8d3aba22343e96d"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9bc1fed8ed583f977b4e19eac39f157a3319882945434c117982fd80dc0aa705"
 dependencies = [
  "futures-core",
 ]
@@ -4389,8 +4386,9 @@ checksum = "8df9b6e13f2d32c91b9bd719c00d1958837bc7dec474d94952798cc8e69eeec3"
 
 [[package]]
 name = "tracecontext"
-version = "0.0.2"
-source = "git+https://github.com/monotelemetry/tracecontext?rev=51e34bb4ec6074b3becabd393c6b4c02311bba61#51e34bb4ec6074b3becabd393c6b4c02311bba61"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a94c1f25dc1a265f1afba71eb6b13e48240fa69daf3ffd5db18b84175fd876e8"
 dependencies = [
  "scopes",
 ]

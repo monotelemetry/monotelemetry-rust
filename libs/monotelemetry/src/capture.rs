@@ -15,9 +15,10 @@
 use std::borrow::Cow;
 use std::fmt;
 
+use monotelemetry_core::event::Text;
+use monotelemetry_core::event::Value;
 use serde::Serialize;
 use serde::Serializer;
-use serde::ser::Error as _;
 use serde::ser::SerializeMap;
 use serde::ser::SerializeSeq;
 use serde::ser::SerializeStruct;
@@ -26,38 +27,41 @@ use serde::ser::SerializeTuple;
 use serde::ser::SerializeTupleStruct;
 use serde::ser::SerializeTupleVariant;
 
-use crate::Object;
-use crate::Text;
-use crate::Value;
+use crate::diagnostic;
 
-/// A failure to capture a Serde input as an event value.
+/// Captures a serializable field. A serialization error produces null and a diagnostic.
+///
+/// ```rust
+/// # use monotelemetry::event::capture;
+/// let methods = capture(&["GET", "POST"]);
+/// assert_eq!(methods[1], "POST");
+/// ```
+#[inline(never)]
+pub fn capture<T: Serialize + ?Sized>(value: &T) -> Value {
+    match value.serialize(Capture) {
+        Ok(value) => value,
+        Err(_) => {
+            diagnostic("event", "could not serialize a field, using null", "");
+            Value::Null
+        }
+    }
+}
+
 #[derive(Debug)]
-pub struct CaptureError(String);
+struct CaptureError;
 
 impl fmt::Display for CaptureError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        f.write_str("could not serialize a field")
     }
 }
 
 impl std::error::Error for CaptureError {}
 
 impl serde::ser::Error for CaptureError {
-    fn custom<T: fmt::Display>(message: T) -> Self {
-        Self(message.to_string())
+    fn custom<T: fmt::Display>(_: T) -> Self {
+        Self
     }
-}
-
-/// Captures a Serde input as an owned event value. Returns an error for
-/// unsupported map keys, out-of-range integers or a serialization failure.
-///
-/// ```rust
-/// # use monotelemetry_value::to_value;
-/// let methods = to_value(&["GET", "POST"]).unwrap();
-/// assert_eq!(methods[1], "POST");
-/// ```
-pub fn to_value<T: Serialize + ?Sized>(value: &T) -> Result<Value, CaptureError> {
-    value.serialize(Capture)
 }
 
 struct Capture;
@@ -94,7 +98,7 @@ impl Serializer for Capture {
         if value < 0 {
             return i64::try_from(value)
                 .map(Value::from)
-                .map_err(CaptureError::custom);
+                .map_err(|_| CaptureError);
         }
         self.serialize_u128(value as u128)
     }
@@ -102,7 +106,7 @@ impl Serializer for Capture {
     fn serialize_u128(self, value: u128) -> Result<Value, CaptureError> {
         u64::try_from(value)
             .map(Value::from)
-            .map_err(CaptureError::custom)
+            .map_err(|_| CaptureError)
     }
 
     fn serialize_char(self, value: char) -> Result<Value, CaptureError> {
@@ -221,7 +225,7 @@ struct Sequence {
 
 fn wrap(variant: Option<&'static str>, value: Value) -> Value {
     match variant {
-        Some(name) => object(vec![(Cow::Borrowed(name), value)]),
+        Some(name) => Value::from_iter([(name, value)]),
         None => value,
     }
 }
@@ -261,28 +265,25 @@ impl SerializeMap for Map {
     type Error = CaptureError;
 
     fn serialize_key<T: Serialize + ?Sized>(&mut self, key: &T) -> Result<(), CaptureError> {
-        let key = serde_json::to_value(key).map_err(CaptureError::custom)?;
+        let key = serde_json::to_value(key).map_err(|_| CaptureError)?;
         self.key = Some(match key {
             serde_json::Value::String(text) => Cow::Owned(text),
             serde_json::Value::Bool(true) => Cow::Borrowed("true"),
             serde_json::Value::Bool(false) => Cow::Borrowed("false"),
             serde_json::Value::Number(n) => Cow::Owned(n.to_string()),
-            _ => return Err(CaptureError::custom("invalid object key")),
+            _ => return Err(CaptureError),
         });
         Ok(())
     }
 
     fn serialize_value<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), CaptureError> {
-        let key = self
-            .key
-            .take()
-            .ok_or_else(|| CaptureError::custom("missing object key"))?;
+        let key = self.key.take().ok_or(CaptureError)?;
         self.fields.push((key, value.serialize(Capture)?));
         Ok(())
     }
 
     fn end(self) -> Result<Value, CaptureError> {
-        Ok(object(self.fields))
+        Ok(Value::from_iter(self.fields))
     }
 }
 
@@ -306,9 +307,8 @@ impl SerializeStruct for Map {
                 .fields
                 .first()
                 .and_then(|(_, v)| v.as_str())
-                .ok_or_else(|| CaptureError::custom("invalid raw JSON"))?;
-            let raw: serde_json::Value =
-                serde_json::from_str(text).map_err(CaptureError::custom)?;
+                .ok_or(CaptureError)?;
+            let raw: serde_json::Value = serde_json::from_str(text).map_err(|_| CaptureError)?;
             if let serde_json::Value::Number(number) = raw {
                 if let Some(n) = number.as_u64() {
                     return Ok(n.into());
@@ -321,11 +321,11 @@ impl SerializeStruct for Map {
                 {
                     return Ok(n.into());
                 }
-                return Err(CaptureError::custom("number outside the event range"));
+                return Err(CaptureError);
             }
             return raw.serialize(Capture);
         }
-        Ok(wrap(self.variant, object(self.fields)))
+        Ok(wrap(self.variant, Value::from_iter(self.fields)))
     }
 }
 
@@ -344,8 +344,4 @@ impl SerializeStructVariant for Map {
     fn end(self) -> Result<Value, CaptureError> {
         SerializeStruct::end(self)
     }
-}
-
-fn object(fields: Vec<(Cow<'static, str>, Value)>) -> Value {
-    Value::Object(Object::from_fields(fields))
 }

@@ -14,7 +14,7 @@
 
 [package]
 name = "monotelemetry-tracecontext"
-version = "0.0.1"
+version = "0.1.0"
 
 description = "Add incoming W3C trace IDs to a MonoTelemetry sink."
 documentation = "https://docs.rs/monotelemetry-tracecontext"

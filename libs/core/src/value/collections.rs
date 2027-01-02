@@ -21,7 +21,7 @@ use std::slice;
 use serde::Serialize;
 use serde::Serializer;
 
-use crate::Value;
+use crate::value::Value;
 
 /// An ordered sequence. Build a batch with `collect` or `Vec::into` to avoid repeated resizing.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
@@ -32,7 +32,7 @@ impl Array {
     /// Appends one element.
     ///
     /// ```rust
-    /// # use monotelemetry_value::Array;
+    /// # use monotelemetry_core::event::Array;
     /// let mut ids = Array::default();
     /// ids.push(42.into());
     /// assert_eq!(ids[0], 42);
@@ -45,7 +45,7 @@ impl Array {
     /// Panics if `index` exceeds the length.
     ///
     /// ```rust
-    /// # use monotelemetry_value::Array;
+    /// # use monotelemetry_core::event::Array;
     /// let mut ids = Array::from(vec![3.into()]);
     /// ids.insert(0, 1.into());
     /// assert_eq!(ids[1], 3);
@@ -58,7 +58,7 @@ impl Array {
     /// Removes an element, returning `None` if the index is out of bounds.
     ///
     /// ```rust
-    /// # use monotelemetry_value::Array;
+    /// # use monotelemetry_core::event::Array;
     /// let mut ids = Array::from(vec![3.into()]);
     /// assert_eq!(ids.remove(0), Some(3.into()));
     /// assert_eq!(ids.remove(0), None);
@@ -71,7 +71,7 @@ impl Array {
     /// Keeps matching elements in their original order.
     ///
     /// ```rust
-    /// # use monotelemetry_value::Array;
+    /// # use monotelemetry_core::event::Array;
     /// let mut tags = Array::from(vec!["public".into(), "private".into()]);
     /// tags.retain(|tag| tag == "public");
     /// assert_eq!(tags.len(), 1);
@@ -83,7 +83,7 @@ impl Array {
     /// Edits elements while deciding which ones to keep.
     ///
     /// ```rust
-    /// # use monotelemetry_value::{Array, Value};
+    /// # use monotelemetry_core::event::{Array, Value};
     /// let mut names = Array::from(vec!["Ada".into(), Value::Null]);
     /// names.retain_mut(|name| {
     ///     if name.as_str().is_none() {
@@ -164,18 +164,6 @@ impl Serialize for Object {
 }
 
 impl Object {
-    pub(crate) fn from_fields(mut fields: Vec<(Cow<'static, str>, Value)>) -> Self {
-        fields.sort_by(|a, b| a.0.cmp(&b.0));
-        fields.dedup_by(|later, earlier| {
-            if later.0 != earlier.0 {
-                return false;
-            }
-            mem::swap(later, earlier);
-            true
-        });
-        Self(fields.into_boxed_slice())
-    }
-
     fn position(&self, key: &str) -> Result<usize, usize> {
         self.0.binary_search_by(|(k, _)| k.as_ref().cmp(key))
     }
@@ -183,7 +171,7 @@ impl Object {
     /// Borrows a field by name.
     ///
     /// ```rust
-    /// # use monotelemetry_value::Object;
+    /// # use monotelemetry_core::event::Object;
     /// let file: Object = [("id", 42.into())].into_iter().collect();
     /// assert_eq!(file.get("id"), Some(&42.into()));
     /// ```
@@ -195,7 +183,7 @@ impl Object {
     /// Borrows an existing field for editing.
     ///
     /// ```rust
-    /// # use monotelemetry_value::Object;
+    /// # use monotelemetry_core::event::Object;
     /// let mut file: Object = [("name", "private".into())].into_iter().collect();
     /// *file.get_mut("name").unwrap() = "redacted".into();
     /// assert_eq!(file.get("name").unwrap(), "redacted");
@@ -208,7 +196,7 @@ impl Object {
     /// Checks whether a field is present, including explicit nulls.
     ///
     /// ```rust
-    /// # use monotelemetry_value::{Object, Value};
+    /// # use monotelemetry_core::event::{Object, Value};
     /// let file: Object = [("checksum", Value::Null)].into_iter().collect();
     /// assert!(file.contains_key("checksum"));
     /// ```
@@ -219,7 +207,7 @@ impl Object {
     /// Sets a field and returns the previous value, if any.
     ///
     /// ```rust
-    /// # use monotelemetry_value::Object;
+    /// # use monotelemetry_core::event::Object;
     /// let mut file = Object::default();
     /// assert_eq!(file.insert("pages", 3.into()), None);
     /// assert_eq!(file.insert("pages", 4.into()), Some(3.into()));
@@ -238,7 +226,7 @@ impl Object {
     /// Removes a field and returns its value, if present.
     ///
     /// ```rust
-    /// # use monotelemetry_value::Object;
+    /// # use monotelemetry_core::event::Object;
     /// let mut file: Object = [("token", "secret".into())].into_iter().collect();
     /// assert_eq!(file.remove("token"), Some("secret".into()));
     /// assert!(file.is_empty());
@@ -251,7 +239,7 @@ impl Object {
     /// Keeps matching fields and allows their values to be edited.
     ///
     /// ```rust
-    /// # use monotelemetry_value::Object;
+    /// # use monotelemetry_core::event::Object;
     /// let mut file: Object = [("id", 42.into()), ("token", "secret".into())]
     ///     .into_iter()
     ///     .collect();
@@ -265,7 +253,7 @@ impl Object {
     /// Borrows each field name and value.
     ///
     /// ```rust
-    /// # use monotelemetry_value::Object;
+    /// # use monotelemetry_core::event::Object;
     /// let file: Object = [("id", 42.into())].into_iter().collect();
     /// assert_eq!(file.iter().next().unwrap().0, "id");
     /// ```
@@ -280,7 +268,7 @@ impl Object {
     /// Borrows each field for editing while keeping its key fixed.
     ///
     /// ```rust
-    /// # use monotelemetry_value::{Object, Value};
+    /// # use monotelemetry_core::event::{Object, Value};
     /// let mut file: Object = [("name", "private".into())].into_iter().collect();
     /// for (_, value) in file.iter_mut() {
     ///     *value = Value::Null;
@@ -298,7 +286,7 @@ impl Object {
     /// Counts the distinct keys.
     ///
     /// ```rust
-    /// # use monotelemetry_value::Object;
+    /// # use monotelemetry_core::event::Object;
     /// let file: Object = [("id", 1.into()), ("id", 2.into())].into_iter().collect();
     /// assert_eq!(file.len(), 1);
     /// ```
@@ -309,7 +297,7 @@ impl Object {
     /// Returns whether there are no fields.
     ///
     /// ```rust
-    /// # use monotelemetry_value::Object;
+    /// # use monotelemetry_core::event::Object;
     /// assert!(Object::default().is_empty());
     /// ```
     pub fn is_empty(&self) -> bool {
@@ -328,11 +316,19 @@ impl IntoIterator for Object {
 
 impl<K: Into<Cow<'static, str>>> FromIterator<(K, Value)> for Object {
     fn from_iter<I: IntoIterator<Item = (K, Value)>>(iter: I) -> Self {
-        let fields = iter
+        let mut fields: Vec<_> = iter
             .into_iter()
             .map(|(key, value)| (key.into(), value))
             .collect();
-        Self::from_fields(fields)
+        fields.sort_by(|a, b| a.0.cmp(&b.0));
+        fields.dedup_by(|later, earlier| {
+            if later.0 != earlier.0 {
+                return false;
+            }
+            mem::swap(later, earlier);
+            true
+        });
+        Self(fields.into_boxed_slice())
     }
 }
 

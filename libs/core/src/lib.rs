@@ -24,14 +24,13 @@ pub mod dispatch;
 
 /// Body and source fields, and the values they contain.
 pub mod event {
-    pub use monotelemetry_value::Array;
-    pub use monotelemetry_value::Number;
-    pub use monotelemetry_value::Object;
-    pub use monotelemetry_value::Text;
-    pub use monotelemetry_value::Value;
-
     pub use crate::record::Body;
     pub use crate::record::Source;
+    pub use crate::value::Array;
+    pub use crate::value::Number;
+    pub use crate::value::Object;
+    pub use crate::value::Text;
+    pub use crate::value::Value;
 }
 
 /// Bindings, guards and scoped futures.
@@ -47,3 +46,5 @@ pub use self::context::Context;
 
 mod record;
 pub use self::record::Event;
+
+mod value;

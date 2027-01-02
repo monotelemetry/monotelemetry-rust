@@ -63,7 +63,7 @@ pub mod event {
     pub use monotelemetry_core::event::Text;
     pub use monotelemetry_core::event::Value;
 
-    pub use crate::input::capture;
+    pub use crate::capture::capture;
 }
 
 /// Bindings, guards and scoped futures.
@@ -86,7 +86,7 @@ mod pipeline;
 pub use self::pipeline::Emitter;
 pub use self::pipeline::prepare as __prepare;
 
-mod input;
+mod capture;
 
 /// Installs the process default and sets `source.service`. For additional source
 /// fields or local routing use [`Emitter::builder`].
