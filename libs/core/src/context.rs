@@ -49,7 +49,7 @@ impl Context {
     /// assert_eq!(Context::current().get("file_id"), Some("F42"));
     /// ```
     pub fn current() -> Self {
-        Self(Baggage::current())
+        Self(Baggage::current().unwrap_or_default())
     }
 
     /// Adds or replaces a field using its `Display` representation. Empty keys are ignored.
@@ -220,6 +220,6 @@ impl From<Context> for Binding {
 
 impl From<&Scope> for Context {
     fn from(scope: &Scope) -> Self {
-        Self(Baggage::from_scope(scope).clone())
+        Self(Baggage::from_scope(scope).cloned().unwrap_or_default())
     }
 }

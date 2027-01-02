@@ -67,7 +67,7 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
         log::warn!(target: "comments", "moderation pending");
     }
     sink.flush().await;
-    let outgoing = Baggage::from_scope(&comments).to_header()?;
+    let outgoing = Baggage::from_scope(&comments).unwrap().to_header()?;
     let incoming = Scope::current()
         .with(indexer)
         .with(Baggage::from_header(outgoing)?);

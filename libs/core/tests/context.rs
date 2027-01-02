@@ -23,7 +23,20 @@ fn read(header: &str) -> Context {
 
 fn write(context: Context) -> String {
     let request = Scope::new().with(context);
-    Baggage::from_scope(&request).to_header().unwrap()
+    Baggage::from_scope(&request).unwrap().to_header().unwrap()
+}
+
+#[test]
+fn reading_context_defaults_to_empty_without_binding_baggage() {
+    let _root = Scope::new().enter();
+    assert!(Context::current().is_empty());
+    assert!(Context::from(&Scope::current()).is_empty());
+    assert_eq!(Baggage::current(), None);
+
+    let _bound = Scope::bind(Context::default());
+    assert!(Context::current().is_empty());
+    assert!(Context::from(&Scope::current()).is_empty());
+    assert_eq!(Baggage::current(), Some(Baggage::new()));
 }
 
 #[test]

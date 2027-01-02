@@ -26,7 +26,7 @@ repository = "https://github.com/monotelemetry/monotelemetry-rust"
 rust-version = "1.91.0"
 
 [workspace.dependencies]
-baggage = { version = "0.0.4", git = "https://github.com/monotelemetry/baggage", rev = "8c404de708b21acf15e88e749af9dd4610dcc20d", features = [
+baggage = { version = "0.0.4", git = "https://github.com/monotelemetry/baggage", rev = "3f3c0997a86b89194367d4dd6f81b61554f52179", features = [
   "scopes",
 ] }
 monotelemetry = { version = "0.0.3", path = "libs/monotelemetry" }
@@ -39,11 +39,11 @@ monotelemetry-test = { path = "test-support" }
 monotelemetry-tracecontext = { path = "integrations/tracecontext" }
 monotelemetry-tracing = { version = "0.0.3", path = "integrations/tracing" }
 monotelemetry-value = { version = "0.0.3", path = "libs/value", default-features = false }
-propagation = { version = "0.0.1", git = "https://github.com/monotelemetry/propagation", rev = "af7999c8573c30603ea939fcd2450ef01c8d16ed" }
-propagation-actix = { version = "0.0.1", git = "https://github.com/monotelemetry/propagation", rev = "af7999c8573c30603ea939fcd2450ef01c8d16ed" }
-propagation-poem = { version = "0.0.1", git = "https://github.com/monotelemetry/propagation", rev = "af7999c8573c30603ea939fcd2450ef01c8d16ed" }
-propagation-reqwest = { version = "0.0.1", git = "https://github.com/monotelemetry/propagation", rev = "af7999c8573c30603ea939fcd2450ef01c8d16ed" }
-propagation-tower = { version = "0.0.1", git = "https://github.com/monotelemetry/propagation", rev = "af7999c8573c30603ea939fcd2450ef01c8d16ed" }
+propagation = { version = "0.0.1", git = "https://github.com/monotelemetry/propagation", rev = "f8814f8c05e869ec089c0ed249b59dd1bf79c8fb" }
+propagation-actix = { version = "0.0.1", git = "https://github.com/monotelemetry/propagation", rev = "f8814f8c05e869ec089c0ed249b59dd1bf79c8fb" }
+propagation-poem = { version = "0.0.1", git = "https://github.com/monotelemetry/propagation", rev = "f8814f8c05e869ec089c0ed249b59dd1bf79c8fb" }
+propagation-reqwest = { version = "0.0.1", git = "https://github.com/monotelemetry/propagation", rev = "f8814f8c05e869ec089c0ed249b59dd1bf79c8fb" }
+propagation-tower = { version = "0.0.1", git = "https://github.com/monotelemetry/propagation", rev = "f8814f8c05e869ec089c0ed249b59dd1bf79c8fb" }
 scopes = { version = "0.0.2", git = "https://github.com/monotelemetry/scopes", rev = "7953f4879c0bdda5efbc57c6b07ec98c0e482ef0" }
 tracecontext = { version = "0.0.2", git = "https://github.com/monotelemetry/tracecontext", rev = "387f3f7a068087c918afdd14fad5f66329a05b88", features = [
   "scopes",
