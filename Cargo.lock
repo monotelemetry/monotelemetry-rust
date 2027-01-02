@@ -2545,7 +2545,6 @@ dependencies = [
  "jiff",
  "monotelemetry",
  "monotelemetry-batch",
- "pqb",
  "serde_json",
  "sqlx",
  "tokio",
@@ -2952,12 +2951,6 @@ checksum = "85eae3c4ed2f50dcfe72643da4befc30deadb458a9b590d720cde2f2b1e97da9"
 dependencies = [
  "zerocopy",
 ]
-
-[[package]]
-name = "pqb"
-version = "0.1.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "888ac3d4f54d14f14f17c468e054d128668e46f099a2c19097b22924dae67f9c"
 
 [[package]]
 name = "proc-macro-crate"
@@ -3451,9 +3444,9 @@ checksum = "9d6a5ee0111f29595ffb95fc780133e0761a4482075b081b45b35a75aa526078"
 
 [[package]]
 name = "scopedb-client"
-version = "0.9.0"
+version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f491b3fd634b265788839c9b7ff02397f8b08b5d6d9c720c2e7ff214ad287888"
+checksum = "24bd4b559e723cde345e63663298aad268922445520243581e12890d6773f90e"
 dependencies = [
  "bytes",
  "fastrace",

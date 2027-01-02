@@ -31,7 +31,10 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
         .api_key(env::var("SCOPEDB_API_KEY")?)
         .build()?;
     let table = client.table(env::var("SCOPEDB_TABLE")?);
-    let sink = ScopeDBSink::new(table.clone())?;
+    let sink = ScopeDBSink::builder(table.clone())
+        .auto_create_table(true)
+        .build()
+        .await?;
     let memory = Recorder::default();
     let emitter = |service| {
         Emitter::builder()

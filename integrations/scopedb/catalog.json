@@ -1,5 +1,6 @@
 {
   "name": "events",
+  "comment": "One row per MonoTelemetry event",
   "columns": [
     { "name": "time", "data_type": "timestamp" },
     { "name": "name", "data_type": "string" },

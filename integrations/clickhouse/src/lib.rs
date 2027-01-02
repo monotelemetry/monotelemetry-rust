@@ -26,6 +26,7 @@ use monotelemetry::Event;
 use monotelemetry::Sink;
 use monotelemetry_batch::Batch;
 pub use monotelemetry_batch::QueueConfig;
+pub use monotelemetry_batch::SinkBuilder;
 use monotelemetry_batch::write_error;
 use tokio::runtime::Builder;
 
@@ -60,26 +61,34 @@ impl ClickHouseSink {
     /// }
     /// ```
     pub fn new(client: Client, table: &str) -> io::Result<Self> {
-        Self::with_queue(client, table, QueueConfig::default())
+        Self::start(client, table, QueueConfig::default(), false)
     }
 
-    /// Sets explicit event and byte limits. Use positive values. Events that exceed the available
-    /// capacity are dropped with a diagnostic.
+    /// Configures queue limits and optional table creation.
     ///
     /// ```rust
     /// use monotelemetry_clickhouse::ClickHouseSink;
     /// use monotelemetry_clickhouse::QueueConfig;
     /// use monotelemetry_clickhouse::clickhouse::Client;
     ///
-    /// fn output(client: Client) -> std::io::Result<ClickHouseSink> {
+    /// async fn output(client: Client) -> std::io::Result<ClickHouseSink> {
     ///     let limits = QueueConfig {
     ///         max_queue_size: 1024,
     ///         ..QueueConfig::default()
     ///     };
-    ///     ClickHouseSink::with_queue(client, "events", limits)
+    ///     ClickHouseSink::builder(client, "events")
+    ///         .queue(limits)
+    ///         .auto_create_table(true)
+    ///         .build()
+    ///         .await
     /// }
     /// ```
-    pub fn with_queue(client: Client, table: &str, queue: QueueConfig) -> io::Result<Self> {
+    pub fn builder(client: Client, table: &str) -> SinkBuilder<Self> {
+        let table = table.to_owned();
+        SinkBuilder::new(move |queue, create| Self::start(client, &table, queue, create))
+    }
+
+    fn start(client: Client, table: &str, queue: QueueConfig, create: bool) -> io::Result<Self> {
         if table.is_empty()
             || table.as_bytes()[0].is_ascii_digit()
             || !table
@@ -104,6 +113,26 @@ impl ClickHouseSink {
             .with_setting("input_format_json_try_infer_numbers_from_strings", "0")
             .with_setting("input_format_json_read_bools_as_numbers", "0");
         let mut runtime = None;
+        if create {
+            let ddl = include_str!("../schema.sql").replacen(
+                "CREATE TABLE events",
+                "CREATE TABLE IF NOT EXISTS {table:Identifier}",
+                1,
+            );
+            let rt = Builder::new_current_thread().enable_all().build()?;
+            rt.block_on(async {
+                tokio::time::timeout(Duration::from_secs(10), client.query(&ddl).execute())
+                    .await
+                    .map_err(|_| {
+                        io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            "ClickHouse table creation timed out",
+                        )
+                    })?
+                    .map_err(|_| io::Error::other("ClickHouse table creation failed"))
+            })?;
+            runtime = Some(rt);
+        }
         let batch = Batch::with_queue("ClickHouseSink", queue, move |events| {
             const TIMEOUT: Duration = Duration::from_secs(5);
             const INSERT: &str = "INSERT INTO {table:Identifier} (time, name, body, source, context) \

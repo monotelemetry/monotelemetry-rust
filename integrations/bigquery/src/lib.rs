@@ -24,12 +24,17 @@ use monotelemetry::Sink;
 use monotelemetry::sink::warn;
 use monotelemetry_batch::Batch;
 pub use monotelemetry_batch::QueueConfig;
+pub use monotelemetry_batch::SinkBuilder;
 use monotelemetry_batch::write_error;
 use serde::Deserialize;
 use serde::Serialize;
+use serde_json::json;
 use tokio::runtime::Builder;
 use ureq::Agent;
 use ureq::http::HeaderValue;
+
+#[cfg(test)]
+mod live;
 
 /// Queues rows for BigQuery streaming inserts using Application Default Credentials. Clones share
 /// one writer. Delivery failures are reported on standard error.
@@ -81,25 +86,84 @@ impl BigQuerySink {
     /// }
     /// ```
     pub fn new(table: &str) -> io::Result<Self> {
-        Self::with_queue(table, QueueConfig::default())
+        Self::start(table, QueueConfig::default(), false)
     }
 
-    /// Sets explicit event and byte limits. Use positive values. Events that exceed the available
-    /// capacity are dropped with a diagnostic.
+    /// Configures queue limits and optional table creation. Table creation requires BigQuery table
+    /// creation permission in the dataset.
     ///
     /// ```rust
     /// use monotelemetry_bigquery::BigQuerySink;
     /// use monotelemetry_bigquery::QueueConfig;
     ///
-    /// fn output(table: &str) -> std::io::Result<BigQuerySink> {
+    /// async fn output(table: &str) -> std::io::Result<BigQuerySink> {
     ///     let limits = QueueConfig {
     ///         max_queue_size: 1024,
     ///         ..QueueConfig::default()
     ///     };
-    ///     BigQuerySink::with_queue(table, limits)
+    ///     BigQuerySink::builder(table)
+    ///         .queue(limits)
+    ///         .auto_create_table(true)
+    ///         .build()
+    ///         .await
     /// }
     /// ```
-    pub fn with_queue(table: &str, queue: QueueConfig) -> io::Result<Self> {
+    pub fn builder(table: &str) -> SinkBuilder<Self> {
+        let table = table.to_owned();
+        SinkBuilder::new(move |queue, create| Self::start(&table, queue, create))
+    }
+
+    fn start(table: &str, queue: QueueConfig, create: bool) -> io::Result<Self> {
+        let mut runtime = None;
+        let mut provider = None;
+        let authenticate = move |scope: &str| {
+            let runtime = match &runtime {
+                Some(rt) => rt,
+                None => runtime.insert(Builder::new_current_thread().enable_all().build()?),
+            };
+            let result = runtime.block_on(async {
+                tokio::time::timeout(Duration::from_secs(10), async {
+                    let provider = match &provider {
+                        Some(p) => p,
+                        None => provider.insert(gcp_auth::provider().await?),
+                    };
+                    provider.token(&[scope]).await
+                })
+                .await
+            });
+            let token = result
+                .map_err(|_| {
+                    io::Error::new(io::ErrorKind::TimedOut, "BigQuery authentication timed out")
+                })?
+                .map_err(|_| {
+                    io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "BigQuery authentication failed",
+                    )
+                })?;
+            let mut auth =
+                HeaderValue::from_str(&format!("Bearer {}", token.as_str())).map_err(|_| {
+                    io::Error::new(io::ErrorKind::InvalidInput, "invalid BigQuery token")
+                })?;
+            auth.set_sensitive(true);
+            Ok(auth)
+        };
+        Self::connect(
+            table,
+            queue,
+            create,
+            "https://bigquery.googleapis.com",
+            authenticate,
+        )
+    }
+
+    fn connect(
+        table: &str,
+        queue: QueueConfig,
+        create: bool,
+        endpoint: &str,
+        mut authenticate: impl FnMut(&str) -> io::Result<HeaderValue> + Send + 'static,
+    ) -> io::Result<Self> {
         let mut parts = table.split('.');
         let (Some(project), Some(dataset), Some(table), None) =
             (parts.next(), parts.next(), parts.next(), parts.next())
@@ -120,27 +184,6 @@ impl BigQuerySink {
                 "invalid BigQuery table name",
             ));
         }
-        let emulator = if cfg!(feature = "emulator") {
-            std::env::var_os("MTEL_BIGQUERY_EMULATOR")
-        } else {
-            None
-        };
-        let endpoint = match &emulator {
-            Some(url) => {
-                let Some(port) = url
-                    .to_str()
-                    .and_then(|url| url.strip_prefix("http://127.0.0.1:"))
-                    .and_then(|port| port.parse::<u16>().ok())
-                else {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "expected http://127.0.0.1:port for the BigQuery emulator",
-                    ));
-                };
-                format!("http://127.0.0.1:{port}")
-            }
-            None => "https://bigquery.googleapis.com".to_owned(),
-        };
         let url = format!(
             "{endpoint}/bigquery/v2/projects/{project}/datasets/{dataset}/tables/{table}/insertAll"
         );
@@ -149,45 +192,46 @@ impl BigQuerySink {
             .timeout_global(Some(Duration::from_secs(15)))
             .build()
             .new_agent();
-        let mut runtime = None;
-        let mut provider = None;
-        let mut authenticate = move || -> io::Result<Option<HeaderValue>> {
-            if emulator.is_some() {
-                return Ok(None);
-            }
-            let runtime = match &runtime {
-                Some(rt) => rt,
-                None => runtime.insert(Builder::new_current_thread().enable_all().build()?),
-            };
-            let token = runtime.block_on(async {
-                let result = tokio::time::timeout(Duration::from_secs(10), async {
-                    let provider = match &provider {
-                        Some(p) => p,
-                        None => provider.insert(gcp_auth::provider().await?),
-                    };
-                    provider
-                        .token(&["https://www.googleapis.com/auth/bigquery.insertdata"])
-                        .await
-                })
-                .await;
-                match result {
-                    Ok(Ok(token)) => Ok(token.as_str().to_owned()),
-                    Ok(Err(_)) => Err(io::Error::new(
-                        io::ErrorKind::PermissionDenied,
-                        "BigQuery authentication failed",
-                    )),
-                    Err(_) => Err(io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        "BigQuery authentication timed out",
-                    )),
+        if create {
+            let tables =
+                format!("{endpoint}/bigquery/v2/projects/{project}/datasets/{dataset}/tables");
+            let auth = authenticate("https://www.googleapis.com/auth/bigquery")?;
+            let request = agent.post(tables).header("authorization", auth);
+            let definition = json!({
+                "tableReference": { "projectId": project, "datasetId": dataset, "tableId": table },
+                "description": "One row per MonoTelemetry event",
+                "schema": { "fields": [
+                    {"name": "time", "type": "TIMESTAMP", "mode": "REQUIRED"},
+                    {"name": "name", "type": "STRING", "mode": "REQUIRED"},
+                    {"name": "body", "type": "JSON", "mode": "REQUIRED"},
+                    {"name": "source", "type": "JSON", "mode": "REQUIRED"},
+                    {"name": "context", "type": "JSON", "mode": "REQUIRED"}
+                ] },
+                "timePartitioning": { "type": "DAY", "field": "time" },
+                "clustering": { "fields": ["name"] }
+            });
+            match request
+                .content_type("application/json")
+                .send(serde_json::to_vec(&definition)?.as_slice())
+            {
+                Ok(response) if response.status().is_success() => {}
+                Err(ureq::Error::StatusCode(409)) => {}
+                Err(ureq::Error::StatusCode(status)) => {
+                    return Err(io::Error::other(format!(
+                        "BigQuery table creation failed (HTTP {status})"
+                    )));
                 }
-            })?;
-            let mut auth = HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| {
-                io::Error::new(io::ErrorKind::InvalidInput, "invalid BigQuery token")
-            })?;
-            auth.set_sensitive(true);
-            Ok(Some(auth))
-        };
+                Err(ureq::Error::Timeout(_)) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "BigQuery table creation timed out",
+                    ));
+                }
+                _ => return Err(io::Error::other("BigQuery table creation failed")),
+            }
+        }
+        let mut authenticate =
+            move || authenticate("https://www.googleapis.com/auth/bigquery.insertdata");
         let batch = Batch::with_queue("BigQuerySink", queue, move |events| {
             let mut payload = Vec::new();
             for event in events {
@@ -210,7 +254,7 @@ impl BigQuerySink {
                     continue;
                 }
                 if payload.len() + row.len() + 3 > LIMIT {
-                    send(&agent, &url, authenticate()?.as_ref(), &mut payload)?;
+                    send(&agent, &url, authenticate()?, &mut payload)?;
                     payload.clear();
                 }
                 if payload.is_empty() {
@@ -221,7 +265,7 @@ impl BigQuerySink {
                 payload.extend_from_slice(&row);
             }
             if !payload.is_empty() {
-                send(&agent, &url, authenticate()?.as_ref(), &mut payload)?;
+                send(&agent, &url, authenticate()?, &mut payload)?;
             }
             Ok(())
         })?;
@@ -254,18 +298,11 @@ impl BigQuerySink {
     }
 }
 
-fn send(
-    agent: &Agent,
-    url: &str,
-    auth: Option<&HeaderValue>,
-    payload: &mut Vec<u8>,
-) -> io::Result<()> {
+fn send(agent: &Agent, url: &str, auth: HeaderValue, payload: &mut Vec<u8>) -> io::Result<()> {
     payload.extend_from_slice(b"]}");
-    let mut request = agent.post(url);
-    if let Some(auth) = auth {
-        request = request.header("authorization", auth);
-    }
-    let mut response = request
+    let mut response = agent
+        .post(url)
+        .header("authorization", auth)
         .content_type("application/json")
         .send(payload.as_slice())
         .map_err(|error| match error {

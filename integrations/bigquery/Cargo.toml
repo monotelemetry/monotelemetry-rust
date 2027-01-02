@@ -32,9 +32,6 @@ rust-version.workspace = true
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
-[features]
-emulator = []
-
 [dependencies]
 gcp_auth = { workspace = true }
 jiff = { workspace = true }

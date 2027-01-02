@@ -1,6 +1,6 @@
 # monotelemetry-duckdb
 
-Write events to an existing DuckDB table in transactions. This example uses an in-memory database.
+Write events to a DuckDB table in transactions. This example uses an in-memory database.
 
 ```sh
 cargo add monotelemetry monotelemetry-duckdb
@@ -13,14 +13,11 @@ use monotelemetry_duckdb::{duckdb::Connection, DuckDBSink};
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let db = Connection::open_in_memory()?;
-    db.execute_batch(
-        "CREATE TABLE events (
-            time TIMESTAMP_NS, name VARCHAR, body VARIANT, source VARIANT,
-            context MAP(VARCHAR, VARCHAR)
-        )",
-    )?;
     let reader = db.try_clone()?;
-    let sink = DuckDBSink::new(db, "events")?;
+    let sink = DuckDBSink::builder(db, "events")
+        .auto_create_table(true)
+        .build()
+        .await?;
     monotelemetry::init("uploads", sink.clone())?;
     {
         let _file = monotelemetry::Context::current()

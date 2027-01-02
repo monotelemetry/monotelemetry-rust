@@ -11,4 +11,5 @@ CREATE TABLE events
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(time)
-ORDER BY time;
+ORDER BY time
+COMMENT 'One row per MonoTelemetry event';

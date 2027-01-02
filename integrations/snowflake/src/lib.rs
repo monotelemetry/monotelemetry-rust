@@ -25,6 +25,7 @@ use monotelemetry::event::Body;
 use monotelemetry::event::Source;
 use monotelemetry_batch::Batch;
 pub use monotelemetry_batch::QueueConfig;
+pub use monotelemetry_batch::SinkBuilder;
 use monotelemetry_batch::write_error;
 use serde::Serialize;
 use serde_json::Value;
@@ -61,7 +62,7 @@ pub struct SnowflakeConfig<'a> {
     pub database: &'a str,
     /// Schema containing the event table.
     pub schema: &'a str,
-    /// Existing event table name as a Snowflake identifier.
+    /// Event table name as a Snowflake identifier.
     pub table: &'a str,
 }
 
@@ -105,26 +106,38 @@ impl SnowflakeSink {
     /// }
     /// ```
     pub fn new(config: SnowflakeConfig<'_>) -> io::Result<Self> {
-        Self::with_queue(config, QueueConfig::default())
+        let (api, insert) = Self::prepare(config)?;
+        Self::start(api, insert, QueueConfig::default(), false)
     }
 
-    /// Sets explicit event and byte limits. Use positive values. Events that exceed the available
-    /// capacity are dropped with a diagnostic.
+    /// Configures queue limits and optional table creation.
     ///
     /// ```rust
     /// use monotelemetry_snowflake::QueueConfig;
     /// use monotelemetry_snowflake::SnowflakeConfig;
     /// use monotelemetry_snowflake::SnowflakeSink;
     ///
-    /// fn output(config: SnowflakeConfig<'_>) -> std::io::Result<SnowflakeSink> {
+    /// async fn output(config: SnowflakeConfig<'_>) -> std::io::Result<SnowflakeSink> {
     ///     let limits = QueueConfig {
     ///         max_queue_size: 1024,
     ///         ..QueueConfig::default()
     ///     };
-    ///     SnowflakeSink::with_queue(config, limits)
+    ///     SnowflakeSink::builder(config)
+    ///         .queue(limits)
+    ///         .auto_create_table(true)
+    ///         .build()
+    ///         .await
     /// }
     /// ```
-    pub fn with_queue(config: SnowflakeConfig<'_>, queue: QueueConfig) -> io::Result<Self> {
+    pub fn builder(config: SnowflakeConfig<'_>) -> SinkBuilder<Self> {
+        let prepared = Self::prepare(config);
+        SinkBuilder::new(move |queue, create| {
+            let (api, insert) = prepared?;
+            Self::start(api, insert, queue, create)
+        })
+    }
+
+    fn prepare(config: SnowflakeConfig<'_>) -> io::Result<(SqlApi, Value)> {
         let api = SqlApi::new(config.endpoint, config.token)?;
         let insert = json!({
             "statement": "INSERT INTO IDENTIFIER(?) (time, name, body, source, context)
@@ -139,6 +152,21 @@ impl SnowflakeSink {
                 "2": { "type": "TEXT" }
             }
         });
+        Ok((api, insert))
+    }
+
+    fn start(api: SqlApi, insert: Value, queue: QueueConfig, create: bool) -> io::Result<Self> {
+        if create {
+            let ddl = include_str!("../schema.sql").replacen(
+                "CREATE TABLE events",
+                "CREATE TABLE IF NOT EXISTS IDENTIFIER(?)",
+                1,
+            );
+            let mut request = insert.clone();
+            request["statement"] = ddl.into();
+            request["bindings"] = json!({"1": insert["bindings"]["1"]});
+            api.execute(request)?;
+        }
         let batch = Batch::with_queue("SnowflakeSink", queue, move |events| {
             let mut rows = Vec::with_capacity(events.len());
             for event in events {

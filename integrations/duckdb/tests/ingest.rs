@@ -32,8 +32,21 @@ const SCHEMA: &str = include_str!("../schema.sql");
 #[tokio::test]
 async fn preserves_typed_events_and_supports_field_queries() {
     let db = Connection::open_in_memory().unwrap();
-    db.execute_batch(SCHEMA).unwrap();
-    let sink = DuckDBSink::new(db.try_clone().unwrap(), "main.events").unwrap();
+    let open = || {
+        DuckDBSink::builder(db.try_clone().unwrap(), "main.events")
+            .auto_create_table(true)
+            .build()
+    };
+    let (sink, other) = tokio::try_join!(open(), open()).unwrap();
+    other.shutdown().await;
+    let comment: String = db
+        .query_row(
+            "SELECT comment FROM duckdb_tables() WHERE table_name = 'events'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(comment, "One row per MonoTelemetry event");
     let stats = json!({
         "score": 0.125,
         "delta": i64::MIN,
@@ -118,6 +131,27 @@ async fn reports_a_missing_table_without_creating_it() {
     monotelemetry::event!(emitter, "comment.posted");
     sink.shutdown().await;
     db.execute_batch(SCHEMA).unwrap();
+}
+
+#[tokio::test]
+async fn leaves_existing_tables_untouched_and_returns_setup_errors() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE custom (i INTEGER); COMMENT ON TABLE custom IS 'mine'; INSERT INTO custom VALUES (42)").unwrap();
+    let open = |name| {
+        DuckDBSink::builder(db.try_clone().unwrap(), name)
+            .auto_create_table(true)
+            .build()
+    };
+    open("custom").await.unwrap().shutdown().await;
+    let row: (i32, String) = db
+        .query_row(
+            "SELECT i, comment FROM custom, duckdb_tables() WHERE table_name = 'custom'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(row, (42, "mine".into()));
+    assert!(open("missing.events").await.is_err());
 }
 
 #[test]

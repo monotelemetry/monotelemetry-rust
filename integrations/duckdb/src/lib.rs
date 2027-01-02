@@ -17,6 +17,8 @@
 #![doc = include_str!("../README.md")]
 
 use std::io;
+use std::thread;
+use std::time::Duration;
 
 pub use duckdb;
 use duckdb::Connection;
@@ -24,9 +26,10 @@ use monotelemetry::Event;
 use monotelemetry::Sink;
 use monotelemetry_batch::Batch;
 pub use monotelemetry_batch::QueueConfig;
+pub use monotelemetry_batch::SinkBuilder;
 use monotelemetry_batch::write_error;
 
-/// Writes events to an existing DuckDB table in transactions. Clones share one writer. Delivery
+/// Writes events to a DuckDB table in transactions. Clones share one writer. Delivery
 /// failures are reported on standard error.
 ///
 /// ```rust
@@ -57,29 +60,38 @@ impl DuckDBSink {
     /// }
     /// ```
     pub fn new(connection: Connection, table: &str) -> io::Result<Self> {
-        Self::with_queue(connection, table, QueueConfig::default())
+        Self::start(connection, table, QueueConfig::default(), false)
     }
 
-    /// Sets explicit event and byte limits. Use positive values. Events that exceed the available
-    /// capacity are dropped with a diagnostic.
+    /// Configures queue limits and optional table creation.
     ///
     /// ```rust
     /// use monotelemetry_duckdb::DuckDBSink;
     /// use monotelemetry_duckdb::QueueConfig;
     /// use monotelemetry_duckdb::duckdb::Connection;
     ///
-    /// fn output(connection: Connection) -> std::io::Result<DuckDBSink> {
+    /// async fn output(connection: Connection) -> std::io::Result<DuckDBSink> {
     ///     let limits = QueueConfig {
     ///         max_queue_size: 1024,
     ///         ..QueueConfig::default()
     ///     };
-    ///     DuckDBSink::with_queue(connection, "events", limits)
+    ///     DuckDBSink::builder(connection, "events")
+    ///         .queue(limits)
+    ///         .auto_create_table(true)
+    ///         .build()
+    ///         .await
     /// }
     /// ```
-    pub fn with_queue(
+    pub fn builder(connection: Connection, table: &str) -> SinkBuilder<Self> {
+        let table = table.to_owned();
+        SinkBuilder::new(move |queue, create| Self::start(connection, &table, queue, create))
+    }
+
+    fn start(
         mut connection: Connection,
         table: &str,
         queue: QueueConfig,
+        create: bool,
     ) -> io::Result<Self> {
         let mut parts = Vec::new();
         for part in table.split('.') {
@@ -95,6 +107,9 @@ impl DuckDBSink {
             parts.push(format!("\"{part}\""));
         }
         let table = parts.join(".");
+        if create {
+            create_table(&mut connection, &table)?;
+        }
         let insert = format!(
             "INSERT INTO {table} (time, name, body, source, context)
              SELECT (value ->> 'time')::TIMESTAMP_NS, value ->> 'name',
@@ -146,6 +161,29 @@ impl DuckDBSink {
     pub async fn shutdown(&self) {
         self.batch.shutdown().await;
     }
+}
+
+fn create_table(connection: &mut Connection, table: &str) -> io::Result<()> {
+    let probe = format!("SELECT * FROM {table} LIMIT 0");
+    if connection.prepare(&probe).is_ok() {
+        return Ok(());
+    }
+    let ddl = include_str!("../schema.sql").replace("events", table);
+    let tx = connection.transaction().map_err(io::Error::other)?;
+    let Err(error) = tx.execute_batch(&ddl) else {
+        return tx.commit().map_err(io::Error::other);
+    };
+    tx.rollback().map_err(io::Error::other)?;
+    let message = error.to_string();
+    if message.contains("already exists") || message.contains("Catalog write-write conflict") {
+        for delay in [0, 5, 10, 20, 40, 80, 160] {
+            thread::sleep(Duration::from_millis(delay));
+            if connection.prepare(&probe).is_ok() {
+                return Ok(());
+            }
+        }
+    }
+    Err(io::Error::other(error))
 }
 
 impl Sink for DuckDBSink {

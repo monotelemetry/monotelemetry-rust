@@ -6,4 +6,5 @@ CREATE TABLE events (
     context JSON NOT NULL
 )
 PARTITION BY DATE(time)
-CLUSTER BY name;
+CLUSTER BY name
+OPTIONS (description = 'One row per MonoTelemetry event');

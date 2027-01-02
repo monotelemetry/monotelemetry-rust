@@ -88,6 +88,43 @@ fn event() -> Event {
 }
 
 #[tokio::test]
+async fn creates_the_bound_table_before_writing_and_surfaces_setup_errors() {
+    let (endpoint, mut requests) = server([
+        OK.into_response(),
+        OK.into_response(),
+        StatusCode::FORBIDDEN.into_response(),
+    ])
+    .await;
+    let mut destination = config(&endpoint);
+    destination.table = r#""events; 'archive'""#;
+    let sink = SnowflakeSink::builder(destination)
+        .auto_create_table(true)
+        .build()
+        .await
+        .unwrap();
+    let (_, _, _, body) = requests.try_recv().unwrap();
+    let request: Json = serde_json::from_slice(&body).unwrap();
+    let ddl = request["statement"].as_str().unwrap();
+    assert!(ddl.starts_with("CREATE TABLE IF NOT EXISTS IDENTIFIER(?)"));
+    assert!(ddl.contains("One row per MonoTelemetry event"));
+    assert_eq!(
+        request["bindings"],
+        json!({"1":{"type":"TEXT","value":r#""events; 'archive'""#}})
+    );
+    sink.emit(event());
+    sink.shutdown().await;
+    let (_, _, _, body) = requests.try_recv().unwrap();
+    let insert: Json = serde_json::from_slice(&body).unwrap();
+    assert_eq!(insert["bindings"]["1"], request["bindings"]["1"]);
+    assert!(insert["bindings"]["2"]["value"].is_string());
+    let result = SnowflakeSink::builder(config(&endpoint))
+        .auto_create_table(true)
+        .build()
+        .await;
+    assert!(result.is_err_and(|e| e.to_string().contains("403")));
+}
+
+#[tokio::test]
 async fn binds_the_table_and_typed_events_in_one_insert() {
     let (endpoint, mut requests) = server([
         r#"{"code":"090001","sqlState":"00000","stats":{"numRowsInserted":2}}"#.into_response(),

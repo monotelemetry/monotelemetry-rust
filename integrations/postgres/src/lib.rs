@@ -26,8 +26,8 @@ use monotelemetry::event::Value;
 use monotelemetry::sink::warn;
 use monotelemetry_batch::Batch;
 pub use monotelemetry_batch::QueueConfig;
+pub use monotelemetry_batch::SinkBuilder;
 use monotelemetry_batch::write_error;
-use pqb::query::Insert;
 pub use sqlx;
 use sqlx::AssertSqlSafe;
 use sqlx::PgPool;
@@ -67,28 +67,67 @@ impl PostgresSink {
     /// }
     /// ```
     pub fn new(pool: PgPool, table: &str) -> io::Result<Self> {
-        Self::with_queue(pool, table, QueueConfig::default())
+        let runtime = Handle::try_current().map_err(io::Error::other)?;
+        Self::start(runtime, pool, table, QueueConfig::default(), false)
     }
 
-    /// Sets explicit event and byte limits. Use positive values. Events that exceed the available
-    /// capacity are dropped with a diagnostic.
+    /// Configures queue limits and optional table creation. Create the builder inside the pool's
+    /// Tokio runtime.
     ///
     /// ```rust
     /// use monotelemetry_postgres::PostgresSink;
     /// use monotelemetry_postgres::QueueConfig;
     /// use monotelemetry_postgres::sqlx::PgPool;
     ///
-    /// fn output(pool: PgPool) -> std::io::Result<PostgresSink> {
+    /// async fn output(pool: PgPool) -> std::io::Result<PostgresSink> {
     ///     let limits = QueueConfig {
     ///         max_queue_size: 1024,
     ///         ..QueueConfig::default()
     ///     };
-    ///     PostgresSink::with_queue(pool, "events", limits)
+    ///     PostgresSink::builder(pool, "events")
+    ///         .queue(limits)
+    ///         .auto_create_table(true)
+    ///         .build()
+    ///         .await
     /// }
     /// ```
-    pub fn with_queue(pool: PgPool, table: &str, queue: QueueConfig) -> io::Result<Self> {
-        let sql = insert_sql(table)?;
-        let runtime = Handle::try_current().map_err(io::Error::other)?;
+    pub fn builder(pool: PgPool, table: &str) -> SinkBuilder<Self> {
+        let table = table.to_owned();
+        let runtime = Handle::try_current();
+        SinkBuilder::new(move |queue, create| {
+            Self::start(
+                runtime.map_err(io::Error::other)?,
+                pool,
+                &table,
+                queue,
+                create,
+            )
+        })
+    }
+
+    fn start(
+        runtime: Handle,
+        pool: PgPool,
+        table: &str,
+        queue: QueueConfig,
+        create: bool,
+    ) -> io::Result<Self> {
+        let target = table_name(table)?;
+        if create {
+            runtime.block_on(async {
+                timeout(Duration::from_secs(10), create_table(&pool, &target))
+                    .await
+                    .map_err(|_| {
+                        io::Error::new(io::ErrorKind::TimedOut, "PostgreSQL table setup timed out")
+                    })?
+            })?;
+        }
+        let sql: Arc<str> = format!(
+            "INSERT INTO {target} (time, name, body, source, context)
+             SELECT * FROM jsonb_to_recordset($1) AS e(
+                 time timestamptz, name text, body jsonb, source jsonb, context jsonb)"
+        )
+        .into();
         let batch = Batch::with_queue("PostgresSink", queue, move |events| {
             const TIMEOUT: Duration = Duration::from_secs(10);
             let result = runtime
@@ -198,31 +237,52 @@ fn has_nul(value: &Value) -> bool {
     }
 }
 
-fn insert_sql(table: &str) -> io::Result<Arc<str>> {
+async fn create_table(pool: &PgPool, target: &str) -> io::Result<()> {
+    let exists = || {
+        sqlx::query_scalar::<_, bool>("SELECT to_regclass($1) IS NOT NULL")
+            .bind(target)
+            .fetch_one(pool)
+    };
+    if exists()
+        .await
+        .map_err(|_| io::Error::other("PostgreSQL table lookup failed"))?
+    {
+        return Ok(());
+    }
+    let ddl = include_str!("../schema.sql").replace("events", target);
+    match sqlx::raw_sql(AssertSqlSafe(ddl)).execute(pool).await {
+        Ok(_) => Ok(()),
+        Err(sqlx::Error::Database(db)) => match db.code().as_deref() {
+            Some("42P07" | "23505") if exists().await.unwrap_or(false) => Ok(()),
+            Some("42501") => Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "PostgreSQL table creation denied",
+            )),
+            Some("3F000") => Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "PostgreSQL schema does not exist",
+            )),
+            _ => Err(io::Error::other("PostgreSQL rejected table creation")),
+        },
+        Err(_) => Err(io::Error::other("PostgreSQL table creation failed")),
+    }
+}
+
+fn table_name(table: &str) -> io::Result<String> {
     let valid = |part: &str| {
         !part.is_empty()
             && part.len() <= 63
             && !part.as_bytes()[0].is_ascii_digit()
             && part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
     };
-    let insert = match table.split_once('.') {
+    match table.split_once('.') {
         Some((schema, name)) if valid(schema) && valid(name) => {
-            Insert::new().into_table((schema.to_owned(), name.to_owned()))
+            Ok(format!("\"{schema}\".\"{name}\""))
         }
-        None if valid(table) => Insert::new().into_table(table.to_owned()),
-        _ => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "invalid PostgreSQL table name",
-            ));
-        }
-    };
-    let mut sql = insert
-        .columns(["time", "name", "body", "source", "context"])
-        .to_sql();
-    sql.push_str(
-        " SELECT * FROM jsonb_to_recordset($1) AS e(
-            time timestamptz, name text, body jsonb, source jsonb, context jsonb)",
-    );
-    Ok(sql.into())
+        None if valid(table) => Ok(format!("\"{table}\"")),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid PostgreSQL table name",
+        )),
+    }
 }

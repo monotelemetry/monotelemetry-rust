@@ -27,11 +27,15 @@ use monotelemetry::event::Value;
 use monotelemetry::sink::suppress;
 use monotelemetry::sink::warn;
 pub use monotelemetry_batch::QueueConfig;
+pub use monotelemetry_batch::SinkBuilder;
 pub use scopedb_client;
 use scopedb_client::AppendFailurePolicy;
 use scopedb_client::AppendOutcome;
 use scopedb_client::AppendStream;
 use scopedb_client::AppendTrySendError;
+use scopedb_client::CatalogMutationOutcome;
+use scopedb_client::CatalogOptions;
+use scopedb_client::ErrorKind;
 use scopedb_client::Table;
 use tokio::runtime::Builder;
 
@@ -67,26 +71,42 @@ impl ScopeDBSink {
     /// }
     /// ```
     pub fn new(table: Table) -> io::Result<Self> {
-        Self::with_queue(table, QueueConfig::default())
+        Self::start(table, QueueConfig::default(), false)
     }
 
-    /// Sets explicit event and byte limits. Use positive values. Events that exceed the available
-    /// capacity are dropped with a diagnostic.
+    /// Configures queue limits and optional table creation.
     ///
     /// ```rust
     /// use monotelemetry_scopedb::QueueConfig;
     /// use monotelemetry_scopedb::ScopeDBSink;
     /// use monotelemetry_scopedb::scopedb_client::Client;
     ///
-    /// fn output(client: &Client) -> std::io::Result<ScopeDBSink> {
+    /// async fn output(client: &Client) -> std::io::Result<ScopeDBSink> {
     ///     let limits = QueueConfig {
     ///         max_queue_size: 1024,
     ///         ..QueueConfig::default()
     ///     };
-    ///     ScopeDBSink::with_queue(client.table("events"), limits)
+    ///     ScopeDBSink::builder(client.table("events"))
+    ///         .queue(limits)
+    ///         .auto_create_table(true)
+    ///         .build()
+    ///         .await
     /// }
     /// ```
-    pub fn with_queue(table: Table, queue: QueueConfig) -> io::Result<Self> {
+    pub fn builder(table: Table) -> SinkBuilder<Self> {
+        SinkBuilder::new(move |queue, create| Self::start(table, queue, create))
+    }
+
+    fn start(table: Table, queue: QueueConfig, create: bool) -> io::Result<Self> {
+        let max_permits = tokio::sync::Semaphore::MAX_PERMITS;
+        if queue.max_queue_size > max_permits
+            || queue.max_buffered_bytes > max_permits.min(u32::MAX as usize)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "ScopeDB queue limits exceed the append stream capacity",
+            ));
+        }
         let builder = table
             .append_stream()
             .failure_policy(AppendFailurePolicy::Continue)
@@ -120,6 +140,21 @@ impl ScopeDBSink {
                         }
                     };
                     runtime.block_on(async move {
+                        if create {
+                            let setup =
+                                tokio::time::timeout(Duration::from_secs(15), create_table(&table))
+                                    .await;
+                            let result = setup.unwrap_or_else(|_| {
+                                Err(io::Error::new(
+                                    io::ErrorKind::TimedOut,
+                                    "ScopeDB table setup timed out",
+                                ))
+                            });
+                            if let Err(error) = result {
+                                let _ = ready.send(Err(error));
+                                return;
+                            }
+                        }
                         let stream = match builder.build() {
                             Ok(stream) => stream,
                             Err(error) => {
@@ -183,6 +218,101 @@ impl Sink for ScopeDBSink {
             report_rejection(error);
         }
     }
+}
+
+async fn create_table(table: &Table) -> io::Result<()> {
+    let catalog = table.catalog().raw();
+    let mut definition: serde_json::Value = serde_json::from_str(include_str!("../catalog.json"))?;
+    definition["name"] = table_name(table)?.into();
+    for attempt in 0..=3 {
+        match catalog.get().await {
+            Ok(_) => return Ok(()),
+            Err(error)
+                if error.kind() == ErrorKind::NotFound && error.code() == Some("not_found") => {}
+            Err(error) => return Err(catalog_error(error)),
+        }
+        if attempt == 3 {
+            break;
+        }
+        let preview = catalog
+            .apply(
+                &definition,
+                CatalogOptions {
+                    dry_run: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(catalog_error)?;
+        if preview.before.is_some() {
+            return Ok(());
+        }
+        if preview.destructive
+            || preview.after.as_ref().and_then(|t| t.get("name")) != definition.get("name")
+        {
+            return Err(io::Error::other("unexpected ScopeDB table creation plan"));
+        }
+        match catalog
+            .apply(
+                &definition,
+                CatalogOptions {
+                    expected_version: Some(preview.version),
+                    ..Default::default()
+                },
+            )
+            .await
+        {
+            Ok(_) => return Ok(()),
+            Err(error)
+                if error.kind() == ErrorKind::ConditionNotMatch
+                    && error.code() == Some("precondition_failed")
+                    && error.catalog_outcome() == Some(CatalogMutationOutcome::Rejected) => {}
+            Err(error) => return Err(catalog_error(error)),
+        }
+    }
+    Err(io::Error::other(
+        "ScopeDB catalog changed during table creation",
+    ))
+}
+
+fn table_name(table: &Table) -> io::Result<String> {
+    let identifier = table.identifier();
+    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "invalid ScopeDB table name");
+    let (_, quoted) = identifier.rsplit_once(".`").ok_or_else(invalid)?;
+    let mut chars = quoted.strip_suffix('`').ok_or_else(invalid)?.chars();
+    let mut name = String::new();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            name.push(c);
+            continue;
+        }
+        name.push(match chars.next() {
+            Some(c @ ('`' | '\\')) => c,
+            Some('t') => '\t',
+            Some('r') => '\r',
+            Some('n') => '\n',
+            Some('x') => {
+                let hi = chars
+                    .next()
+                    .and_then(|c| c.to_digit(16))
+                    .ok_or_else(invalid)?;
+                let lo = chars
+                    .next()
+                    .and_then(|c| c.to_digit(16))
+                    .ok_or_else(invalid)?;
+                char::from_u32(hi * 16 + lo).ok_or_else(invalid)?
+            }
+            _ => return Err(invalid()),
+        });
+    }
+    Ok(name)
+}
+
+fn catalog_error(error: scopedb_client::Error) -> io::Error {
+    io::Error::other(format!(
+        "ScopeDB table setup failed ({})",
+        error.kind().as_str()
+    ))
 }
 
 fn report_rejection(error: AppendTrySendError) {
