@@ -34,6 +34,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
 clickhouse = { workspace = true }
+flume = { workspace = true }
 monotelemetry = { workspace = true }
 monotelemetry-batch = { workspace = true }
 serde_json = { workspace = true }

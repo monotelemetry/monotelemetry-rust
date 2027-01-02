@@ -181,8 +181,8 @@ fn rejects_invalid_table_names() {
 #[test]
 fn writes_from_a_synchronous_program() {
     let db = Connection::open_in_memory().unwrap();
-    db.execute_batch(SCHEMA).unwrap();
-    let sink = DuckDBSink::new(db.try_clone().unwrap(), "events").unwrap();
+    let setup = DuckDBSink::builder(db.try_clone().unwrap(), "events").auto_create_table(true);
+    let sink = pollster::block_on(setup.build()).unwrap();
     let calls = AtomicUsize::new(0);
     let app = Emitter::builder()
         .sink(FilterSink::by_event(sink.clone(), move |_| {

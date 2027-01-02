@@ -2445,6 +2445,7 @@ dependencies = [
 name = "monotelemetry-bigquery"
 version = "0.0.3"
 dependencies = [
+ "flume",
  "gcp_auth",
  "jiff",
  "monotelemetry",
@@ -2461,6 +2462,7 @@ version = "0.0.3"
 dependencies = [
  "axum",
  "clickhouse",
+ "flume",
  "jiff",
  "monotelemetry",
  "monotelemetry-batch",
@@ -2486,6 +2488,7 @@ name = "monotelemetry-duckdb"
 version = "0.0.3"
 dependencies = [
  "duckdb",
+ "flume",
  "monotelemetry",
  "monotelemetry-batch",
  "pollster",
@@ -2575,6 +2578,7 @@ name = "monotelemetry-snowflake"
 version = "0.0.3"
 dependencies = [
  "axum",
+ "flume",
  "jiff",
  "monotelemetry",
  "monotelemetry-batch",

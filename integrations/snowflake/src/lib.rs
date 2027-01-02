@@ -17,12 +17,14 @@
 #![doc = include_str!("../README.md")]
 
 use std::io;
+use std::thread;
 
 use monotelemetry::Context;
 use monotelemetry::Event;
 use monotelemetry::Sink;
 use monotelemetry::event::Body;
 use monotelemetry::event::Source;
+use monotelemetry::sink::suppress;
 use monotelemetry_batch::Batch;
 use monotelemetry_batch::QueueConfig;
 use monotelemetry_batch::write_error;
@@ -106,10 +108,7 @@ impl SnowflakeSink {
     /// ```
     pub fn new(config: SnowflakeConfig<'_>) -> io::Result<Self> {
         let (api, insert) = Self::prepare(config)?;
-        let write = Self::writer(api, insert, false)?;
-        Ok(Self {
-            batch: Batch::new("SnowflakeSink", write)?,
-        })
+        Self::start(api, insert, QueueConfig::default(), false)
     }
 
     /// Configures queue limits and optional table creation.
@@ -153,11 +152,7 @@ impl SnowflakeSink {
         Ok((api, insert))
     }
 
-    fn writer(
-        api: SqlApi,
-        insert: Value,
-        create: bool,
-    ) -> io::Result<impl FnMut(&[Event]) -> io::Result<()>> {
+    fn start(api: SqlApi, insert: Value, queue: QueueConfig, create: bool) -> io::Result<Self> {
         if create {
             let ddl = include_str!("../schema.sql").replacen(
                 "CREATE TABLE events",
@@ -169,7 +164,7 @@ impl SnowflakeSink {
             request["bindings"] = json!({"1": insert["bindings"]["1"]});
             api.execute(request)?;
         }
-        Ok(move |events: &[Event]| {
+        let batch = Batch::with_queue("SnowflakeSink", queue, move |events| {
             let mut rows = Vec::with_capacity(events.len());
             for event in events {
                 rows.push(Row {
@@ -193,7 +188,8 @@ impl SnowflakeSink {
                 }
             }
             Ok(())
-        })
+        })?;
+        Ok(Self { batch })
     }
 
     /// Waits for pending writes and keeps the sink open.
@@ -287,12 +283,24 @@ impl SnowflakeSinkBuilder {
     /// # }
     /// ```
     pub async fn build(self) -> io::Result<SnowflakeSink> {
-        let batch = Batch::with_setup("SnowflakeSink", self.queue, move || {
-            let (api, insert) = self.prepared?;
-            SnowflakeSink::writer(api, insert, self.auto_create_table)
-        })
-        .await?;
-        Ok(SnowflakeSink { batch })
+        if self.queue.max_queue_size == 0 || self.queue.max_buffered_bytes == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "queue limits must be positive",
+            ));
+        }
+        let (api, insert) = self.prepared?;
+        let start = move || SnowflakeSink::start(api, insert, self.queue, self.auto_create_table);
+        if !self.auto_create_table {
+            return start();
+        }
+        let (send, receive) = flume::bounded(1);
+        thread::Builder::new()
+            .name("SnowflakeSink-setup".into())
+            .spawn(move || {
+                let _ = send.send(suppress(start));
+            })?;
+        receive.recv_async().await.map_err(io::Error::other)?
     }
 }
 

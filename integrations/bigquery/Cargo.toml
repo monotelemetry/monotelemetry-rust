@@ -33,6 +33,7 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
+flume = { workspace = true }
 gcp_auth = { workspace = true }
 jiff = { workspace = true }
 monotelemetry = { workspace = true }

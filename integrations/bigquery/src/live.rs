@@ -15,7 +15,6 @@
 use jiff::Timestamp;
 use monotelemetry::Context;
 use monotelemetry::Emitter;
-use monotelemetry_batch::Batch;
 use serde_json::Value;
 use serde_json::json;
 use ureq::http::HeaderValue;
@@ -49,18 +48,12 @@ async fn emulator_round_trip() -> Result<(), Box<dyn std::error::Error>> {
     ));
     let name = format!("events_{}", Timestamp::now().as_nanosecond());
     let table = format!("mtel-local.telemetry.{name}");
-    let open = async || -> std::io::Result<BigQuerySink> {
-        let endpoint = endpoint.clone();
-        let table = table.clone();
-        let batch = Batch::with_setup("BigQuerySink", Default::default(), move || {
-            BigQuerySink::connect(&table, true, &endpoint, |_| {
-                Ok(HeaderValue::from_static("Bearer test"))
-            })
+    let open = || {
+        BigQuerySink::connect(&table, Default::default(), true, &endpoint, |_| {
+            Ok(HeaderValue::from_static("Bearer test"))
         })
-        .await?;
-        Ok(BigQuerySink { batch })
     };
-    open().await?.shutdown().await;
+    open()?.shutdown().await;
     let url =
         format!("{endpoint}/bigquery/v2/projects/mtel-local/datasets/telemetry/tables/{name}");
     let metadata = || -> Result<Value, Box<dyn std::error::Error>> {
@@ -74,7 +67,7 @@ async fn emulator_round_trip() -> Result<(), Box<dyn std::error::Error>> {
     ureq::patch(&url)
         .content_type("application/json")
         .send(r#"{"description":"custom"}"#)?;
-    let sink = open().await?;
+    let sink = open()?;
     assert_eq!(metadata()?["description"], "custom");
     round_trip(sink, &table, request).await
 }

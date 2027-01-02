@@ -24,6 +24,7 @@ pub use duckdb;
 use duckdb::Connection;
 use monotelemetry::Event;
 use monotelemetry::Sink;
+use monotelemetry::sink::suppress;
 use monotelemetry_batch::Batch;
 use monotelemetry_batch::QueueConfig;
 use monotelemetry_batch::write_error;
@@ -59,10 +60,7 @@ impl DuckDBSink {
     /// }
     /// ```
     pub fn new(connection: Connection, table: &str) -> io::Result<Self> {
-        let write = Self::writer(connection, table, false)?;
-        Ok(Self {
-            batch: Batch::new("DuckDBSink", write)?,
-        })
+        Self::start(connection, table, QueueConfig::default(), false)
     }
 
     /// Configures queue limits and optional table creation.
@@ -89,11 +87,12 @@ impl DuckDBSink {
         }
     }
 
-    fn writer(
+    fn start(
         mut connection: Connection,
         table: &str,
+        queue: QueueConfig,
         create: bool,
-    ) -> io::Result<impl FnMut(&[Event]) -> io::Result<()> + use<>> {
+    ) -> io::Result<Self> {
         let mut parts = Vec::new();
         for part in table.split('.') {
             if parts.len() == 3
@@ -117,7 +116,7 @@ impl DuckDBSink {
                     value -> 'body', value -> 'source', value -> 'context'
              FROM json_each(?)"
         );
-        Ok(move |events: &[Event]| {
+        let batch = Batch::with_queue("DuckDBSink", queue, move |events| {
             let rows = serde_json::to_string(events)?;
             let tx = connection
                 .transaction()
@@ -134,7 +133,8 @@ impl DuckDBSink {
             })?;
             tx.commit()
                 .map_err(|_| write_error("could not commit the transaction"))
-        })
+        })?;
+        Ok(Self { batch })
     }
 
     /// Waits for pending writes and keeps the sink open.
@@ -252,11 +252,30 @@ impl DuckDBSinkBuilder {
     /// # }
     /// ```
     pub async fn build(self) -> io::Result<DuckDBSink> {
-        let batch = Batch::with_setup("DuckDBSink", self.queue, move || {
-            DuckDBSink::writer(self.connection, &self.table, self.auto_create_table)
-        })
-        .await?;
-        Ok(DuckDBSink { batch })
+        if self.queue.max_queue_size == 0 || self.queue.max_buffered_bytes == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "queue limits must be positive",
+            ));
+        }
+        let start = move || {
+            DuckDBSink::start(
+                self.connection,
+                &self.table,
+                self.queue,
+                self.auto_create_table,
+            )
+        };
+        if !self.auto_create_table {
+            return start();
+        }
+        let (send, receive) = flume::bounded(1);
+        thread::Builder::new()
+            .name("DuckDBSink-setup".into())
+            .spawn(move || {
+                let _ = send.send(suppress(start));
+            })?;
+        receive.recv_async().await.map_err(io::Error::other)?
     }
 }
 

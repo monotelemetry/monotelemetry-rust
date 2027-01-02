@@ -16,13 +16,16 @@
 #![forbid(unsafe_code)]
 #![doc = include_str!("../README.md")]
 
+use std::future::poll_fn;
 use std::io;
+use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 
 use monotelemetry::Event;
 use monotelemetry::Sink;
 use monotelemetry::event::Value;
+use monotelemetry::sink::suppress;
 use monotelemetry::sink::warn;
 use monotelemetry_batch::Batch;
 use monotelemetry_batch::QueueConfig;
@@ -67,10 +70,7 @@ impl PostgresSink {
     /// ```
     pub fn new(pool: PgPool, table: &str) -> io::Result<Self> {
         let runtime = Handle::try_current().map_err(io::Error::other)?;
-        let write = Self::writer(runtime, pool, table, false)?;
-        Ok(Self {
-            batch: Batch::new("PostgresSink", write)?,
-        })
+        Self::start(runtime, pool, &table_name(table)?, QueueConfig::default())
     }
 
     /// Configures queue limits and optional table creation. Create the builder inside the pool's
@@ -92,36 +92,21 @@ impl PostgresSink {
     pub fn builder(pool: PgPool, table: &str) -> PostgresSinkBuilder {
         PostgresSinkBuilder {
             pool,
-            table: table.to_owned(),
+            target: table_name(table),
             runtime: Handle::try_current().map_err(io::Error::other),
             queue: QueueConfig::default(),
             auto_create_table: false,
         }
     }
 
-    fn writer(
-        runtime: Handle,
-        pool: PgPool,
-        table: &str,
-        create: bool,
-    ) -> io::Result<impl FnMut(&[Event]) -> io::Result<()> + use<>> {
-        let target = table_name(table)?;
-        if create {
-            runtime.block_on(async {
-                timeout(Duration::from_secs(10), create_table(&pool, &target))
-                    .await
-                    .map_err(|_| {
-                        io::Error::new(io::ErrorKind::TimedOut, "PostgreSQL table setup timed out")
-                    })?
-            })?;
-        }
+    fn start(runtime: Handle, pool: PgPool, target: &str, queue: QueueConfig) -> io::Result<Self> {
         let sql: Arc<str> = format!(
             "INSERT INTO {target} (time, name, body, source, context)
              SELECT * FROM jsonb_to_recordset($1) AS e(
                  time timestamptz, name text, body jsonb, source jsonb, context jsonb)"
         )
         .into();
-        Ok(move |events: &[Event]| {
+        let batch = Batch::with_queue("PostgresSink", queue, move |events| {
             const TIMEOUT: Duration = Duration::from_secs(10);
             let result = runtime
                 .block_on(async {
@@ -167,7 +152,8 @@ impl PostgresSink {
                 return Err(write_error("PostgreSQL did not insert the full batch"));
             }
             Ok(())
-        })
+        })?;
+        Ok(Self { batch })
     }
 
     /// Waits for pending writes and keeps the sink open.
@@ -207,7 +193,7 @@ impl PostgresSink {
 /// ```
 pub struct PostgresSinkBuilder {
     pool: PgPool,
-    table: String,
+    target: io::Result<String>,
     runtime: io::Result<Handle>,
     queue: QueueConfig,
     auto_create_table: bool,
@@ -263,16 +249,28 @@ impl PostgresSinkBuilder {
     /// # }
     /// ```
     pub async fn build(self) -> io::Result<PostgresSink> {
-        let batch = Batch::with_setup("PostgresSink", self.queue, move || {
-            PostgresSink::writer(
-                self.runtime?,
-                self.pool,
-                &self.table,
-                self.auto_create_table,
-            )
-        })
-        .await?;
-        Ok(PostgresSink { batch })
+        if self.queue.max_queue_size == 0 || self.queue.max_buffered_bytes == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "queue limits must be positive",
+            ));
+        }
+        let runtime = self.runtime?;
+        let target = self.target?;
+        if self.auto_create_table {
+            let mut setup = pin!(async {
+                timeout(Duration::from_secs(10), create_table(&self.pool, &target)).await
+            });
+            poll_fn(|cx| {
+                let _guard = runtime.enter();
+                suppress(|| setup.as_mut().poll(cx))
+            })
+            .await
+            .map_err(|_| {
+                io::Error::new(io::ErrorKind::TimedOut, "PostgreSQL table setup timed out")
+            })??;
+        }
+        PostgresSink::start(runtime, self.pool, &target, self.queue)
     }
 }
 

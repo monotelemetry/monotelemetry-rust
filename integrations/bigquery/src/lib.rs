@@ -17,10 +17,12 @@
 #![doc = include_str!("../README.md")]
 
 use std::io;
+use std::thread;
 use std::time::Duration;
 
 use monotelemetry::Event;
 use monotelemetry::Sink;
+use monotelemetry::sink::suppress;
 use monotelemetry::sink::warn;
 use monotelemetry_batch::Batch;
 use monotelemetry_batch::QueueConfig;
@@ -85,10 +87,7 @@ impl BigQuerySink {
     /// }
     /// ```
     pub fn new(table: &str) -> io::Result<Self> {
-        let write = Self::writer(table, false)?;
-        Ok(Self {
-            batch: Batch::new("BigQuerySink", write)?,
-        })
+        Self::start(table, QueueConfig::default(), false)
     }
 
     /// Configures queue limits and optional table creation. Table creation requires BigQuery table
@@ -114,10 +113,7 @@ impl BigQuerySink {
         }
     }
 
-    fn writer(
-        table: &str,
-        create: bool,
-    ) -> io::Result<impl FnMut(&[Event]) -> io::Result<()> + use<>> {
+    fn start(table: &str, queue: QueueConfig, create: bool) -> io::Result<Self> {
         let mut runtime = None;
         let mut provider = None;
         let authenticate = move |scope: &str| {
@@ -154,21 +150,20 @@ impl BigQuerySink {
         };
         Self::connect(
             table,
+            queue,
             create,
             "https://bigquery.googleapis.com",
             authenticate,
         )
     }
 
-    fn connect<A>(
+    fn connect(
         table: &str,
+        queue: QueueConfig,
         create: bool,
         endpoint: &str,
-        mut authenticate: A,
-    ) -> io::Result<impl FnMut(&[Event]) -> io::Result<()> + use<A>>
-    where
-        A: FnMut(&str) -> io::Result<HeaderValue> + Send + 'static,
-    {
+        mut authenticate: impl FnMut(&str) -> io::Result<HeaderValue> + Send + 'static,
+    ) -> io::Result<Self> {
         let mut parts = table.split('.');
         let (Some(project), Some(dataset), Some(table), None) =
             (parts.next(), parts.next(), parts.next(), parts.next())
@@ -237,7 +232,7 @@ impl BigQuerySink {
         }
         let mut authenticate =
             move || authenticate("https://www.googleapis.com/auth/bigquery.insertdata");
-        Ok(move |events: &[Event]| {
+        let batch = Batch::with_queue("BigQuerySink", queue, move |events| {
             let mut payload = Vec::new();
             for event in events {
                 let row = serde_json::to_vec(&Row {
@@ -273,7 +268,8 @@ impl BigQuerySink {
                 send(&agent, &url, authenticate()?, &mut payload)?;
             }
             Ok(())
-        })
+        })?;
+        Ok(Self { batch })
     }
 
     /// Waits for pending writes and keeps the sink open.
@@ -392,11 +388,23 @@ impl BigQuerySinkBuilder {
     /// # }
     /// ```
     pub async fn build(self) -> io::Result<BigQuerySink> {
-        let batch = Batch::with_setup("BigQuerySink", self.queue, move || {
-            BigQuerySink::writer(&self.table, self.auto_create_table)
-        })
-        .await?;
-        Ok(BigQuerySink { batch })
+        if self.queue.max_queue_size == 0 || self.queue.max_buffered_bytes == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "queue limits must be positive",
+            ));
+        }
+        let start = move || BigQuerySink::start(&self.table, self.queue, self.auto_create_table);
+        if !self.auto_create_table {
+            return start();
+        }
+        let (send, receive) = flume::bounded(1);
+        thread::Builder::new()
+            .name("BigQuerySink-setup".into())
+            .spawn(move || {
+                let _ = send.send(suppress(start));
+            })?;
+        receive.recv_async().await.map_err(io::Error::other)?
     }
 }
 

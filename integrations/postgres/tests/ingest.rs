@@ -52,11 +52,13 @@ async fn validates_table_names_before_connecting() {
 }
 
 #[tokio::test]
-async fn flush_reports_closed_pool() {
+async fn closed_pool_fails_table_setup_but_keeps_delivery_best_effort() {
     let pool = PgPool::connect_lazy("postgres://localhost/test").unwrap();
     let sink = PostgresSink::new(pool.clone(), "events").unwrap();
     let emitter = Emitter::builder().sink(sink.clone()).build();
     pool.close().await;
+    let setup = PostgresSink::builder(pool, "events").auto_create_table(true);
+    assert!(tokio::spawn(setup.build()).await.unwrap().is_err());
     monotelemetry::event!(emitter, "comment.posted");
     sink.flush().await;
     sink.shutdown().await;

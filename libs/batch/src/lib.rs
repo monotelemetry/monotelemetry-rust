@@ -164,58 +164,6 @@ impl Batch {
         config: QueueConfig,
         write: impl FnMut(&[Event]) -> io::Result<()> + Send + 'static,
     ) -> io::Result<Self> {
-        Self::spawn(name, config, move || Some(write))
-    }
-
-    /// Initializes the writer on its delivery thread, returning setup errors before accepting
-    /// events. Queue limits are validated before setup runs.
-    ///
-    /// ```rust
-    /// use monotelemetry::Event;
-    /// use monotelemetry_batch::Batch;
-    /// use monotelemetry_batch::QueueConfig;
-    ///
-    /// # async fn output() -> std::io::Result<Batch> {
-    /// Batch::with_setup("Console", QueueConfig::default(), || {
-    ///     Ok(|events: &[Event]| {
-    ///         println!("{} events", events.len());
-    ///         Ok(())
-    ///     })
-    /// })
-    /// .await
-    /// # }
-    /// ```
-    pub async fn with_setup<W>(
-        name: &'static str,
-        config: QueueConfig,
-        setup: impl FnOnce() -> io::Result<W> + Send + 'static,
-    ) -> io::Result<Self>
-    where
-        W: FnMut(&[Event]) -> io::Result<()>,
-    {
-        let (ready, started) = flume::bounded(1);
-        let batch = Self::spawn(name, config, move || match setup() {
-            Ok(write) => {
-                ready.send(Ok(())).ok()?;
-                Some(write)
-            }
-            Err(error) => {
-                let _ = ready.send(Err(error));
-                None
-            }
-        })?;
-        started.recv_async().await.map_err(io::Error::other)??;
-        Ok(batch)
-    }
-
-    fn spawn<W>(
-        name: &'static str,
-        config: QueueConfig,
-        start: impl FnOnce() -> Option<W> + Send + 'static,
-    ) -> io::Result<Self>
-    where
-        W: FnMut(&[Event]) -> io::Result<()>,
-    {
         if config.max_queue_size == 0 || config.max_buffered_bytes == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -236,9 +184,7 @@ impl Batch {
         let weak = Arc::downgrade(&state);
         thread::Builder::new().name(name.into()).spawn(move || {
             suppress(|| {
-                if let Some(write) = start() {
-                    run(rx, name, weak, write);
-                }
+                run(rx, name, weak, write);
                 drop(done);
             });
         })?;

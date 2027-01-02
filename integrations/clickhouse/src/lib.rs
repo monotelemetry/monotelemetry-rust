@@ -17,6 +17,7 @@
 #![doc = include_str!("../README.md")]
 
 use std::io;
+use std::thread;
 use std::time::Duration;
 
 pub use clickhouse;
@@ -24,6 +25,7 @@ use clickhouse::Client;
 use clickhouse::error::Error;
 use monotelemetry::Event;
 use monotelemetry::Sink;
+use monotelemetry::sink::suppress;
 use monotelemetry_batch::Batch;
 use monotelemetry_batch::QueueConfig;
 use monotelemetry_batch::write_error;
@@ -60,10 +62,7 @@ impl ClickHouseSink {
     /// }
     /// ```
     pub fn new(client: Client, table: &str) -> io::Result<Self> {
-        let write = Self::writer(client, table, false)?;
-        Ok(Self {
-            batch: Batch::new("ClickHouseSink", write)?,
-        })
+        Self::start(client, table, QueueConfig::default(), false)
     }
 
     /// Configures queue limits and optional table creation.
@@ -90,11 +89,7 @@ impl ClickHouseSink {
         }
     }
 
-    fn writer(
-        client: Client,
-        table: &str,
-        create: bool,
-    ) -> io::Result<impl FnMut(&[Event]) -> io::Result<()> + use<>> {
+    fn start(client: Client, table: &str, queue: QueueConfig, create: bool) -> io::Result<Self> {
         if table.is_empty()
             || table.as_bytes()[0].is_ascii_digit()
             || !table
@@ -139,7 +134,7 @@ impl ClickHouseSink {
             })?;
             runtime = Some(rt);
         }
-        Ok(move |events: &[Event]| {
+        let batch = Batch::with_queue("ClickHouseSink", queue, move |events| {
             const TIMEOUT: Duration = Duration::from_secs(5);
             const INSERT: &str = "INSERT INTO {table:Identifier} (time, name, body, source, context) \
                                   FORMAT JSONEachRow";
@@ -159,7 +154,8 @@ impl ClickHouseSink {
                 insert.send(data.into()).await.map_err(insert_error)?;
                 insert.end().await.map_err(insert_error)
             })
-        })
+        })?;
+        Ok(Self { batch })
     }
 
     /// Waits for pending writes and keeps the sink open.
@@ -254,11 +250,25 @@ impl ClickHouseSinkBuilder {
     /// # }
     /// ```
     pub async fn build(self) -> io::Result<ClickHouseSink> {
-        let batch = Batch::with_setup("ClickHouseSink", self.queue, move || {
-            ClickHouseSink::writer(self.client, &self.table, self.auto_create_table)
-        })
-        .await?;
-        Ok(ClickHouseSink { batch })
+        if self.queue.max_queue_size == 0 || self.queue.max_buffered_bytes == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "queue limits must be positive",
+            ));
+        }
+        let start = move || {
+            ClickHouseSink::start(self.client, &self.table, self.queue, self.auto_create_table)
+        };
+        if !self.auto_create_table {
+            return start();
+        }
+        let (send, receive) = flume::bounded(1);
+        thread::Builder::new()
+            .name("ClickHouseSink-setup".into())
+            .spawn(move || {
+                let _ = send.send(suppress(start));
+            })?;
+        receive.recv_async().await.map_err(io::Error::other)?
     }
 }
 
