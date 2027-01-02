@@ -14,6 +14,7 @@
 
 use monotelemetry::Context;
 use monotelemetry::Emitter;
+use monotelemetry::Scope;
 use monotelemetry::Sink;
 use monotelemetry::sink::FilterSink;
 use monotelemetry::sink::JsonSink;
@@ -42,7 +43,7 @@ fn main() {
         .build();
     emitter.install().unwrap();
     {
-        let _scope = Context::current().with("order_id", "ord-42").bind();
+        let _scope = Scope::bind(Context::current().with("order_id", "ord-42"));
         monotelemetry::event!("payment.retry", attempt = 2);
         monotelemetry::event!(
             "payment.finished",

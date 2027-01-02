@@ -15,7 +15,7 @@
 use monotelemetry_core::event::Value;
 use serde::Serialize;
 
-use crate::diagnostic::warn;
+use crate::diagnostic;
 
 /// Captures a serializable field. A serialization error produces null and a diagnostic.
 ///
@@ -29,7 +29,7 @@ pub fn capture<T: Serialize + ?Sized>(value: &T) -> Value {
     match monotelemetry_value::to_value(value) {
         Ok(value) => value,
         Err(_) => {
-            warn("event", "could not serialize a field, using null", "");
+            diagnostic("event", "could not serialize a field, using null", "");
             Value::Null
         }
     }

@@ -13,3 +13,5 @@ CREATE INDEX ON events USING BRIN (time)
     );
 CREATE INDEX ON events
     USING GIN (context jsonb_path_ops);
+
+COMMENT ON TABLE events IS 'One row per MonoTelemetry event';

@@ -15,6 +15,7 @@
 use log::Log as _;
 use monotelemetry::Context;
 use monotelemetry::Emitter;
+use monotelemetry::Scope;
 use monotelemetry::sink::FilterSink;
 use monotelemetry_test::Recorder;
 use tracing::Level;
@@ -39,8 +40,8 @@ fn log_records_have_the_same_name_and_fields_through_either_route() {
         .args(format_args!("connection lost"))
         .build();
     tracing::subscriber::with_default(subscriber, || {
-        let _emitter = emitter.bind();
-        let _scope = Context::current().with("request", "req-1").bind();
+        let _emitter = Scope::bind(emitter);
+        let _scope = Scope::bind(Context::current().with("request", "req-1"));
         direct.log(&record);
         assert!(forwarded.enabled(record.metadata()));
         forwarded.log(&record);
@@ -71,7 +72,7 @@ fn source_and_body_fields_are_independent_across_translators() {
     let emitter = Emitter::builder().sink(memory.clone()).build();
     let subscriber = tracing_subscriber::registry().with(monotelemetry_tracing::layer());
     tracing::subscriber::with_default(subscriber, || {
-        let _emitter = emitter.bind();
+        let _emitter = Scope::bind(emitter);
         tracing::info!(
             target: "db::pool",
             target = "orders",
@@ -156,7 +157,7 @@ fn probes_and_sink_order_do_not_change_event_filtering() {
             }
             .build();
             {
-                let _emitter = emitter.bind();
+                let _emitter = Scope::bind(emitter);
                 for _ in 0..10 {
                     monotelemetry::event!("log");
                 }
@@ -210,7 +211,7 @@ fn a_custom_sink_reads_the_same_scalar_types_from_all_three_sources() {
     let emitter = Emitter::builder().sink(Check(count.clone())).build();
     let subscriber = tracing_subscriber::registry().with(monotelemetry_tracing::layer());
     tracing::subscriber::with_default(subscriber, || {
-        let _emitter = emitter.bind();
+        let _emitter = Scope::bind(emitter);
         monotelemetry::event!(
             "log",
             rows = 7u64,
@@ -245,8 +246,8 @@ fn capture_can_route_same_named_events_without_changing_the_callers_scope() {
     let translator = monotelemetry_log::Translator::new(logs.clone());
     let subscriber = tracing_subscriber::registry().with(monotelemetry_tracing::layer_for(logs));
     tracing::subscriber::with_default(subscriber, || {
-        let _emitter = app.bind();
-        let _guard = Context::current().with("file_id", "F42").bind();
+        let _emitter = Scope::bind(app);
+        let _guard = Scope::bind(Context::current().with("file_id", "F42"));
         let _span = tracing::info_span!("index").entered();
         let record = log::Record::builder()
             .args(format_args!("captured"))
@@ -261,10 +262,7 @@ fn capture_can_route_same_named_events_without_changing_the_callers_scope() {
     assert_eq!(direct[0].name, "file.indexed");
     let captured = captured.take();
     assert_eq!(
-        captured
-            .iter()
-            .map(|row| row.name.as_ref())
-            .collect::<Vec<_>>(),
+        captured.iter().map(|row| row.name).collect::<Vec<_>>(),
         ["log", "file.indexed", "span"]
     );
     for row in captured {

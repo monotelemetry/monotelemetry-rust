@@ -42,7 +42,7 @@ use opentelemetry_sdk::logs::InMemoryLogExporter;
 use opentelemetry_sdk::logs::SdkLogRecord;
 use opentelemetry_sdk::logs::SdkLoggerProvider;
 use opentelemetry_sdk::trace::SdkTracerProvider;
-use tracecontext::propagation;
+use tracecontext::TraceContext;
 
 fn capture(emit: impl FnOnce(&Scope)) -> Vec<SdkLogRecord> {
     let exporter = InMemoryLogExporter::default();
@@ -52,7 +52,8 @@ fn capture(emit: impl FnOnce(&Scope)) -> Vec<SdkLogRecord> {
     let emitter = Emitter::builder()
         .sink(OpenTelemetrySink::new(provider))
         .build();
-    emit(&Scope::current().with(&emitter));
+    let scope = Scope::current().with(emitter);
+    emit(&scope);
     exporter
         .get_emitted_logs()
         .unwrap()
@@ -289,7 +290,7 @@ fn callsite_fields_in_source_context_and_body_remain_independent() {
     let records = capture(|scope| {
         let _scope = scope
             .with(
-                Context::from(scope)
+                Context::from_scope(scope)
                     .with("source", "upstream")
                     .with("component", "outside")
                     .with("code.line.number", "shadowed"),
@@ -356,7 +357,7 @@ fn locations_preserve_drive_letters_and_skip_incomplete_coordinates() {
         let emitter = Emitter::builder()
             .source("component", "driver")
             .source("code_location", location);
-        let _emitter = emitter.sink(sink.clone()).build().bind();
+        let _emitter = Scope::bind(emitter.sink(sink.clone()).build());
         dispatch::prepare("query")
             .unwrap()
             .emit(|_, _| Body::default());
@@ -384,7 +385,7 @@ fn typed_fields_and_trace_context_reach_the_exporter_without_duplicate_keys() {
     let records = capture(|ctx| {
         let _scope = ctx
             .with(
-                Context::from(ctx)
+                Context::from_scope(ctx)
                     .with("tenant", "outside")
                     .with("trace_id", "11".repeat(16))
                     .with("span_id", "22".repeat(8))
@@ -476,28 +477,30 @@ fn recorded_ids_take_precedence_without_mixing_spans() {
         }
         {
             let _scope = ctx
-                .with(Context::from(ctx).with("trace_id", active.trace_id()))
+                .with(Context::from_scope(ctx).with("trace_id", active.trace_id()))
                 .enter();
             monotelemetry::event!("matching", span_id = "aaaaaaaaaaaaaaaa");
         }
         {
             let _scope = ctx
-                .with(Context::from(ctx).with("trace_id", "11".repeat(16)))
+                .with(Context::from_scope(ctx).with("trace_id", "11".repeat(16)))
                 .enter();
             monotelemetry::event!("different");
         }
         let _scope = ctx.enter();
         {
-            let _matching = Context::current()
-                .with("trace_id", active.trace_id())
-                .with("span_id", active.span_id())
-                .bind();
+            let _matching = Scope::bind(
+                Context::current()
+                    .with("trace_id", active.trace_id())
+                    .with("span_id", active.span_id()),
+            );
             monotelemetry::event!("matching.pair");
         }
-        let _other = Context::current()
-            .with("trace_id", "11".repeat(16))
-            .with("span_id", "22".repeat(8))
-            .bind();
+        let _other = Scope::bind(
+            Context::current()
+                .with("trace_id", "11".repeat(16))
+                .with("span_id", "22".repeat(8)),
+        );
         monotelemetry::event!("other", trace_flags = 3);
         monotelemetry::event!(
             "span",
@@ -685,7 +688,7 @@ fn direct_emission_uses_the_native_name_and_preserves_invalid_ids_and_large_inte
             context.insert("trace_id", "00".repeat(16));
             context.insert("span_id", "22".repeat(8));
             context.insert("trace_flags", "01");
-            Body::from([("total", u64::MAX.into()), ("missing", Value::Null)])
+            Body::from_iter([("total", u64::MAX.into()), ("missing", Value::Null)])
         });
         monotelemetry::event!("db.pool");
     });
@@ -711,7 +714,7 @@ fn name_and_callsite_attributes_are_exported_verbatim() {
         let _scope = ctx.enter();
         dispatch::prepare("db.pool").unwrap().emit(|_, context| {
             context.insert("monotelemetry.event.name", "context");
-            Body::from([
+            Body::from_iter([
                 ("event.name", "query".into()),
                 ("callsite", event::capture(&callsite)),
             ])
@@ -757,7 +760,7 @@ fn rewritten_logs_only_export_the_remaining_error_field() {
         .with_scope(InstrumentationScope::builder("app").build());
     let app = Emitter::builder().sink(Filter(sink)).build();
     {
-        let _emitter = app.bind();
+        let _emitter = Scope::bind(app);
         let error = std::io::Error::other("offline");
         monotelemetry_log::Translator::default().log(
             &log::Record::builder()
@@ -786,7 +789,7 @@ fn an_application_event_named_span_event_keeps_its_own_body() {
         let _scope = ctx.enter();
         dispatch::prepare("span.event")
             .unwrap()
-            .emit(|_, _| Body::from([("event_name", "user".into())]));
+            .emit(|_, _| Body::from_iter([("event_name", "user".into())]));
     });
     let record = &records[0];
     assert_eq!(record.event_name(), Some("span.event"));
@@ -802,7 +805,7 @@ fn mapping_preserves_literal_names_for_opentelemetry() {
         .build();
     let sink = MapSink::new(OpenTelemetrySink::new(provider), |mut event| {
         if event.name == "internal" {
-            event.name = "public".into();
+            event.name = "public";
         }
         event
     });
@@ -823,14 +826,14 @@ fn span_context_fills_only_compatible_ids() {
     let provider = SdkTracerProvider::builder().build();
     let span = provider.tracer("app").start("job");
     let ids = span.span_context();
-    let _app = app.bind();
+    let _app = Scope::bind(app);
     let empty = Context::current();
     let trace = empty.clone().with("trace_id", ids.trace_id());
     let span_only = empty.clone().with("span_id", ids.span_id());
     let pair = trace.clone().with("span_id", ids.span_id());
     let _active = opentelemetry::Context::current_with_span(span).attach();
     for fields in [empty.clone(), trace, span_only, pair.clone()] {
-        let _scope = fields.bind();
+        let _scope = Scope::bind(fields);
         monotelemetry::event!("job.started");
         assert_eq!(output.take()[0].context, pair);
     }
@@ -839,7 +842,7 @@ fn span_context_fills_only_compatible_ids() {
         empty.clone().with("span_id", ""),
         pair.with("span_id", "other"),
     ] {
-        let _scope = fields.clone().bind();
+        let _scope = Scope::bind(fields.clone());
         monotelemetry::event!("job.started");
         assert_eq!(output.take()[0].context, fields);
     }
@@ -861,22 +864,19 @@ fn incoming_and_active_ids_follow_wrapper_order() {
         .sink(TraceIdSink::new(SpanContextSink::new(mtel.clone())))
         .sink(SpanContextSink::new(TraceIdSink::new(otel.clone())))
         .build();
-    let _guard = app.bind();
+    let _guard = Scope::bind(app);
     monotelemetry::event!("scheduled");
-    let _scope = propagation::receive(&Scope::current(), |name| {
-        (name == "traceparent").then_some(parent.as_bytes())
-    })
-    .enter();
+    let _scope = Scope::bind(TraceContext::from_headers(parent, None).unwrap());
     monotelemetry::event!("received");
     {
-        let _guard = Context::current().with("span_id", "other").bind();
+        let _guard = Scope::bind(Context::current().with("span_id", "other"));
         monotelemetry::event!("conflicting");
     }
     {
-        let _guard = Context::current().with("span_id", &id).bind();
+        let _guard = Scope::bind(Context::current().with("span_id", &id));
         monotelemetry::event!("matching");
     }
-    let _empty = Context::current().with("trace_id", "").bind();
+    let _empty = Scope::bind(Context::current().with("trace_id", ""));
     monotelemetry::event!("explicit");
     let pair = (Some(local.as_str()), Some(id.as_str()));
     let explicit = (Some(""), None);
@@ -932,7 +932,7 @@ fn nested_values_and_large_integers_preserve_their_export_types() {
     let records = capture(|ctx| {
         let _scope = ctx.enter();
         dispatch::prepare("measure").unwrap().emit(|_, _| {
-            Body::from([
+            Body::from_iter([
                 ("exact", ((1u64 << 53) + 1).into()),
                 ("max", i64::MAX.into()),
                 ("min", i64::MIN.into()),

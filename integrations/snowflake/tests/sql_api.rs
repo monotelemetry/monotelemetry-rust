@@ -80,11 +80,48 @@ fn config(endpoint: &str) -> SnowflakeConfig<'_> {
 fn event() -> Event {
     Event {
         time: -1,
-        name: "comment.posted".into(),
+        name: "comment.posted",
         source: Default::default(),
         context: Context::default(),
         body: Default::default(),
     }
+}
+
+#[tokio::test]
+async fn creates_the_bound_table_before_writing_and_surfaces_setup_errors() {
+    let (endpoint, mut requests) = server([
+        OK.into_response(),
+        OK.into_response(),
+        StatusCode::FORBIDDEN.into_response(),
+    ])
+    .await;
+    let mut destination = config(&endpoint);
+    destination.table = r#""events; 'archive'""#;
+    let sink = SnowflakeSink::builder(destination)
+        .auto_create_table(true)
+        .build()
+        .await
+        .unwrap();
+    let (_, _, _, body) = requests.try_recv().unwrap();
+    let request: Json = serde_json::from_slice(&body).unwrap();
+    let ddl = request["statement"].as_str().unwrap();
+    assert!(ddl.starts_with("CREATE TABLE IF NOT EXISTS IDENTIFIER(?)"));
+    assert!(ddl.contains("One row per MonoTelemetry event"));
+    assert_eq!(
+        request["bindings"],
+        json!({"1":{"type":"TEXT","value":r#""events; 'archive'""#}})
+    );
+    sink.emit(event());
+    sink.shutdown().await;
+    let (_, _, _, body) = requests.try_recv().unwrap();
+    let insert: Json = serde_json::from_slice(&body).unwrap();
+    assert_eq!(insert["bindings"]["1"], request["bindings"]["1"]);
+    assert!(insert["bindings"]["2"]["value"].is_string());
+    let result = SnowflakeSink::builder(config(&endpoint))
+        .auto_create_table(true)
+        .build()
+        .await;
+    assert!(result.is_err_and(|e| e.to_string().contains("403")));
 }
 
 #[tokio::test]
@@ -101,7 +138,7 @@ async fn binds_the_table_and_typed_events_in_one_insert() {
     let time: Timestamp = "2026-01-02T03:04:05.123456789+08:00".parse().unwrap();
     sink.emit(Event {
         time: time.as_nanosecond().try_into().unwrap(),
-        name: "comment.'posted?".into(),
+        name: "comment.'posted?",
         source: [
             ("service", "comments".into()),
             ("service_version", "v2".into()),
@@ -112,7 +149,7 @@ async fn binds_the_table_and_typed_events_in_one_insert() {
         context: Context::default()
             .with("user_id", "U7")
             .with("post_id", "P42"),
-        body: Body::from([("mentions", 3.into()), ("nested", capture(&nested))]),
+        body: Body::from_iter([("mentions", 3.into()), ("nested", capture(&nested))]),
     });
     sink.clone().emit(event());
     sink.flush().await;
@@ -309,4 +346,40 @@ fn rejects_invalid_origins_and_bearer_tokens() {
         assert_eq!(error.kind(), ErrorKind::InvalidInput);
         assert!(!format!("{error:?}").contains(TOKEN));
     }
+}
+
+#[tokio::test]
+async fn rotates_credentials_across_clones_without_exposing_or_replaying_them() {
+    let (endpoint, mut requests) = server([
+        OK.into_response(),
+        StatusCode::UNAUTHORIZED.into_response(),
+        OK.into_response(),
+    ])
+    .await;
+    let sink = SnowflakeSink::new(config(&endpoint)).unwrap();
+    let other = sink.clone();
+    sink.emit(event());
+    sink.flush().await;
+    assert_eq!(
+        requests.try_recv().unwrap().2["authorization"],
+        format!("Bearer {TOKEN}")
+    );
+    other.set_token("replacement").unwrap();
+    let error = sink.set_token("invalid secret").unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::InvalidInput);
+    assert!(!error.to_string().contains("secret"));
+    sink.emit(event());
+    sink.flush().await;
+    assert_eq!(
+        requests.try_recv().unwrap().2["authorization"],
+        "Bearer replacement"
+    );
+    sink.set_token("renewed").unwrap();
+    other.emit(event());
+    other.shutdown().await;
+    assert_eq!(
+        requests.try_recv().unwrap().2["authorization"],
+        "Bearer renewed"
+    );
+    assert!(requests.try_recv().is_err());
 }

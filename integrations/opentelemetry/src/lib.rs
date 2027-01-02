@@ -16,7 +16,7 @@
 #![forbid(unsafe_code)]
 #![doc = include_str!("../README.md")]
 
-use std::borrow::Cow;
+use std::sync::OnceLock;
 
 use monotelemetry::Context;
 use monotelemetry::Emitter;
@@ -43,9 +43,13 @@ use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::logs::LoggerProviderBuilder;
 use opentelemetry_sdk::logs::SdkLogger;
 use opentelemetry_sdk::logs::SdkLoggerProvider;
+use tracing::Dispatch;
 use tracing::Subscriber;
+use tracing::dispatcher::WeakDispatch;
+use tracing::span::Id;
 pub use tracing_opentelemetry;
 use tracing_subscriber::Layer;
+use tracing_subscriber::layer;
 use tracing_subscriber::registry::LookupSpan;
 
 /// Combines MonoTelemetry capture with an existing `tracing-opentelemetry` layer.
@@ -99,12 +103,37 @@ fn capture_layer<S>(otel: impl Layer<S>, emitter: Option<Emitter>) -> impl Layer
 where
     S: Subscriber + for<'a> LookupSpan<'a> + 'static,
 {
-    monotelemetry_tracing::layer_with_span_context(emitter, |id, dispatch, fields| {
-        if let Some(context) = tracing_opentelemetry::get_otel_context(id, dispatch) {
-            fill_span_ids(fields, context.span().span_context());
+    let capture = monotelemetry_tracing::layer_with_close_hook::<S>(emitter, |span, fields| {
+        if let Some(ClosingSpan(context)) = span.extensions().get::<ClosingSpan>() {
+            fill_span_ids(fields, context);
         }
-    })
-    .and_then(otel)
+    });
+    CaptureIds::default().and_then(otel).and_then(capture)
+}
+
+struct ClosingSpan(SpanContext);
+
+#[derive(Default)]
+struct CaptureIds(OnceLock<WeakDispatch>);
+
+impl<S> Layer<S> for CaptureIds
+where
+    S: Subscriber + for<'a> LookupSpan<'a>,
+{
+    fn on_register_dispatch(&self, dispatch: &Dispatch) {
+        self.0.get_or_init(|| dispatch.downgrade());
+    }
+
+    fn on_close(&self, id: Id, ctx: layer::Context<'_, S>) {
+        if let Some(dispatch) = self.0.get().and_then(WeakDispatch::upgrade)
+            && let Some(context) = tracing_opentelemetry::get_otel_context(&id, &dispatch)
+            && let Some(span) = ctx.span(&id)
+        {
+            let _ = span
+                .extensions_mut()
+                .replace(ClosingSpan(context.span().span_context().clone()));
+        }
+    }
 }
 
 fn fill_span_ids(fields: &mut Context, span: &SpanContext) {
@@ -128,12 +157,8 @@ fn fill_span_ids(fields: &mut Context, span: &SpanContext) {
 
 fn is_span_summary(event: &Event) -> bool {
     event.name == "span"
-        && event
-            .body
-            .get("span_name")
-            .and_then(Value::as_str)
-            .is_some()
-        && event.body.get("kind").and_then(Value::as_str).is_some()
+        && matches!(event.body.get("span_name"), Some(Value::String(_)))
+        && matches!(event.body.get("kind"), Some(Value::String(_)))
 }
 
 fn event_trace(
@@ -231,6 +256,11 @@ impl<S: Sink> Sink for SpanContextSink<S> {
 /// Sends events as OpenTelemetry log records. A valid pair of context IDs takes precedence over
 /// the active span. Partial or invalid IDs stay as attributes without a trace link.
 /// The caller owns the provider and shuts it down after the last event.
+///
+/// The event name populates `EventName` and serves as the default log body.
+/// When the body contains `level` or `message`, a nonempty `source.component` string
+/// becomes the log target for direct events and captured logs alike. Setting
+/// [`Self::with_scope`] keeps the component as an attribute.
 ///
 /// ```rust
 /// use monotelemetry_opentelemetry::OpenTelemetrySink;
@@ -330,7 +360,7 @@ const RESOURCE_KEYS: &[(&str, &str)] = &[
 
 fn resource_value(key: &str, value: &Value) -> Option<opentelemetry::Value> {
     match key {
-        "process_id" | "process.pid" => {
+        "process.pid" => {
             let pid = if let Some(text) = value.as_str() {
                 if !text.bytes().all(|b| b.is_ascii_digit()) {
                     return None;
@@ -349,17 +379,12 @@ fn resource_value(key: &str, value: &Value) -> Option<opentelemetry::Value> {
 }
 
 fn resource(source: &Source) -> Resource {
-    let mut attributes = Vec::new();
-    for &(key, name) in RESOURCE_KEYS {
-        for field in [name, key] {
-            if let Some(value) = source.get(field)
-                && let Some(value) = resource_value(field, value)
-            {
-                attributes.push(KeyValue::new(name, value));
-                break;
-            }
-        }
-    }
+    let attributes = RESOURCE_KEYS.iter().filter_map(|&(alias, name)| {
+        let value = [name, alias]
+            .into_iter()
+            .find_map(|key| resource_value(name, source.get(key)?))?;
+        Some(KeyValue::new(name, value))
+    });
     Resource::builder_empty()
         .with_attributes(attributes)
         .build()
@@ -385,9 +410,7 @@ impl Sink for OpenTelemetrySink {
         } else {
             std::time::UNIX_EPOCH + elapsed
         });
-        if let Cow::Borrowed(name) = event.name {
-            record.set_event_name(name);
-        }
+        record.set_event_name(event.name);
 
         let mut message = None;
         for (key, value) in event.body.iter() {
@@ -411,9 +434,6 @@ impl Sink for OpenTelemetrySink {
                 record.add_attribute(format!("body.{key}"), any_value(value));
             }
         }
-        if let Cow::Owned(name) = &event.name {
-            record.add_attribute("event.name", name.clone());
-        }
         if let Some(message) = message {
             record.set_body(message.to_owned().into());
         } else {
@@ -425,7 +445,7 @@ impl Sink for OpenTelemetrySink {
                 && let Some(&(_, name)) = RESOURCE_KEYS
                     .iter()
                     .find(|&&(alias, name)| key == alias || key == name)
-                && let Some(mapped) = resource_value(key, value)
+                && let Some(mapped) = resource_value(name, value)
                 && resource.get(&Key::new(name)).as_ref() == Some(&mapped)
             {
                 continue;

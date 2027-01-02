@@ -17,16 +17,19 @@
 #![doc = include_str!("../README.md")]
 
 use std::io;
+use std::thread;
+use std::time::Duration;
 
 pub use duckdb;
 use duckdb::Connection;
 use monotelemetry::Event;
 use monotelemetry::Sink;
+use monotelemetry::suppress;
 use monotelemetry_batch::Batch;
-pub use monotelemetry_batch::QueueConfig;
+use monotelemetry_batch::QueueConfig;
 use monotelemetry_batch::write_error;
 
-/// Writes events to an existing DuckDB table in transactions. Clones share one writer. Delivery
+/// Writes events to a DuckDB table in transactions. Clones share one writer. Delivery
 /// failures are reported on standard error.
 ///
 /// ```rust
@@ -57,44 +60,53 @@ impl DuckDBSink {
     /// }
     /// ```
     pub fn new(connection: Connection, table: &str) -> io::Result<Self> {
-        Self::with_queue(connection, table, QueueConfig::default())
+        Self::start(connection, table, QueueConfig::default(), false)
     }
 
-    /// Sets explicit event and byte limits. Use positive values. Events that exceed the available
-    /// capacity are dropped with a diagnostic.
+    /// Configures queue limits and optional table creation.
     ///
     /// ```rust
     /// use monotelemetry_duckdb::DuckDBSink;
-    /// use monotelemetry_duckdb::QueueConfig;
     /// use monotelemetry_duckdb::duckdb::Connection;
     ///
-    /// fn output(connection: Connection) -> std::io::Result<DuckDBSink> {
-    ///     let limits = QueueConfig {
-    ///         max_queue_size: 1024,
-    ///         ..QueueConfig::default()
-    ///     };
-    ///     DuckDBSink::with_queue(connection, "events", limits)
+    /// async fn output(connection: Connection) -> std::io::Result<DuckDBSink> {
+    ///     DuckDBSink::builder(connection, "events")
+    ///         .max_queue_size(1024)
+    ///         .max_buffered_bytes(16 * 1024 * 1024)
+    ///         .auto_create_table(true)
+    ///         .build()
+    ///         .await
     /// }
     /// ```
-    pub fn with_queue(
+    pub fn builder(connection: Connection, table: &str) -> DuckDBSinkBuilder {
+        DuckDBSinkBuilder {
+            connection,
+            table: table.to_owned(),
+            queue: QueueConfig::default(),
+            auto_create_table: false,
+        }
+    }
+
+    fn start(
         mut connection: Connection,
         table: &str,
         queue: QueueConfig,
+        create: bool,
     ) -> io::Result<Self> {
-        let mut parts = Vec::new();
-        for part in table.split('.') {
-            if parts.len() == 3
+        if table.split('.').enumerate().any(|(i, part)| {
+            i >= 3
                 || part.is_empty()
                 || !part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-            {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "invalid DuckDB table name",
-                ));
-            }
-            parts.push(format!("\"{part}\""));
+        }) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid DuckDB table name",
+            ));
         }
-        let table = parts.join(".");
+        let table = format!("\"{}\"", table.replace('.', "\".\""));
+        if create {
+            create_table(&mut connection, &table)?;
+        }
         let insert = format!(
             "INSERT INTO {table} (time, name, body, source, context)
              SELECT (value ->> 'time')::TIMESTAMP_NS, value ->> 'name',
@@ -145,6 +157,122 @@ impl DuckDBSink {
     /// ```
     pub async fn shutdown(&self) {
         self.batch.shutdown().await;
+    }
+}
+
+fn create_table(connection: &mut Connection, table: &str) -> io::Result<()> {
+    let probe = format!("SELECT * FROM {table} LIMIT 0");
+    if connection.prepare(&probe).is_ok() {
+        return Ok(());
+    }
+    let ddl = include_str!("../schema.sql").replace("events", table);
+    let tx = connection.transaction().map_err(io::Error::other)?;
+    let Err(error) = tx.execute_batch(&ddl) else {
+        return tx.commit().map_err(io::Error::other);
+    };
+    tx.rollback().map_err(io::Error::other)?;
+    let message = error.to_string();
+    if message.contains("already exists") || message.contains("Catalog write-write conflict") {
+        for delay in [0, 5, 10, 20, 40, 80, 160] {
+            thread::sleep(Duration::from_millis(delay));
+            if connection.prepare(&probe).is_ok() {
+                return Ok(());
+            }
+        }
+    }
+    Err(io::Error::other(error))
+}
+
+/// Configures a [`DuckDBSink`] through [`DuckDBSink::builder`].
+///
+/// ```rust
+/// use monotelemetry_duckdb::DuckDBSinkBuilder;
+///
+/// fn small_queue(builder: DuckDBSinkBuilder) -> DuckDBSinkBuilder {
+///     builder.max_queue_size(256).max_buffered_bytes(1024 * 1024)
+/// }
+/// ```
+pub struct DuckDBSinkBuilder {
+    connection: Connection,
+    table: String,
+    queue: QueueConfig,
+    auto_create_table: bool,
+}
+
+impl DuckDBSinkBuilder {
+    /// Limits events waiting or being written. Defaults to 8,192.
+    ///
+    /// ```rust
+    /// # use monotelemetry_duckdb::DuckDBSinkBuilder;
+    /// # fn configure(builder: DuckDBSinkBuilder) {
+    /// let builder = builder.max_queue_size(1024);
+    /// # }
+    /// ```
+    pub fn max_queue_size(mut self, limit: usize) -> Self {
+        self.queue.max_queue_size = limit;
+        self
+    }
+
+    /// Sets the byte budget for buffered events. Defaults to 16 MiB.
+    ///
+    /// ```rust
+    /// # use monotelemetry_duckdb::DuckDBSinkBuilder;
+    /// # fn configure(builder: DuckDBSinkBuilder) {
+    /// let builder = builder.max_buffered_bytes(8 * 1024 * 1024);
+    /// # }
+    /// ```
+    pub fn max_buffered_bytes(mut self, limit: usize) -> Self {
+        self.queue.max_buffered_bytes = limit;
+        self
+    }
+
+    /// Creates a missing table during setup and leaves existing tables unchanged. Defaults to
+    /// `false`.
+    ///
+    /// ```rust
+    /// # use monotelemetry_duckdb::DuckDBSinkBuilder;
+    /// # fn configure(builder: DuckDBSinkBuilder) {
+    /// let builder = builder.auto_create_table(true);
+    /// # }
+    /// ```
+    pub fn auto_create_table(mut self, enabled: bool) -> Self {
+        self.auto_create_table = enabled;
+        self
+    }
+
+    /// Opens the sink. Zero queue limits and table setup failures return an error.
+    ///
+    /// ```rust
+    /// # use monotelemetry_duckdb::{DuckDBSink, DuckDBSinkBuilder};
+    /// # async fn open(builder: DuckDBSinkBuilder) -> std::io::Result<DuckDBSink> {
+    /// builder.build().await
+    /// # }
+    /// ```
+    pub async fn build(self) -> io::Result<DuckDBSink> {
+        if self.queue.max_queue_size == 0 || self.queue.max_buffered_bytes == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "queue limits must be positive",
+            ));
+        }
+        let start = move || {
+            DuckDBSink::start(
+                self.connection,
+                &self.table,
+                self.queue,
+                self.auto_create_table,
+            )
+        };
+        if !self.auto_create_table {
+            return start();
+        }
+        let (send, receive) = flume::bounded(1);
+        thread::Builder::new()
+            .name("DuckDBSink-setup".into())
+            .spawn(move || {
+                let _ = send.send(suppress(start));
+            })?;
+        receive.recv_async().await.map_err(io::Error::other)?
     }
 }
 

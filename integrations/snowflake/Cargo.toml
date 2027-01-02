@@ -33,6 +33,7 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
+flume = { workspace = true }
 monotelemetry = { workspace = true }
 monotelemetry-batch = { workspace = true }
 serde = { workspace = true, features = ["derive"] }

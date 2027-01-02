@@ -166,7 +166,7 @@ impl Body {
     ///
     /// ```rust
     /// # use monotelemetry_core::event::Body;
-    /// let mut body = Body::from([("pages", 3.into()), ("token", "secret".into())]);
+    /// let mut body = Body::from_iter([("pages", 3.into()), ("token", "secret".into())]);
     /// body.retain(|key, _| key != "token");
     /// assert_eq!(body.len(), 1);
     /// ```
@@ -243,12 +243,6 @@ impl PartialEq for Body {
 impl Serialize for Body {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_map(self.iter())
-    }
-}
-
-impl<const N: usize> From<[(&'static str, Value); N]> for Body {
-    fn from(fields: [(&'static str, Value); N]) -> Self {
-        fields.into_iter().collect()
     }
 }
 
@@ -389,20 +383,8 @@ impl Source {
     /// ```
     pub fn retain(&mut self, mut keep: impl FnMut(&str, &mut Value) -> bool) {
         Arc::make_mut(&mut self.fields).retain(|key, value| keep(key, value));
-        if self
-            .component
-            .as_mut()
-            .is_some_and(|v| !keep("component", v))
-        {
-            self.component = None;
-        }
-        if self
-            .location
-            .as_mut()
-            .is_some_and(|v| !keep("code_location", v))
-        {
-            self.location = None;
-        }
+        let _ = self.component.take_if(|v| !keep("component", v));
+        let _ = self.location.take_if(|v| !keep("code_location", v));
     }
 
     /// Replaces a configured or automatic value and returns the old value. The new field counts as
@@ -490,7 +472,7 @@ impl Serialize for Source {
 /// # use monotelemetry_core::{Context, Event, event::Body, event::Source};
 /// let event = Event {
 ///     time: 0,
-///     name: "file.uploaded".into(),
+///     name: "file.uploaded",
 ///     body: Body::default(),
 ///     source: Source::default(),
 ///     context: Context::default().with("file_id", "F42"),
@@ -503,7 +485,7 @@ pub struct Event {
     #[serde(serialize_with = "serialize_time")]
     pub time: i64,
     /// The kind of occurrence, shared by events of the same kind.
-    pub name: Cow<'static, str>,
+    pub name: &'static str,
     /// Details specific to this occurrence.
     pub body: Body,
     /// Where the event was emitted.

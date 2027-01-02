@@ -20,6 +20,7 @@ use log::kv;
 use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::Event;
+use monotelemetry::Scope;
 use monotelemetry::Sink;
 use monotelemetry::sink::FilterSink;
 use monotelemetry_log::Translator;
@@ -66,8 +67,8 @@ fn typed_records_respect_native_severity_name_and_context() {
     let translator = log::logger();
     assert!(!translator.enabled(record.metadata()));
     {
-        let _emitter = emitter.bind();
-        let _scope = Context::current().with("request_id", "req-42").bind();
+        let _emitter = Scope::bind(emitter);
+        let _scope = Scope::bind(Context::current().with("request_id", "req-42"));
         assert!(translator.enabled(record.metadata()));
         translator.log(&record);
         assert!(log::log_enabled!(target: "db::query", Level::Trace));
@@ -108,7 +109,7 @@ fn file_and_line_are_independent() {
     let emitter = Emitter::builder().sink(memory.clone()).build();
     let translator = Translator::default();
     {
-        let _emitter = emitter.bind();
+        let _emitter = Scope::bind(emitter);
         translator.log(&log::Record::builder().file(Some("pool.rs")).build());
         translator.log(&log::Record::builder().line(Some(7)).build());
         let fields = [("code.file.path", kv::Value::from("driver.rs"))];
@@ -134,7 +135,7 @@ fn all_levels_reach_sinks_and_preserve_conflicting_fields() {
     let selected = Recorder::default();
     let translator = Translator::default();
     {
-        let _emitter = Emitter::builder()
+        let emitter = Emitter::builder()
             .sink(FilterSink::by_event(selected.clone(), |event| {
                 matches!(
                     event.body.get("level").and_then(|v| v.as_str()),
@@ -142,8 +143,8 @@ fn all_levels_reach_sinks_and_preserve_conflicting_fields() {
                 )
             }))
             .sink(memory.clone())
-            .build()
-            .bind();
+            .build();
+        let _emitter = Scope::bind(emitter);
         let entries = [("level", kv::Value::from(42))];
         for level in [
             Level::Error,
@@ -205,7 +206,7 @@ fn filtering_and_formatting_cannot_emit_additional_events() {
         .sink(FilterSink::by_name(memory.clone(), |name| name == "done"))
         .build();
     {
-        let _emitter = named.bind();
+        let _emitter = Scope::bind(named);
         assert!(!translator.enabled(record.metadata()));
         translator.log(&record);
     }
@@ -218,7 +219,7 @@ fn filtering_and_formatting_cannot_emit_additional_events() {
         }))
         .build();
     {
-        let _emitter = emitter.bind();
+        let _emitter = Scope::bind(emitter);
         let ignored = record.to_builder().target("ignored").build();
         assert!(translator.enabled(ignored.metadata()));
         translator.log(&ignored);
@@ -240,7 +241,7 @@ fn filtering_and_formatting_cannot_emit_additional_events() {
 fn explicit_empty_values_block_log_defaults() {
     let memory = Recorder::default();
     let app = Emitter::builder().sink(memory.clone()).build();
-    let _guard = app.bind();
+    let _guard = Scope::bind(app);
     for (level, message) in [
         (kv::Value::null(), kv::Value::from(false)),
         (kv::Value::from(0), kv::Value::from("")),
@@ -277,7 +278,7 @@ fn failing_formatter_preserves_structured_message() {
 
     let memory = Recorder::default();
     let emitter = Emitter::builder().sink(memory.clone()).build();
-    let _guard = emitter.bind();
+    let _guard = Scope::bind(emitter);
     let fields = [
         ("message", kv::Value::from(42)),
         ("level", kv::Value::from("custom")),

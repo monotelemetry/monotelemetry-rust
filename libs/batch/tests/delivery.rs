@@ -12,9 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::future::Future;
 use std::io;
+use std::pin::pin;
 use std::sync::Arc;
 use std::sync::mpsc;
+use std::task;
+use std::task::Waker;
 use std::time::Duration;
 
 use monotelemetry::Context;
@@ -42,7 +46,7 @@ fn delivers_on_interval_and_on_last_drop_without_a_runtime() {
             .sink(batch)
             .build();
         Scope::current()
-            .with(&emitter)
+            .with(emitter)
             .with(Context::current().with("user_id", "U7"))
     };
     {
@@ -71,8 +75,8 @@ fn delivers_on_interval_and_on_last_drop_without_a_runtime() {
 async fn reports_each_write_failure_and_keeps_accepting_events() {
     let (sent, received) = mpsc::channel();
     let batch = Batch::new("test-writer", move |events| {
-        sent.send(events[0].name.clone()).unwrap();
-        match events[0].name.as_ref() {
+        sent.send(events[0].name).unwrap();
+        match events[0].name {
             "comment.posted" => Err(io::Error::other("rejected")),
             "comment.indexed" => Ok(()),
             _ => Err(io::ErrorKind::TimedOut.into()),
@@ -103,7 +107,7 @@ async fn size_budget_includes_the_active_batch_and_releases_it_after_failure() {
     };
     let batch = Batch::with_queue("bytes", limits, move |events| {
         for event in events {
-            sent.send(event.name.clone()).unwrap();
+            sent.send(event.name).unwrap();
         }
         if events[0].name == "first" {
             gate.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -151,7 +155,7 @@ async fn slow_writer_bounds_the_queue_and_drains_after_cancelled_shutdown() {
     monotelemetry::event!(emitter, "comment.posted");
     assert_eq!(received.recv_timeout(Duration::from_secs(5)).unwrap(), 1);
     {
-        let _emitter = emitter.bind();
+        let _emitter = Scope::bind(emitter);
         for i in 0..8193 {
             monotelemetry::event!("comment.indexed", i);
         }
@@ -159,11 +163,12 @@ async fn slow_writer_bounds_the_queue_and_drains_after_cancelled_shutdown() {
     let limit = Duration::from_millis(20);
     assert!(timeout(limit, batch.flush()).await.is_err());
     assert!(timeout(limit, batch.shutdown()).await.is_err());
+    assert!(timeout(limit, batch.flush()).await.is_err());
     resume.send(()).unwrap();
     timeout(Duration::from_secs(5), batch.shutdown())
         .await
         .unwrap();
-    assert_eq!(received.try_iter().sum::<usize>(), 8192);
+    assert_eq!(received.try_iter().sum::<usize>(), 8191);
 }
 
 #[tokio::test]
@@ -171,7 +176,7 @@ async fn writers_finish_independently_after_a_failure() {
     let (sent, received) = mpsc::channel();
     let bad = Batch::new("bad", |_| Err(io::Error::other("rejected"))).unwrap();
     let good = Batch::new("good", move |events| {
-        sent.send(events[0].name.clone()).unwrap();
+        sent.send(events[0].name).unwrap();
         Ok(())
     })
     .unwrap();
@@ -202,8 +207,7 @@ async fn reports_rejections_and_write_errors_once_on_stderr() {
         let text = String::from_utf8(child.stderr).unwrap();
         assert_eq!(text.matches("test-writer dropped an oversized").count(), 1);
         assert_eq!(text.matches("test-writer batch write failed").count(), 1);
-        assert!(text.contains("timed out"));
-        assert!(text.contains("[batch size: 2]"));
+        assert!(text.contains("test-writer batch write failed (timed out, batch size: 2)"));
         assert!(text.contains("sink is closed"));
         assert!(text.contains("custom batch write failed"));
         assert!(!text.contains("private data"));
@@ -215,7 +219,12 @@ async fn reports_rejections_and_write_errors_once_on_stderr() {
             max_buffered_bytes: 4096,
             ..QueueConfig::default()
         },
-        |_| Err(io::ErrorKind::TimedOut.into()),
+        |rows| {
+            if rows.len() == 2 {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            Err(io::ErrorKind::ConnectionReset.into())
+        },
     )
     .unwrap();
     let app = Emitter::builder().sink(batch.clone()).build();
@@ -229,7 +238,7 @@ async fn reports_rejections_and_write_errors_once_on_stderr() {
     batch.shutdown().await;
     batch.emit(Event {
         time: 0,
-        name: "closed".into(),
+        name: "closed",
         body: Default::default(),
         source: Default::default(),
         context: Default::default(),
@@ -246,11 +255,8 @@ async fn mapped_and_direct_emitters_share_the_writer_until_the_application_close
         let (sent, received) = mpsc::channel();
         let batch = Batch::new("mapped", move |events| {
             for event in events {
-                sent.send((
-                    event.name.clone(),
-                    event.body.get("seq").unwrap().as_u64().unwrap(),
-                ))
-                .unwrap();
+                sent.send((event.name, event.body.get("seq").unwrap().as_u64().unwrap()))
+                    .unwrap();
             }
             Ok(())
         })
@@ -260,7 +266,7 @@ async fn mapped_and_direct_emitters_share_the_writer_until_the_application_close
         let with_sequence = FilterSink::by_event(selected, |event| event.body.get("seq").is_some());
         let mapped = Emitter::builder()
             .sink(MapSink::new(with_sequence, |mut event| {
-                event.name = "stored".into();
+                event.name = "stored";
                 event
             }))
             .build();
@@ -268,7 +274,7 @@ async fn mapped_and_direct_emitters_share_the_writer_until_the_application_close
         monotelemetry::event!(mapped, "ignored");
         monotelemetry::event!(mapped, "input", seq = 1);
         batch.flush().await;
-        assert_eq!(received.try_recv().unwrap(), ("stored".into(), 1));
+        assert_eq!(received.try_recv().unwrap(), ("stored", 1));
 
         let (first, last, first_name, last_name) = if mapped_first {
             (&mapped, &direct, "stored", "input")
@@ -277,10 +283,10 @@ async fn mapped_and_direct_emitters_share_the_writer_until_the_application_close
         };
         monotelemetry::event!(first, "input", seq = 2);
         batch.flush().await;
-        assert_eq!(received.try_recv().unwrap(), (first_name.into(), 2));
+        assert_eq!(received.try_recv().unwrap(), (first_name, 2));
         monotelemetry::event!(last, "input", seq = 3);
         batch.shutdown().await;
-        assert_eq!(received.try_recv().unwrap(), (last_name.into(), 3));
+        assert_eq!(received.try_recv().unwrap(), (last_name, 3));
         assert!(matches!(
             received.recv_timeout(Duration::from_secs(5)),
             Err(mpsc::RecvTimeoutError::Disconnected)
@@ -302,7 +308,7 @@ async fn wrapped_outputs_share_a_writer_and_suppress_recursive_events() {
     let nested = sent.clone();
     let audit = Batch::new("audit", move |events| {
         for event in events {
-            nested.send(event.name.clone()).unwrap();
+            nested.send(event.name).unwrap();
         }
         Ok(())
     })
@@ -311,7 +317,7 @@ async fn wrapped_outputs_share_a_writer_and_suppress_recursive_events() {
     let writer = Batch::new("shared", move |events| {
         monotelemetry::event!(audit, "writer.flush");
         for event in events {
-            sent.send(event.name.clone()).unwrap();
+            sent.send(event.name).unwrap();
         }
         Ok(())
     })
@@ -339,4 +345,45 @@ async fn wrapped_outputs_share_a_writer_and_suppress_recursive_events() {
         received.recv_timeout(Duration::from_secs(5)),
         Err(mpsc::RecvTimeoutError::Disconnected)
     ));
+}
+
+#[tokio::test]
+async fn in_flight_row_uses_the_last_slot_while_a_flush_is_parked() {
+    let (sent, received) = mpsc::channel();
+    let (resume, gate) = mpsc::channel();
+    let batch = Batch::with_queue(
+        "parked",
+        QueueConfig {
+            max_queue_size: 1,
+            ..Default::default()
+        },
+        move |events| {
+            sent.send(events[0].name).unwrap();
+            if events[0].name == "first" {
+                gate.recv_timeout(Duration::from_secs(5)).unwrap();
+            }
+            Ok(())
+        },
+    )
+    .unwrap();
+    let app = Emitter::builder().sink(batch.clone()).build();
+    monotelemetry::event!(app, "first");
+    assert_eq!(
+        received.recv_timeout(Duration::from_secs(5)).unwrap(),
+        "first"
+    );
+    monotelemetry::event!(app, "second");
+    let mut flush = pin!(batch.flush());
+    assert!(
+        flush
+            .as_mut()
+            .poll(&mut task::Context::from_waker(Waker::noop()))
+            .is_pending()
+    );
+    resume.send(()).unwrap();
+    timeout(Duration::from_secs(5), batch.shutdown())
+        .await
+        .unwrap();
+    flush.await;
+    assert!(received.try_recv().is_err());
 }

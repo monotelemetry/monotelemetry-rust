@@ -12,26 +12,31 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use ::baggage::propagation;
+use baggage::Baggage;
 use monotelemetry_core::Context;
 use monotelemetry_core::Scope;
 
 fn read(header: &str) -> Context {
-    let request = propagation::receive(&Scope::new(), |name| {
-        (name == "baggage").then_some(header.as_bytes())
-    });
-    Context::from(&request)
+    let bag = Baggage::from_header(header).unwrap();
+    Context::from_scope(&Scope::new().with(bag))
 }
 
 fn write(context: Context) -> String {
     let request = Scope::new().with(context);
-    let headers = propagation::inject(&request, |_| None);
-    headers
-        .into_iter()
-        .find(|(name, _)| *name == "baggage")
-        .unwrap()
-        .1
-        .into_owned()
+    Baggage::from_scope(&request).unwrap().to_header().unwrap()
+}
+
+#[test]
+fn reading_context_defaults_to_empty_without_binding_baggage() {
+    let _root = Scope::new().enter();
+    assert!(Context::current().is_empty());
+    assert!(Context::from_scope(&Scope::current()).is_empty());
+    assert_eq!(Baggage::current(), None);
+
+    let _bound = Scope::bind(Context::default());
+    assert!(Context::current().is_empty());
+    assert!(Context::from_scope(&Scope::current()).is_empty());
+    assert_eq!(Baggage::current(), Some(Baggage::new()));
 }
 
 #[test]

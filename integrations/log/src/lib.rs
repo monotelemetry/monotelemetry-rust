@@ -21,11 +21,13 @@ use std::collections::BTreeMap;
 
 use log::kv;
 use monotelemetry::Emitter;
+use monotelemetry::Scope;
+use monotelemetry::diagnostic;
 use monotelemetry::event::Body;
 use monotelemetry::event::Value;
 use monotelemetry::event::capture;
-use monotelemetry::sink::suppress;
-use monotelemetry::sink::warn;
+use monotelemetry::scope::Binding;
+use monotelemetry::suppress;
 use monotelemetry_core::dispatch::prepare;
 
 /// Routes log records through the active MonoTelemetry emitter.
@@ -36,7 +38,7 @@ use monotelemetry_core::dispatch::prepare;
 /// ```
 #[derive(Clone, Default)]
 pub struct Translator {
-    emitter: Option<Emitter>,
+    emitter: Option<Binding>,
 }
 
 impl Translator {
@@ -52,7 +54,7 @@ impl Translator {
     /// ```
     pub fn new(emitter: Emitter) -> Self {
         Self {
-            emitter: Some(emitter),
+            emitter: Some(emitter.into()),
         }
     }
 }
@@ -74,25 +76,24 @@ pub fn install() -> Result<(), log::SetLoggerError> {
 
 impl log::Log for Translator {
     fn enabled(&self, _: &log::Metadata<'_>) -> bool {
-        let _emitter = self.emitter.as_ref().map(Emitter::bind);
+        let _emitter = self.emitter.clone().map(Scope::bind);
         prepare("log").is_some()
     }
 
     fn log(&self, record: &log::Record<'_>) {
-        let _emitter = self.emitter.as_ref().map(Emitter::bind);
+        let _emitter = self.emitter.clone().map(Scope::bind);
         let Some(pending) = prepare("log") else {
             return;
         };
-        let (fields, message) = suppress(|| {
-            let mut entries = Entries::default();
+        let mut entries = Entries::default();
+        let message = suppress(|| {
             if record.key_values().visit(&mut entries).is_err() {
-                warn("log", "could not capture all fields", "");
+                diagnostic("log", "could not capture all fields", "");
             }
-            let message = (!entries.0.contains_key(&kv::Key::from_str("message")))
-                .then(|| Value::from(record.args().to_string()));
-            (entries.0, message)
+            (!entries.0.contains_key("message")).then(|| Value::from(record.args().to_string()))
         });
-        let mut body: Body = fields
+        let mut body: Body = entries
+            .0
             .into_iter()
             .map(|(key, value)| {
                 let key = match key.to_static_str() {

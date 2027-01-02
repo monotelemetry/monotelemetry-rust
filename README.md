@@ -29,15 +29,15 @@ cargo add monotelemetry
 ```
 
 ```rust
-use monotelemetry::Context;
+use monotelemetry::{Context, Scope};
 use monotelemetry::sink::TerminalSink;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     monotelemetry::init("uploads", TerminalSink::new())?;
-    let _file = Context::current()
+    let file = Context::current()
         .with("project_id", "P7")
-        .with("file_id", "F42")
-        .bind();
+        .with("file_id", "F42");
+    let _guard = Scope::bind(file);
 
     monotelemetry::event!("file.uploaded", size_bytes = 4096);
     monotelemetry::event!("file.indexed", pages = 3);
@@ -53,7 +53,7 @@ Run `cargo run`. Both lines in the terminal should include `project_id="P7"` and
 
 ## Carry IDs into a task
 
-A direct `.await` keeps the current scope. When spawning a Tokio task, capture the caller’s scope with `.in_current_scope()`. Use `.bind(file)` to replace only the IDs, `.bind(&emitter)` to select an output, or `.in_scope(snapshot)` to run with all the captured bindings. Drop synchronous guards before awaiting.
+A direct `.await` keeps the current scope. When spawning a Tokio task, capture the caller’s scope with `.in_current_scope()`. Use `.bind(file)` to replace only the IDs, `.bind(emitter)` to select an output, or `.in_scope(snapshot)` to run with all the captured bindings. Use `.bind(emitter.clone())` to keep using the same emitter elsewhere. Drop synchronous guards before awaiting.
 
 Add Tokio and replace `src/main.rs` with this example.
 
@@ -91,7 +91,7 @@ Run `cargo run` again. Both events should carry the same project and file IDs, e
 
 The sink passed to `init` determines where events go. `TerminalSink` writes a summary to standard error. Use `monotelemetry::sink::JsonSink::default()` for [JSON Lines](https://monotelemetry.io/docs/sdk/rust#json-lines) on standard output.
 
-To store events, choose a database sink below and create its table first.
+To store events, choose a [database sink](https://monotelemetry.io/docs/sdk/rust#database-sinks). To create a missing table at startup, set `.auto_create_table(true)` on its builder before `.build().await?`.
 
 Keep a clone of each buffered sink. For a database sink, call `monotelemetry::init("uploads", sink.clone())?` and finish active tasks before calling `sink.shutdown().await`. Use `sink.flush().await` to wait for pending writes while continuing to record. A buffered `JsonSink` uses synchronous `sink.flush()`. Delivery failures are reported on standard error.
 

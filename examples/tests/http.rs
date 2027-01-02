@@ -62,7 +62,7 @@ async fn response_frames_and_cancellation_keep_the_request_scope() {
         .header("baggage", "comment_id=C9,other=shared")
         .body(Body::empty())
         .unwrap();
-    let response = app.oneshot(request).bind(&service).await.unwrap();
+    let response = app.oneshot(request).bind(service).await.unwrap();
     let mut body = response.into_body().into_data_stream();
     async move {
         assert_eq!(body.next().await.unwrap().unwrap(), "first");
@@ -100,7 +100,7 @@ async fn client_injects_before_the_buffer_dispatches_to_a_worker() {
         .service(echo);
     let call = || client.clone().oneshot(Request::new(()));
     let base = Scope::current();
-    let fields = Context::from(&base).with("user_id", "U7");
+    let fields = Context::from_scope(&base).with("user_id", "U7");
     let comment = |id: &str| base.with(fields.clone().with("comment_id", id));
     let (a, b) = tokio::join!(
         call().in_scope(comment("C9")),
@@ -141,7 +141,7 @@ async fn conditional_client_injects_at_dispatch_without_rebinding_the_response()
             .option_layer(trusted.then(propagation_tower::client_layer))
             .service(echo);
         let pending = {
-            let _guard = Context::current().with("file_id", "F42").bind();
+            let _guard = Scope::bind(Context::current().with("file_id", "F42"));
             client.call(Request::new(()))
         };
         let (headers, fields) = pending.await.unwrap();

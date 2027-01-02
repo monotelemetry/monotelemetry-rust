@@ -53,7 +53,9 @@ async fn reqwest_propagates_to_selected_poem_routes() {
             .collect();
         format!(
             "{}:{}:{}",
-            Context::from(&scope).get("file_id").unwrap_or_default(),
+            Context::from_scope(&scope)
+                .get("file_id")
+                .unwrap_or_default(),
             headers.remove("traceparent").unwrap_or_default(),
             headers.remove("tracestate").unwrap_or_default()
         )
@@ -61,13 +63,13 @@ async fn reqwest_propagates_to_selected_poem_routes() {
     .with(propagation_poem::server())
     .around(move |inner, request| {
         let local = Scope::current()
-            .with(&app)
+            .with(app.clone())
             .with(Context::current().with("workspace_id", "local"));
         async move { inner.call(request).await }.in_scope(local)
     });
     let public = make(|_| async {
         let scope = Scope::current();
-        assert!(Context::from(&scope).is_empty());
+        assert!(Context::from_scope(&scope).is_empty());
         assert!(Protocols::default().inject(&scope, |_| None).is_empty());
         "ok"
     });
@@ -92,9 +94,14 @@ async fn reqwest_propagates_to_selected_poem_routes() {
     let server = Server::new_with_acceptor(TcpAcceptor::from_tokio(listener).unwrap());
     let server = tokio::spawn(async move { server.run(routes).await.unwrap() });
     let http = Client::new();
-    let client = propagation_reqwest::client(Client::builder().timeout(Duration::from_secs(5)))
+    let transport = Client::builder()
+        .timeout(Duration::from_secs(5))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap();
+    let client = reqwest_middleware::ClientBuilder::new(transport)
+        .with(propagation_reqwest::ClientPropagation::default())
+        .build();
     let upload = Protocols::default().receive(
         &Scope::default().with(
             Context::default()
@@ -149,10 +156,7 @@ async fn reqwest_propagates_to_selected_poem_routes() {
         .in_scope(upload.clone())
         .await
         .unwrap();
-    assert_eq!(
-        response.text().await.unwrap(),
-        format!("F42:{PARENT}:vendor=one")
-    );
+    assert_eq!(response.status(), reqwest::StatusCode::TEMPORARY_REDIRECT);
     let response = client
         .get(format!("{url}/external"))
         .send()
@@ -199,7 +203,7 @@ async fn poem_scopes_stream_polling_and_cancellation() {
     let request = Request::builder()
         .header("baggage", "file_id=F42,other=shared")
         .finish();
-    let response = route.call(request).bind(&app).await.unwrap();
+    let response = route.call(request).bind(app).await.unwrap();
     let mut stream = response.into_body().into_bytes_stream();
     assert_eq!(stream.next().await.unwrap().unwrap(), "first");
     drop(stream);

@@ -18,12 +18,14 @@ use std::fmt;
 use baggage::Baggage;
 use scopes::Binding;
 use scopes::Scope;
-use scopes::ScopeGuard;
 use serde::Serialize;
 
 /// Shared string fields that related events inherit. A field added here can also travel to other
-/// services through installed middleware. Use `work.bind(context)` to replace only the
-/// shared fields while polling, or `base.with(context)` to derive a new scope snapshot.
+/// services through installed middleware. Use `Scope::bind(context)` for a synchronous block,
+/// `work.bind(context)` for a task or `base.with(context)` for a snapshot. Each replaces only
+/// the shared fields, keeping the emitter and other bindings intact.
+/// Equality compares keys and values, ignoring order and Baggage properties.
+/// Reading a directly bound Baggage preserves all its keys, including empty ones.
 ///
 /// ```rust
 /// # use monotelemetry_core::Context;
@@ -44,28 +46,25 @@ impl Context {
     /// ```rust
     /// # use monotelemetry_core as monotelemetry;
     /// use monotelemetry::Context;
-    /// let _file = Context::current().with("file_id", "F42").bind();
+    /// use monotelemetry::Scope;
+    /// let _file = Scope::bind(Context::current().with("file_id", "F42"));
     /// assert_eq!(Context::current().get("file_id"), Some("F42"));
     /// ```
     pub fn current() -> Self {
-        Self(Baggage::current())
+        Self(Baggage::current().unwrap_or_default())
     }
 
-    /// Replaces the shared fields until the guard drops. The local emitter and other scope bindings
-    /// stay independent. Drop the guard before awaiting.
+    /// Copies the fields and Baggage properties in `scope`, or returns an empty context if unbound.
     ///
     /// ```rust
-    /// # use monotelemetry_core as monotelemetry;
-    /// use monotelemetry::Context;
-    /// let _project = Context::current().with("project_id", "P7").bind();
-    /// {
-    ///     let _file = Context::current().with("file_id", "F42").bind();
-    ///     assert_eq!(Context::current().get("project_id"), Some("P7"));
-    /// }
-    /// assert_eq!(Context::current().get("file_id"), None);
+    /// # use monotelemetry_core::{Context, Scope};
+    /// let request = Scope::new().with(Context::from_iter([("project_id", "P7")]));
+    /// let file = Context::from_scope(&request).with("file_id", "F42");
+    /// assert_eq!(file.get("project_id"), Some("P7"));
+    /// assert_eq!(Context::from_scope(&request).get("file_id"), None);
     /// ```
-    pub fn bind(self) -> ScopeGuard {
-        Binding::from(self).bind()
+    pub fn from_scope(scope: &Scope) -> Self {
+        Self(Baggage::from_scope(scope).cloned().unwrap_or_default())
     }
 
     /// Adds or replaces a field using its `Display` representation. Empty keys are ignored.
@@ -216,26 +215,32 @@ impl PartialEq for Context {
 
 impl Eq for Context {}
 
+/// Collects fields into a new context, skipping empty keys.
+///
+/// ```rust
+/// # use monotelemetry_core as monotelemetry;
+/// use monotelemetry::Context;
+///
+/// let context = Context::from_iter([("", "ignored"), ("file_id", "F42")]);
+/// assert_eq!(context.len(), 1);
+/// assert_eq!(context.get("file_id"), Some("F42"));
+/// ```
 impl<K, V> FromIterator<(K, V)> for Context
 where
     K: Into<Cow<'static, str>>,
     V: Into<Cow<'static, str>>,
 {
     fn from_iter<T: IntoIterator<Item = (K, V)>>(pairs: T) -> Self {
-        let mut fields = Baggage::from_iter(pairs);
-        fields.remove("");
-        Self(fields)
+        let fields = pairs
+            .into_iter()
+            .map(|(key, value)| (key.into(), value.into()))
+            .filter(|(key, _)| !key.is_empty());
+        Self(Baggage::from_iter(fields))
     }
 }
 
 impl From<Context> for Binding {
     fn from(context: Context) -> Self {
         context.0.into()
-    }
-}
-
-impl From<&Scope> for Context {
-    fn from(scope: &Scope) -> Self {
-        Self(Baggage::from(scope))
     }
 }

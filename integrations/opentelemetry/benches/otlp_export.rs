@@ -139,7 +139,7 @@ fn main() {
     );
     let scope = InstrumentationScope::builder("bench").build();
     let emitter = emitter.sink(sink.with_scope(scope)).build();
-    let ctx = Scope::current().with(&emitter).with(
+    let ctx = Scope::current().with(emitter).with(
         Context::current()
             .with("tenant_id", "acme")
             .with("request_id", "req-bench-1")

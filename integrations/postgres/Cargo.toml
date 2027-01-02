@@ -39,7 +39,6 @@ tls-rustls-ring-webpki = ["sqlx/tls-rustls-ring-webpki"]
 [dependencies]
 monotelemetry = { workspace = true }
 monotelemetry-batch = { workspace = true }
-pqb = { workspace = true }
 sqlx = { workspace = true }
 tokio = { workspace = true, features = ["rt", "time"] }
 

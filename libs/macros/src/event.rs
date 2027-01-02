@@ -33,21 +33,17 @@ pub fn parse(input: ParseStream) -> Result<TokenStream> {
     let sdk = sdk();
     let pending = Ident::new("__monotelemetry_pending", Span::mixed_site());
     let source = Ident::new("__monotelemetry_source", Span::mixed_site());
-    let explicit = if input.peek(LitStr) {
-        None
+    let select = if input.peek(LitStr) {
+        quote!(::core::option::Option::None)
     } else {
         let expr: Expr = input.parse()?;
         input
             .parse::<Token![,]>()
             .map_err(|_| Error::new_spanned(&expr, "event name must be a string literal"))?;
-        Some(expr)
+        quote!(::core::option::Option::Some(#sdk::Emitter::clone(&(#expr))))
     };
     let name: LitStr = input.parse()?;
     let emitter = Ident::new("__monotelemetry_emitter", Span::mixed_site());
-    let select = match explicit {
-        Some(expr) => quote!(::core::option::Option::Some(#sdk::Emitter::clone(&(#expr)))),
-        None => quote!(::core::option::Option::None),
-    };
     if !input.is_empty() {
         input.parse::<Token![,]>()?;
     }

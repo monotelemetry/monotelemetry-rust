@@ -16,7 +16,7 @@ use std::future::poll_fn;
 use std::time::Duration;
 
 use monotelemetry::Emitter;
-use monotelemetry::sink::suppress;
+use monotelemetry::suppress;
 use monotelemetry_scopedb::ScopeDBSink;
 use monotelemetry_scopedb::scopedb_client::Client;
 use tokio::net::TcpListener;

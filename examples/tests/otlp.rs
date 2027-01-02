@@ -22,7 +22,7 @@ use axum::http::Uri;
 use axum::routing::post;
 use monotelemetry::Emitter;
 use monotelemetry::sink::FilterSink;
-use monotelemetry::sink::suppress;
+use monotelemetry::suppress;
 use monotelemetry_test::Recorder;
 mod common;
 use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest;

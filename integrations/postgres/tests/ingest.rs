@@ -22,7 +22,6 @@ use monotelemetry_postgres::PostgresSink;
 use monotelemetry_postgres::sqlx;
 use serde_json::Value;
 use serde_json::json;
-use sqlx::AssertSqlSafe;
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::types::Json;
@@ -53,11 +52,13 @@ async fn validates_table_names_before_connecting() {
 }
 
 #[tokio::test]
-async fn flush_reports_closed_pool() {
+async fn closed_pool_fails_table_setup_but_keeps_delivery_best_effort() {
     let pool = PgPool::connect_lazy("postgres://localhost/test").unwrap();
     let sink = PostgresSink::new(pool.clone(), "events").unwrap();
     let emitter = Emitter::builder().sink(sink.clone()).build();
     pool.close().await;
+    let setup = PostgresSink::builder(pool, "events").auto_create_table(true);
+    assert!(tokio::spawn(setup.build()).await.unwrap().is_err());
     monotelemetry::event!(emitter, "comment.posted");
     sink.flush().await;
     sink.shutdown().await;
@@ -72,18 +73,38 @@ async fn postgres_round_trip() {
         .connect(&url)
         .await
         .unwrap();
-    let ddl = include_str!("../schema.sql").replace("CREATE TABLE", "CREATE TEMP TABLE");
-    sqlx::raw_sql(AssertSqlSafe(ddl))
+    let open = || {
+        PostgresSink::builder(pool.clone(), "pg_temp.events")
+            .auto_create_table(true)
+            .build()
+    };
+    let sink = open().await.unwrap();
+    let comment = || {
+        sqlx::query_scalar::<_, String>(
+            "SELECT obj_description('pg_temp.events'::regclass, 'pg_class')",
+        )
+        .fetch_one(&pool)
+    };
+    assert_eq!(comment().await.unwrap(), "One row per MonoTelemetry event");
+    sqlx::query("COMMENT ON TABLE pg_temp.events IS 'custom'")
         .execute(&pool)
         .await
         .unwrap();
-    let sink = PostgresSink::new(pool.clone(), "pg_temp.events").unwrap();
+    open().await.unwrap().shutdown().await;
+    assert_eq!(comment().await.unwrap(), "custom");
+    let indexes: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_index WHERE indrelid = 'pg_temp.events'::regclass",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(indexes, 2);
     let emitter = Emitter::builder()
         .source("service", "comments")
         .sink(sink.clone())
         .build();
     let scope = Scope::current()
-        .with(&emitter)
+        .with(emitter)
         .with(Context::current().with("user_id", "U7"));
     {
         let _scope = scope.enter();

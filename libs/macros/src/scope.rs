@@ -91,14 +91,14 @@ pub fn expand(
         let guard = Ident::new("__monotelemetry_guard", Span::mixed_site());
         function.block = parse_quote!({
             let #local = #context;
-            let #guard = #local.clone().bind();
+            let #guard = #sdk::Scope::bind(#local.clone());
             #sdk::ScopedExt::bind((move || #body)(), #local)
         });
     } else {
         function
             .block
             .stmts
-            .insert(0, parse_quote!(let #local = #context.bind();));
+            .insert(0, parse_quote!(let #local = #sdk::Scope::bind(#context);));
     }
     Ok(quote!(#function))
 }

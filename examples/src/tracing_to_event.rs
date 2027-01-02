@@ -14,6 +14,7 @@
 
 use monotelemetry::Context;
 use monotelemetry::Emitter;
+use monotelemetry::Scope;
 use monotelemetry::sink::FilterSink;
 use monotelemetry::sink::TerminalSink;
 
@@ -35,7 +36,7 @@ fn main() {
         .build();
     emitter.install().unwrap();
     monotelemetry_tracing::install().unwrap();
-    let _scope = Context::current().with("request_id", "req-1").bind();
+    let _scope = Scope::bind(Context::current().with("request_id", "req-1"));
     acquire();
     monotelemetry::event!("order.started", order_id = 42);
 }

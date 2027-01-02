@@ -21,6 +21,7 @@ use monotelemetry::Emitter;
 use monotelemetry::Scope;
 use monotelemetry_clickhouse::ClickHouseSink;
 use monotelemetry_clickhouse::clickhouse::Client;
+use monotelemetry_clickhouse::clickhouse::sql::Identifier;
 use monotelemetry_test::Recorder;
 use serde_json::Value;
 use serde_json::json;
@@ -32,7 +33,29 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
         .with_url(env::var("CLICKHOUSE_URL")?)
         .with_user(env::var("CLICKHOUSE_USER")?)
         .with_password(env::var("CLICKHOUSE_PASSWORD")?);
-    let sink = ClickHouseSink::new(client.clone(), "events")?;
+    let table = format!("events_{}", Timestamp::now().as_nanosecond());
+    let open = || {
+        ClickHouseSink::builder(client.clone(), &table)
+            .auto_create_table(true)
+            .build()
+    };
+    let comment = || {
+        client
+            .query(
+                "SELECT comment FROM system.tables WHERE database = currentDatabase() AND name = ?",
+            )
+            .bind(&table)
+            .fetch_one::<String>()
+    };
+    open().await?.shutdown().await;
+    assert_eq!(comment().await?, "One row per MonoTelemetry event");
+    client
+        .query("ALTER TABLE ? MODIFY COMMENT 'ours'")
+        .bind(Identifier(&table))
+        .execute()
+        .await?;
+    let sink = open().await?;
+    assert_eq!(comment().await?, "ours");
     let memory = Recorder::default();
     let run_id = Timestamp::now().as_nanosecond().to_string();
     let emitter = Emitter::builder()
@@ -45,7 +68,7 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
         .sink(memory.clone())
         .sink(sink.clone())
         .build();
-    let scope = Scope::current().with(&emitter).with(
+    let scope = Scope::current().with(emitter).with(
         Context::current()
             .with("run_id", &run_id)
             .with("user_id", "U7"),
@@ -72,9 +95,10 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
     sink.flush().await;
     let query = client
         .query(
-            "SELECT assumeNotNull(sum(body.mentions.:Int64)), assumeNotNull(any(body.day.:String)) FROM events
+            "SELECT assumeNotNull(sum(body.mentions.:Int64)), assumeNotNull(any(body.day.:String)) FROM ?
              WHERE name = 'comment.posted' AND context['run_id'] = ?",
         )
+        .bind(Identifier(&table))
         .bind(&run_id);
     let (mentions, day) =
         tokio::time::timeout(Duration::from_secs(3), query.fetch_one::<(i64, String)>()).await??;
@@ -87,11 +111,12 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
     sink.shutdown().await;
     let bytes = client
         .query(
-            "SELECT time, name, body, source, context FROM events
+            "SELECT time, name, body, source, context FROM ?
              WHERE context['run_id'] = ? AND source.service.:String = 'comments'
                AND source.node.primary.:Bool AND source.node.id.:Int64 = 3
              ORDER BY name",
         )
+        .bind(Identifier(&table))
         .bind(&run_id)
         .with_setting("date_time_output_format", "iso")
         .with_setting("json_type_escape_dots_in_keys", "1")
@@ -116,5 +141,10 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
         row["time"] = serde_json::to_value(time)?;
     }
     assert_eq!(Value::Array(rows), expected);
+    client
+        .query("DROP TABLE ? SYNC")
+        .bind(Identifier(&table))
+        .execute()
+        .await?;
     Ok(())
 }

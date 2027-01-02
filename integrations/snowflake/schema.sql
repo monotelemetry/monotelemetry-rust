@@ -4,4 +4,5 @@ CREATE TABLE events (
     body VARIANT NOT NULL,
     source VARIANT NOT NULL,
     context VARIANT NOT NULL
-);
+)
+COMMENT = 'One row per MonoTelemetry event';

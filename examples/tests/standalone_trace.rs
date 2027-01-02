@@ -26,7 +26,7 @@ fn read(header: &str) -> Context {
     let request = Protocols::default().receive(&Scope::new(), |name| {
         (name == "baggage").then_some(header.as_bytes())
     });
-    Context::from(&request)
+    Context::from_scope(&request)
 }
 
 fn write(context: Context) -> String {
@@ -51,20 +51,18 @@ fn external_keys_of_the_same_types_do_not_affect_mtel_bindings() {
         .sink(TraceIdSink::new(output.clone()))
         .build();
     let incoming = "user_id=U7;origin=edge;flag";
-    let _emitter = emitter.bind();
-    let _context = read(incoming).bind();
-    let _other = OTHER_CONTEXT
-        .value(Context::default().with("user_id", "external"))
-        .bind();
-    let _disabled = OTHER_EMITTER.value(Emitter::default()).bind();
+    let _emitter = Scope::bind(emitter);
+    let _context = Scope::bind(read(incoming));
+    let _other = Scope::bind(OTHER_CONTEXT.value(Context::default().with("user_id", "external")));
+    let _disabled = Scope::bind(OTHER_EMITTER.value(Emitter::default()));
     let trace = TraceContext::from_headers(
         "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
         None,
     )
     .unwrap();
-    let _trace = OTHER_TRACE.value(trace).bind();
+    let _trace = Scope::bind(OTHER_TRACE.value(trace));
     {
-        let _guard = Context::current().with("post_id", "P42").bind();
+        let _guard = Scope::bind(Context::current().with("post_id", "P42"));
         assert_eq!(
             OTHER_CONTEXT.get().unwrap().get("user_id"),
             Some("external")
@@ -90,17 +88,17 @@ async fn replacing_context_in_a_snapshot_preserves_its_trace_emitter_and_externa
     let app = Emitter::builder().sink(events.clone()).build();
     let parent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
     let base = Protocols::default().receive(
-        &Scope::current().with(&app).with(TENANT.value("request")),
+        &Scope::current().with(app).with(TENANT.value("request")),
         |name| match name {
             "baggage" => Some("project_id=P7;local".as_bytes()),
             "traceparent" => Some(parent.as_bytes()),
             _ => None,
         },
     );
-    let fields = Context::from(&base).with("file_id", "F42");
+    let fields = Context::from_scope(&base).with("file_id", "F42");
     let task = base.with(fields);
-    assert_eq!(Context::from(&base).get("file_id"), None);
-    assert!(Context::from(&base.with(Context::default())).is_empty());
+    assert_eq!(Context::from_scope(&base).get("file_id"), None);
+    assert!(Context::from_scope(&base.with(Context::default())).is_empty());
     tokio::spawn(
         async move {
             tokio::task::yield_now().await;

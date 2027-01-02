@@ -18,6 +18,7 @@ use std::sync::OnceLock;
 use monotelemetry::Context as EventContext;
 use monotelemetry::Emitter;
 use monotelemetry::Event;
+use monotelemetry::Scope;
 use monotelemetry::Sink;
 use monotelemetry::event;
 use monotelemetry_opentelemetry::OpenTelemetrySink;
@@ -46,6 +47,14 @@ use tracing_subscriber::Layer as _;
 use tracing_subscriber::filter::filter_fn;
 use tracing_subscriber::layer::SubscriberExt as _;
 
+fn log_provider() -> (InMemoryLogExporter, SdkLoggerProvider) {
+    let exporter = InMemoryLogExporter::default();
+    let logs = SdkLoggerProvider::builder()
+        .with_simple_exporter(exporter.clone())
+        .build();
+    (exporter, logs)
+}
+
 #[test]
 fn only_wrapped_sinks_follow_the_current_unsampled_span() {
     let records = Recorder::default();
@@ -54,8 +63,8 @@ fn only_wrapped_sinks_follow_the_current_unsampled_span() {
         .sink(plain.clone())
         .sink(SpanContextSink::new(records.clone()))
         .build();
-    let _emitter = app.bind();
-    let _scope = EventContext::current().with("file_id", "F42").bind();
+    let _emitter = Scope::bind(app);
+    let _scope = Scope::bind(EventContext::current().with("file_id", "F42"));
     let subscriber = tracing_subscriber::registry().with(monotelemetry_tracing::layer());
     let _subscriber = tracing::subscriber::set_default(subscriber);
     let provider = SdkTracerProvider::builder()
@@ -87,7 +96,7 @@ fn only_wrapped_sinks_follow_the_current_unsampled_span() {
         let mut request = http::Request::new(());
         propagation_tower::client_layer().inject_request(&mut request);
         assert_eq!(request.headers()["baggage"], "file_id=F42");
-        let _override = EventContext::current().with("trace_id", "local").bind();
+        let _override = Scope::bind(EventContext::current().with("trace_id", "local"));
         event!("explicit");
     }
     drop(local);
@@ -129,16 +138,13 @@ fn only_wrapped_sinks_follow_the_current_unsampled_span() {
 fn tracing_summaries_never_inherit_the_span_active_at_close() {
     let subscriber = tracing_subscriber::registry().with(monotelemetry_tracing::layer());
     let _subscriber = tracing::subscriber::set_default(subscriber);
-    let exporter = InMemoryLogExporter::default();
-    let logs = SdkLoggerProvider::builder()
-        .with_simple_exporter(exporter.clone())
-        .build();
+    let (exporter, logs) = log_provider();
     let records = Recorder::default();
     let app = Emitter::builder()
         .sink(SpanContextSink::new(records.clone()))
         .sink(OpenTelemetrySink::new(logs.clone()))
         .build();
-    let _scope = app.bind();
+    let _scope = Scope::bind(app);
     let provider = SdkTracerProvider::builder().build();
     let tracer = provider.tracer("storage");
     let detached = tracing::info_span!("detached");
@@ -187,7 +193,7 @@ fn replay_uses_the_delivered_fields_after_capture() {
     let app = Emitter::builder().sink(events.clone()).build();
     let subscriber = tracing_subscriber::registry().with(monotelemetry_tracing::layer());
     tracing::subscriber::with_default(subscriber, || {
-        let _guard = app.bind();
+        let _guard = Scope::bind(app);
         tracing::warn!(name: "file.failed", level = 42, "log.level" = "business", message = "explicit", "retry");
         monotelemetry::event!("file.failed", level = "warn", message = "retry");
     });
@@ -197,10 +203,7 @@ fn replay_uses_the_delivered_fields_after_capture() {
     assert_eq!(captured.body.get("message").unwrap(), "explicit");
     assert_eq!(captured.body.len(), 3);
     assert!(!captured.source.contains_key("instrumentation"));
-    let exporter = InMemoryLogExporter::default();
-    let logs = SdkLoggerProvider::builder()
-        .with_simple_exporter(exporter.clone())
-        .build();
+    let (exporter, logs) = log_provider();
     let sink = OpenTelemetrySink::new(logs.clone());
     captured.body.insert("message", "later".into());
     sink.emit(captured.clone());
@@ -240,10 +243,7 @@ fn tracing_preserves_nested_span_correlation() {
         .build();
     let otel = tracing_opentelemetry::layer().with_tracer(provider.tracer("storage"));
     let subscriber = tracing_subscriber::registry().with(tracing_layer(otel));
-    let exporter = InMemoryLogExporter::default();
-    let logs = SdkLoggerProvider::builder()
-        .with_simple_exporter(exporter.clone())
-        .build();
+    let (exporter, logs) = log_provider();
     let plain = Recorder::default();
     let linked = Recorder::default();
     let app = Emitter::builder()
@@ -252,8 +252,8 @@ fn tracing_preserves_nested_span_correlation() {
         .sink(plain.clone())
         .build();
     tracing::subscriber::with_default(subscriber, || {
-        let _emitter = app.bind();
-        let _scope = EventContext::current().with("file_id", "F42").bind();
+        let _emitter = Scope::bind(app);
+        let _scope = Scope::bind(EventContext::current().with("file_id", "F42"));
         let _parent = tracing::info_span!("read", tenant = "north").entered();
         {
             let child = tracing::info_span!("lookup", attempt = tracing::field::Empty);
@@ -316,17 +316,14 @@ fn tracing_preserves_nested_span_correlation() {
 #[test]
 fn separate_layers_leave_summary_ids_unset_in_either_order() {
     let provider = SdkTracerProvider::builder().build();
-    let exporter = InMemoryLogExporter::default();
-    let logs = SdkLoggerProvider::builder()
-        .with_simple_exporter(exporter.clone())
-        .build();
+    let (exporter, logs) = log_provider();
     let records = Recorder::default();
     let app = Emitter::builder()
         .sink(SpanContextSink::new(records.clone()))
         .sink(OpenTelemetrySink::new(logs.clone()))
         .build();
     let work = || {
-        let _scope = app.bind();
+        let _scope = Scope::bind(app.clone());
         let _parent = tracing::info_span!("read").entered();
         drop(tracing::info_span!("lookup"));
         event!("file.read");
@@ -394,8 +391,8 @@ fn never_entered_span_uses_its_own_dispatch_and_late_parent_on_another_thread() 
     });
     std::thread::spawn(move || {
         tracer.in_span("worker", |cx| {
-            let _emitter = app.bind();
-            let _scope = EventContext::current().with("file_id", "F42").bind();
+            let _emitter = Scope::bind(app);
+            let _scope = Scope::bind(EventContext::current().with("file_id", "F42"));
             drop(work);
             assert_eq!(EventContext::current().get("file_id"), Some("F42"));
             assert_eq!(
@@ -433,15 +430,12 @@ fn filtered_spans_have_no_ids_while_unsampled_spans_keep_their_own_ids() {
         .with_tracer(provider.tracer("storage"))
         .with_filter(filter_fn(|meta| meta.name() != "excluded"));
     let subscriber = tracing_subscriber::registry().with(tracing_layer(otel));
-    let exporter = InMemoryLogExporter::default();
-    let logs = SdkLoggerProvider::builder()
-        .with_simple_exporter(exporter.clone())
-        .build();
+    let (exporter, logs) = log_provider();
     let app = Emitter::builder()
         .sink(OpenTelemetrySink::new(logs.clone()))
         .build();
     let parent = tracing::subscriber::with_default(subscriber, || {
-        let _scope = app.bind();
+        let _scope = Scope::bind(app);
         let _parent = tracing::info_span!("read").entered();
         drop(tracing::info_span!("excluded"));
         Context::current().span().span_context().clone()
@@ -523,11 +517,12 @@ fn capture_leaves_native_spans_and_resource_unchanged() {
         .source("service", "mtel")
         .sink(records.clone())
         .build();
-    let _emitter = app.bind();
-    let _scope = EventContext::current()
-        .with("tenant", "mtel")
-        .with("request_id", "R1")
-        .bind();
+    let _emitter = Scope::bind(app);
+    let _scope = Scope::bind(
+        EventContext::current()
+            .with("tenant", "mtel")
+            .with("request_id", "R1"),
+    );
     let (captured, actual_resource) = run(true);
     assert_eq!(actual_resource, resource);
     assert_eq!(captured.name, native.name);
@@ -562,9 +557,9 @@ fn completion_preserves_explicit_ids_as_a_pair() {
     let events = Recorder::default();
     let app = Emitter::builder().sink(events.clone()).build();
     tracing::subscriber::with_default(subscriber, || {
-        let _scope = app.bind();
+        let _scope = Scope::bind(app);
         for key in ["trace_id", "span_id"] {
-            let _scope = EventContext::current().with(key, "local").bind();
+            let _scope = Scope::bind(EventContext::current().with(key, "local"));
             drop(tracing::info_span!("read"));
             let [summary]: [Event; 1] = events.take().try_into().unwrap();
             assert_eq!(summary.context, EventContext::current());
@@ -575,7 +570,7 @@ fn completion_preserves_explicit_ids_as_a_pair() {
             .span_context()
             .trace_id()
             .to_string();
-        let _scope = EventContext::current().with("trace_id", &trace_id).bind();
+        let _scope = Scope::bind(EventContext::current().with("trace_id", &trace_id));
         let child = tracing::info_span!("lookup");
         let child_id = child.context().span().span_context().span_id().to_string();
         drop(child);
@@ -596,15 +591,12 @@ fn replayed_span_uses_only_the_delivered_id_pair() {
     let records = Recorder::default();
     let app = Emitter::builder().sink(records.clone()).build();
     let original = tracing::subscriber::with_default(subscriber, || {
-        let _guard = app.bind();
+        let _guard = Scope::bind(app);
         let _span = tracing::info_span!("read").entered();
         Context::current().span().span_context().clone()
     });
     let [mut summary]: [Event; 1] = records.take().try_into().unwrap();
-    let exporter = InMemoryLogExporter::default();
-    let logs = SdkLoggerProvider::builder()
-        .with_simple_exporter(exporter.clone())
-        .build();
+    let (exporter, logs) = log_provider();
     let sink = SpanContextSink::new(OpenTelemetrySink::new(logs.clone()));
     tracer.in_span("unrelated", |cx| {
         sink.emit(summary.clone());
@@ -633,5 +625,68 @@ fn replayed_span_uses_only_the_delivered_id_pair() {
         );
     }
     logs.shutdown().unwrap();
+    provider.shutdown().unwrap();
+}
+
+#[test]
+fn native_span_ends_before_its_summary_reaches_the_sink() {
+    struct CheckClosed(InMemorySpanExporter);
+
+    impl Sink for CheckClosed {
+        fn emit(&self, event: Event) {
+            let spans = self.0.get_finished_spans().unwrap();
+            assert_eq!(spans.len(), 1);
+            assert_eq!(
+                event.context.get("span_id").unwrap(),
+                spans[0].span_context.span_id().to_string()
+            );
+        }
+    }
+
+    let spans = InMemorySpanExporter::default();
+    let provider = SdkTracerProvider::builder()
+        .with_simple_exporter(spans.clone())
+        .build();
+    let otel = tracing_opentelemetry::layer().with_tracer(provider.tracer("storage"));
+    let subscriber = tracing_subscriber::registry().with(tracing_layer(otel));
+    let records = Recorder::default();
+    let app = Emitter::builder()
+        .sink(CheckClosed(spans))
+        .sink(records.clone())
+        .build();
+    let _guard = Scope::bind(app);
+    tracing::subscriber::with_default(subscriber, || drop(tracing::info_span!("unused")));
+    assert_eq!(records.take().len(), 1);
+    provider.shutdown().unwrap();
+}
+
+#[test]
+fn forwarding_to_a_span_context_sink_captures_ids_before_queueing() {
+    struct Forward<S>(S);
+
+    impl<S: Sink> Sink for Forward<S> {
+        fn emit(&self, event: Event) {
+            self.0.emit(event);
+        }
+    }
+
+    let queue = Recorder::default();
+    let app = Emitter::builder()
+        .sink(Forward(SpanContextSink::new(queue.clone())))
+        .build();
+    let provider = SdkTracerProvider::builder().build();
+    let ids = provider.tracer("storage").in_span("read", |cx| {
+        event!(app, "file.read");
+        cx.span().span_context().clone()
+    });
+    let [event]: [Event; 1] = queue.take().try_into().unwrap();
+    assert_eq!(
+        event.context.get("trace_id").unwrap(),
+        ids.trace_id().to_string()
+    );
+    assert_eq!(
+        event.context.get("span_id").unwrap(),
+        ids.span_id().to_string()
+    );
     provider.shutdown().unwrap();
 }

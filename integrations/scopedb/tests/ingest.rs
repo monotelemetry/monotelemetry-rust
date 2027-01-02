@@ -12,18 +12,23 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::iter;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use axum::Router;
 use axum::body::Bytes;
+use axum::http::HeaderMap;
 use axum::http::Method;
 use axum::http::StatusCode;
 use axum::http::Uri;
 use axum::routing::post;
 use monotelemetry::Context as EventContext;
 use monotelemetry::Emitter;
+use monotelemetry::Scope;
 use monotelemetry::sink::MapSink;
-use monotelemetry_scopedb::QueueConfig;
 use monotelemetry_scopedb::ScopeDBSink;
 use monotelemetry_scopedb::scopedb_client::CatalogTable;
 use monotelemetry_scopedb::scopedb_client::Client;
@@ -102,7 +107,7 @@ async fn sends_active_trace_ids_without_overwriting_explicit_context() {
         }))
         .build();
     {
-        let _emitter = emitter.bind();
+        let _emitter = Scope::bind(emitter.clone());
         let span = SpanContext::new(
             TraceId::from(42_u128),
             SpanId::from(7_u64),
@@ -113,12 +118,12 @@ async fn sends_active_trace_ids_without_overwriting_explicit_context() {
         let _guard = Context::new().with_remote_span_context(span).attach();
         monotelemetry::event!("comment.posted");
         {
-            let _scope = EventContext::current().with("trace_id", "own").bind();
+            let _scope = Scope::bind(EventContext::current().with("trace_id", "own"));
             monotelemetry::event!("comment.hidden");
         }
     }
     {
-        let _emitter = emitter.bind();
+        let _emitter = Scope::bind(emitter);
         monotelemetry::event!("comment.restored");
     }
     sink.shutdown().await;
@@ -145,8 +150,8 @@ async fn writes_typed_events_and_isolates_oversized_integers() {
         .sink(memory.clone())
         .build();
     {
-        let _emitter = emitter.bind();
-        let _scope = EventContext::current().with("post_id", "P42").bind();
+        let _emitter = Scope::bind(emitter);
+        let _scope = Scope::bind(EventContext::current().with("post_id", "P42"));
         monotelemetry::event!("comment.posted", count = 1, role = "owner");
         let stats = json!({"score": 0.125, "delta": -2, "ids": [7, u64::MAX]});
         monotelemetry::event!("comment.ranked", stats, id = u64::MAX, max = i64::MAX);
@@ -183,6 +188,119 @@ async fn writes_typed_events_and_isolates_oversized_integers() {
     assert_eq!(originals[1].body.get("stats").unwrap()["ids"][1], u64::MAX);
     sink.shutdown().await;
     assert!(received.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn creates_only_a_missing_table_at_the_previewed_catalog_version() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (tx, mut requests) = mpsc::unbounded_channel();
+    let created = Arc::new(AtomicBool::new(false));
+    let app = Router::new().fallback(
+        move |method: Method, uri: Uri, headers: HeaderMap, body: Bytes| {
+            let tx = tx.clone();
+            let created = created.clone();
+            async move {
+                let path = uri.path();
+                let mut definition: Value =
+                    serde_json::from_str(include_str!("../catalog.json")).unwrap();
+                let racing = path.ends_with("/racing");
+                definition["name"] = path.rsplit('/').next().unwrap().into();
+                let plan = json!({"before":null,"after":definition,"destructive":false});
+                let write = method == Method::PUT && uri.query().is_none();
+                let response = if path.ends_with("/other404") {
+                    (StatusCode::NOT_FOUND, json!({"error":{"code":"route_missing","message":"missing"}}))
+                } else if write && path.ends_with("/other412") {
+                    (StatusCode::PRECONDITION_FAILED, json!({"error":{"code":"proxy_error","message":"unknown"}}))
+                } else if write && path.ends_with("/unknown") {
+                    (StatusCode::PRECONDITION_FAILED, json!({"error":{"code":"precondition_failed"}}))
+                } else if racing && write {
+                    created.store(true, Ordering::Relaxed);
+                    (StatusCode::PRECONDITION_FAILED, json!({"error":{"code":"precondition_failed","message":"concurrent create"}}))
+                } else if path.ends_with("/existing") || (racing && created.load(Ordering::Relaxed)) {
+                    (
+                        StatusCode::OK,
+                        json!({"name":"existing","comment":"custom"}),
+                    )
+                } else if path.ends_with("/denied") {
+                    (
+                        StatusCode::FORBIDDEN,
+                        json!({"error":{"code":"forbidden","message":"private"}}),
+                    )
+                } else if method == Method::GET {
+                    (
+                        StatusCode::NOT_FOUND,
+                        json!({"error":{"code":"not_found","message":"missing"}}),
+                    )
+                } else {
+                    (StatusCode::OK, plan)
+                };
+                tx.send((method, uri, headers, body)).unwrap();
+                (response.0, [("etag", "\"v4\"")], response.1.to_string())
+            }
+        },
+    );
+    tokio::spawn(axum::serve(listener, app).into_future());
+    let client = Client::builder(format!("http://{addr}")).build().unwrap();
+    let open = |name: &str| {
+        ScopeDBSink::builder(client.table(name).with_schema("app"))
+            .auto_create_table(true)
+            .build()
+    };
+    for builder in [
+        ScopeDBSink::builder(client.table("empty")).max_queue_size(0),
+        ScopeDBSink::builder(client.table("oversized")).max_buffered_bytes(usize::MAX),
+    ] {
+        let invalid = builder.auto_create_table(true).build().await;
+        assert!(invalid.is_err_and(|error| error.kind() == std::io::ErrorKind::InvalidInput));
+        assert!(requests.try_recv().is_err());
+    }
+    let sink = open("logs.2026").await.unwrap();
+    sink.shutdown().await;
+    let (method, uri, _, _) = requests.try_recv().unwrap();
+    assert_eq!(method, Method::GET);
+    assert!(uri.path().ends_with("/schemas/app/tables/logs.2026"));
+    let (method, uri, headers, body) = requests.try_recv().unwrap();
+    assert_eq!(method, Method::PUT);
+    assert_eq!(uri.query(), Some("dry_run=true"));
+    assert!(!headers.contains_key("if-match"));
+    let table: CatalogTable = serde_json::from_slice(&body).unwrap();
+    assert_eq!(table.name, "logs.2026");
+    assert_eq!(
+        table.comment.as_deref(),
+        Some("One row per MonoTelemetry event")
+    );
+    let (method, uri, headers, applied) = requests.try_recv().unwrap();
+    assert_eq!(method, Method::PUT);
+    assert_eq!(uri.query(), None);
+    assert_eq!(headers["if-match"], "\"v4\"");
+    assert_eq!(applied, body);
+    open("existing").await.unwrap().shutdown().await;
+    assert_eq!(requests.try_recv().unwrap().0, Method::GET);
+    assert!(
+        open("denied")
+            .await
+            .is_err_and(|error| !error.to_string().contains("private"))
+    );
+    assert_eq!(requests.try_recv().unwrap().0, Method::GET);
+    assert!(open("other404").await.is_err());
+    assert_eq!(requests.try_recv().unwrap().0, Method::GET);
+    assert!(requests.try_recv().is_err());
+    for name in ["unknown", "other412"] {
+        assert!(open(name).await.is_err());
+        let calls: Vec<_> = iter::from_fn(|| requests.try_recv().ok())
+            .map(|r| r.0)
+            .collect();
+        assert_eq!(calls, [Method::GET, Method::PUT, Method::PUT], "{name}");
+    }
+    open("racing").await.unwrap().shutdown().await;
+    let remaining: Vec<_> = iter::from_fn(|| requests.try_recv().ok())
+        .map(|r| r.0)
+        .collect();
+    assert_eq!(
+        remaining,
+        [Method::GET, Method::PUT, Method::PUT, Method::GET]
+    );
 }
 
 #[tokio::test]
@@ -263,14 +381,14 @@ async fn reports_losses_without_replaying_ambiguous_batches_or_stopping() {
 #[tokio::test]
 async fn bounds_pending_bytes_and_finishes_after_a_cancelled_shutdown() {
     let (table, mut received) = receiver().await;
-    let queue = QueueConfig {
-        max_buffered_bytes: 8 * 1024 * 1024,
-        ..QueueConfig::default()
-    };
-    let sink = ScopeDBSink::with_queue(table, queue).unwrap();
+    let sink = ScopeDBSink::builder(table)
+        .max_buffered_bytes(8 * 1024 * 1024)
+        .build()
+        .await
+        .unwrap();
     let emitter = Emitter::builder().sink(sink.clone()).build();
     {
-        let _emitter = emitter.bind();
+        let _emitter = Scope::bind(emitter);
         monotelemetry::event!("timeout", data = "x".repeat(4 * 1024 * 1024));
         monotelemetry::event!("overflow", data = "x".repeat(4 * 1024 * 1024));
         monotelemetry::event!("too.large", data = "x".repeat(8 * 1024 * 1024));
@@ -283,16 +401,39 @@ async fn bounds_pending_bytes_and_finishes_after_a_cancelled_shutdown() {
 }
 
 #[tokio::test]
+async fn a_pending_request_uses_the_last_row_slot_until_it_finishes() {
+    let (table, mut received) = receiver().await;
+    let sink = ScopeDBSink::builder(table)
+        .max_queue_size(1)
+        .build()
+        .await
+        .unwrap();
+    let emitter = Emitter::builder().sink(sink.clone()).build();
+    monotelemetry::event!(emitter, "timeout");
+    let rows = tokio::time::timeout(Duration::from_secs(3), received.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(rows[0]["name"], "timeout");
+    monotelemetry::event!(emitter, "overflow");
+    sink.flush().await;
+    monotelemetry::event!(emitter, "after");
+    sink.shutdown().await;
+    assert_eq!(received.try_recv().unwrap()[0]["name"], "after");
+    assert!(received.try_recv().is_err());
+}
+
+#[tokio::test]
 async fn a_full_stream_keeps_queued_events_and_drops_the_newest() {
     let (table, mut received) = receiver().await;
-    let queue = QueueConfig {
-        max_queue_size: 2048,
-        ..QueueConfig::default()
-    };
-    let sink = ScopeDBSink::with_queue(table, queue).unwrap();
+    let sink = ScopeDBSink::builder(table)
+        .max_queue_size(2048)
+        .build()
+        .await
+        .unwrap();
     let emitter = Emitter::builder().sink(sink.clone()).build();
     {
-        let _emitter = emitter.bind();
+        let _emitter = Scope::bind(emitter);
         for index in 0_u64..4096 {
             monotelemetry::event!("queued", index);
         }

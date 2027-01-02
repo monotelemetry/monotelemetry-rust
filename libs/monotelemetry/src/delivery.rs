@@ -21,6 +21,7 @@ use crate::Event;
 ///
 /// ```rust
 /// use std::sync::mpsc::SyncSender;
+/// use std::sync::mpsc::TrySendError;
 ///
 /// use monotelemetry::Event;
 /// use monotelemetry::Sink;
@@ -29,9 +30,12 @@ use crate::Event;
 ///
 /// impl Sink for Output {
 ///     fn emit(&self, event: Event) {
-///         if self.0.try_send(event).is_err() {
-///             eprintln!("Event queue unavailable");
-///         }
+///         let reason = match self.0.try_send(event) {
+///             Ok(()) => return,
+///             Err(TrySendError::Full(_)) => "queue full",
+///             Err(TrySendError::Disconnected(_)) => "queue closed",
+///         };
+///         monotelemetry::diagnostic("Output", reason, "dropped one event");
 ///     }
 /// }
 /// ```
@@ -58,7 +62,7 @@ pub trait Sink: Send + Sync + 'static {
     /// ```rust
     /// # use monotelemetry::{Sink, Event};
     /// fn forward(output: &impl Sink, event: Event) {
-    ///     if output.enabled(&event.name) {
+    ///     if output.enabled(event.name) {
     ///         output.emit(event);
     ///     }
     /// }
@@ -91,7 +95,7 @@ impl Sink for Vec<Box<dyn Sink>> {
     fn emit(&self, event: Event) {
         let mut last = None;
         for sink in self {
-            if !sink.enabled(&event.name) {
+            if !sink.enabled(event.name) {
                 continue;
             }
             if let Some(previous) = last.replace(sink) {

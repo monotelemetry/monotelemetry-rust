@@ -35,6 +35,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
 duckdb = { workspace = true }
+flume = { workspace = true }
 monotelemetry = { workspace = true }
 monotelemetry-batch = { workspace = true }
 serde_json = { workspace = true }

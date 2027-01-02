@@ -18,26 +18,36 @@ use std::io::Write as _;
 use std::sync::Mutex;
 use std::time::Instant;
 
-/// Reports a delivery problem on stderr at most once per minute per sink and message.
-/// Keep variable details out of the message and omit event data and credentials.
+/// Reports a capture or delivery problem on stderr. For up to 64 recent component and message
+/// pairs, repeated reports are suppressed for 60 seconds regardless of detail.
+/// Use an empty string for no detail. Omit event data, credentials and raw driver errors.
 ///
 /// ```rust
-/// monotelemetry::sink::warn("Archive", "write failed", " (8 records)");
+/// monotelemetry::diagnostic("Archive", "write failed", "8 records");
 /// ```
-pub fn warn(sink: &str, message: impl Display, detail: impl Display) {
-    static RECENT: Mutex<Vec<(String, Instant)>> = Mutex::new(Vec::new());
-    let line = format!("MonoTelemetry: {sink} {message}");
+pub fn diagnostic(component: &'static str, message: &'static str, detail: impl Display) {
+    static RECENT: Mutex<Vec<(&str, &str, Instant)>> = Mutex::new(Vec::new());
     let Ok(mut recent) = RECENT.lock() else {
         return;
     };
-    recent.retain(|(_, at)| at.elapsed().as_secs() < 60);
-    if recent.iter().any(|(text, _)| *text == line) {
+    recent.retain(|(_, _, at)| at.elapsed().as_secs() < 60);
+    if recent
+        .iter()
+        .any(|&(c, m, _)| c == component && m == message)
+    {
         return;
     }
     if recent.len() >= 64 {
         recent.remove(0);
     }
-    recent.push((line.clone(), Instant::now()));
+    recent.push((component, message, Instant::now()));
     drop(recent);
-    let _ = writeln!(io::stderr().lock(), "{line}{detail}");
+
+    let detail = detail.to_string();
+    let mut stderr = io::stderr().lock();
+    if detail.is_empty() {
+        let _ = writeln!(stderr, "MonoTelemetry: {component} {message}");
+    } else {
+        let _ = writeln!(stderr, "MonoTelemetry: {component} {message} ({detail})");
+    }
 }

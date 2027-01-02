@@ -14,6 +14,7 @@
 
 use monotelemetry::Context;
 use monotelemetry::Emitter;
+use monotelemetry::Scope;
 use monotelemetry::sink::FilterSink;
 use monotelemetry_test::Recorder;
 use tracing_log::LogTracer;
@@ -42,8 +43,8 @@ fn name_filters_skip_log_evaluation_and_filter_spans_only_at_close() {
         ))
         .build();
     {
-        let _emitter = emitter.bind();
-        let _scope = Context::current().with("request_id", "req-42").bind();
+        let _emitter = Scope::bind(emitter);
+        let _scope = Scope::bind(Context::current().with("request_id", "req-42"));
         let session = tracing::info_span!("session", tenant = "acme");
         assert!(!session.is_disabled());
         let _session = session.entered();

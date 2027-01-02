@@ -14,6 +14,8 @@
 
 use std::io;
 use std::io::ErrorKind;
+use std::sync::Arc;
+use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
 use std::time::Instant;
@@ -29,10 +31,32 @@ use ureq::http::StatusCode;
 use ureq::http::Uri;
 use ureq::http::request::Builder;
 
+#[derive(Clone)]
+pub struct Authorization(Arc<Mutex<HeaderValue>>);
+
+impl Authorization {
+    fn header(token: &str) -> io::Result<HeaderValue> {
+        let invalid_token = || io::Error::new(ErrorKind::InvalidInput, "invalid Snowflake token");
+        if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(invalid_token());
+        }
+        let mut authorization =
+            HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| invalid_token())?;
+        authorization.set_sensitive(true);
+        Ok(authorization)
+    }
+
+    pub fn replace(&self, token: &str) -> io::Result<()> {
+        let value = Self::header(token)?;
+        *self.0.lock().unwrap() = value;
+        Ok(())
+    }
+}
+
 pub struct SqlApi {
     agent: Agent,
     url: String,
-    authorization: HeaderValue,
+    pub authorization: Authorization,
 }
 
 impl SqlApi {
@@ -52,13 +76,7 @@ impl SqlApi {
         {
             return Err(invalid_endpoint());
         }
-        let invalid_token = || io::Error::new(ErrorKind::InvalidInput, "invalid Snowflake token");
-        if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
-            return Err(invalid_token());
-        }
-        let mut authorization =
-            HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| invalid_token())?;
-        authorization.set_sensitive(true);
+        let authorization = Authorization(Arc::new(Mutex::new(Authorization::header(token)?)));
         const USER_AGENT: &str = concat!(env!("CARGO_PKG_NAME"), "/", env!("CARGO_PKG_VERSION"));
         let agent = Agent::config_builder()
             .user_agent(USER_AGENT)
@@ -138,8 +156,9 @@ impl SqlApi {
         let remaining = deadline
             .checked_duration_since(Instant::now())
             .ok_or_else(|| io::Error::new(ErrorKind::TimedOut, "Snowflake statement timed out"))?;
+        let authorization = self.authorization.0.lock().unwrap().clone();
         let mut response = request
-            .header("Authorization", self.authorization.clone())
+            .header("Authorization", authorization)
             .header("Content-Type", "application/json")
             .body(body)
             .map_err(io::Error::other)?

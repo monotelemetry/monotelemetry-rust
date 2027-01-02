@@ -245,12 +245,5 @@ jobs:
           grep -F 'file.uploaded' events | grep -Fq 'file_id="F42"'
           grep -F 'file.indexed' events | grep -Fq 'file_id="F42"'
       - run: cargo test --locked -p monotelemetry-postgres --test ingest -- --ignored
-      - name: Apply the ClickHouse schema
-        run: curl --fail-with-body --silent --show-error --data-binary @integrations/clickhouse/schema.sql "$CLICKHOUSE_URL"
       - run: cargo test --locked -p monotelemetry-clickhouse --test live -- --ignored
-      - name: Apply the BigQuery schema
-        run: |
-          jq -Rs '{query: ., useLegacySql: false, defaultDataset: {projectId: "mtel-local", datasetId: "telemetry"}}' integrations/bigquery/schema.sql |
-            curl --retry 5 --retry-connrefused --fail-with-body --silent --show-error --json @- "$MTEL_BIGQUERY_EMULATOR/bigquery/v2/projects/mtel-local/queries" |
-            jq -e '.jobComplete and (.errors == null)'
-      - run: cargo test --locked -p monotelemetry-bigquery --features emulator --test ingest -- --ignored --exact emulator_round_trip
+      - run: cargo test --locked -p monotelemetry-bigquery --lib -- --ignored --exact live::emulator_round_trip

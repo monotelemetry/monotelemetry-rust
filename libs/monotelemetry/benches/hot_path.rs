@@ -87,7 +87,7 @@ fn main() {
         ))
         .build();
     let query = Scope::current()
-        .with(&emitter)
+        .with(emitter.clone())
         .with(Context::current().with("query_id", "q42"));
     {
         let _scope = query.enter();
@@ -116,7 +116,7 @@ fn main() {
         });
 
         bench("context_with_field", 100_000, || {
-            let _ = black_box(Context::from(&query).with("fragment_id", black_box("42")));
+            let _ = black_box(Context::from_scope(&query).with("fragment_id", black_box("42")));
         });
     }
 
@@ -130,8 +130,8 @@ fn main() {
         request = request.with(format!("field_{i}"), i);
     }
     {
-        let _worker = worker.bind();
-        let _scope = request.clone().bind();
+        let _worker = Scope::bind(worker);
+        let _scope = Scope::bind(request.clone());
         bench("event_with_large_source", 500_000, || {
             monotelemetry::event!("partition.read", rows = black_box(42u64));
         });
@@ -157,8 +157,8 @@ fn main() {
         .sink(JsonSink::new(DiscardWriter))
         .build();
     {
-        let _emitter = json.bind();
-        let _scope = Context::current().with("query_id", "q42").bind();
+        let _emitter = Scope::bind(json);
+        let _scope = Scope::bind(Context::current().with("query_id", "q42"));
         bench("serialize_json", 200_000, || {
             monotelemetry::event!(
                 "query.finished",

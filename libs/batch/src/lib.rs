@@ -31,11 +31,13 @@ use flume::Sender;
 use flume::TrySendError;
 use monotelemetry::Event;
 use monotelemetry::Sink;
+use monotelemetry::diagnostic;
 use monotelemetry::event::Value;
-use monotelemetry::sink::suppress;
-use monotelemetry::sink::warn;
+use monotelemetry::suppress;
 
 /// A bounded background writer. Clones share the queue and its lifecycle.
+/// The worker suppresses MonoTelemetry events while running the write callback
+/// so a write cannot enqueue another event on the same thread.
 ///
 /// ```rust
 /// use monotelemetry_batch::Batch;
@@ -62,7 +64,7 @@ pub struct Batch {
 /// ```
 #[derive(Clone, Copy, Debug)]
 pub struct QueueConfig {
-    /// Maximum number of entries waiting in the queue. Defaults to 8,192.
+    /// Maximum number of events waiting or being written. Defaults to 8,192.
     pub max_queue_size: usize,
     /// Estimated byte budget for buffered events. Defaults to 16 MiB.
     pub max_buffered_bytes: usize,
@@ -89,7 +91,8 @@ impl fmt::Display for Diagnostic {
 impl std::error::Error for Diagnostic {}
 
 /// Creates a write failure whose reason can appear verbatim on standard error. Supply a safe
-/// description without event data, credentials or driver messages.
+/// description without event data, credentials or driver messages. Write failures with the
+/// same batch name share the [diagnostic] rate limit, even when their reasons differ.
 ///
 /// ```rust
 /// use monotelemetry_batch::write_error;
@@ -102,6 +105,7 @@ pub fn write_error(reason: impl Into<String>) -> io::Error {
 
 struct Queue {
     sender: Option<Sender<Message>>,
+    available: usize,
     buffered_bytes: usize,
 }
 
@@ -119,11 +123,15 @@ struct State {
 enum Message {
     Row(Event, usize),
     Flush(Sender<()>),
+    Stop,
 }
 
 impl Batch {
     /// Starts a worker with the default [`QueueConfig`]. The writer runs synchronously on that
     /// worker. Returns an error if the worker cannot start.
+    ///
+    /// If a write fails, the worker drops that batch and reports the error kind and batch size.
+    /// Use [`write_error`] to include a safe reason in place of the error kind.
     ///
     /// ```rust
     /// use monotelemetry_batch::Batch;
@@ -143,7 +151,8 @@ impl Batch {
     }
 
     /// Starts a worker with explicit limits. Zero limits fail at setup. Oversized events and events
-    /// that cannot fit are dropped with a diagnostic.
+    /// that cannot fit are dropped with a diagnostic. Write failures follow the same rules as
+    /// [`Batch::new`].
     ///
     /// ```rust
     /// use monotelemetry_batch::Batch;
@@ -174,6 +183,7 @@ impl Batch {
         let state = Arc::new(State {
             queue: Mutex::new(Queue {
                 sender: Some(tx),
+                available: config.max_queue_size,
                 buffered_bytes: 0,
             }),
             max_buffered_bytes: config.max_buffered_bytes,
@@ -199,21 +209,24 @@ impl Batch {
     /// }
     /// ```
     pub async fn flush(&self) {
-        let queue = self.state.queue.lock().unwrap().sender.clone();
-        let Some(queue) = queue else {
-            let _ = self.state.finished.recv_async().await;
-            return;
-        };
-        let (reply, result) = flume::bounded(1);
-        if queue.into_send_async(Message::Flush(reply)).await.is_err()
-            || result.recv_async().await.is_err()
-        {
-            warn(
-                self.state.name,
-                "writer stopped before finishing pending writes",
-                "",
-            );
+        let sender = self.state.queue.lock().unwrap().sender.clone();
+        if let Some(sender) = sender {
+            let (reply, result) = flume::bounded(1);
+            if sender.into_send_async(Message::Flush(reply)).await.is_ok()
+                && result.recv_async().await.is_ok()
+            {
+                return;
+            }
+            if self.state.queue.lock().unwrap().sender.is_some() {
+                diagnostic(
+                    self.state.name,
+                    "writer stopped before finishing pending writes",
+                    "",
+                );
+                return;
+            }
         }
+        let _ = self.state.finished.recv_async().await;
     }
 
     /// Finishes pending writes and stops the worker for all clones. Finish producers first.
@@ -226,7 +239,9 @@ impl Batch {
     /// }
     /// ```
     pub async fn shutdown(&self) {
-        self.state.queue.lock().unwrap().sender.take();
+        if let Some(sender) = self.state.queue.lock().unwrap().sender.take() {
+            let _ = sender.try_send(Message::Stop);
+        }
         let _ = self.state.finished.recv_async().await;
     }
 }
@@ -259,7 +274,7 @@ impl Sink for Batch {
         let bytes = estimated_size(&event);
         let limit = self.state.max_buffered_bytes;
         if bytes > limit {
-            warn(
+            diagnostic(
                 self.state.name,
                 "dropped an oversized event (byte limit)",
                 "",
@@ -269,11 +284,15 @@ impl Sink for Batch {
         let mut queue = self.state.queue.lock().unwrap();
         let message = match &queue.sender {
             None => "dropped an event because the sink is closed",
+            Some(_) if queue.available == 0 => {
+                "dropped an event because the queue is full (row limit)"
+            }
             Some(_) if queue.buffered_bytes > limit - bytes => {
                 "dropped an event because the queue is full (byte limit)"
             }
             Some(sender) => match sender.try_send(Message::Row(event, bytes)) {
                 Ok(()) => {
+                    queue.available -= 1;
                     queue.buffered_bytes += bytes;
                     return;
                 }
@@ -284,28 +303,37 @@ impl Sink for Batch {
             },
         };
         drop(queue);
-        warn(self.state.name, message, "");
+        diagnostic(self.state.name, message, "");
     }
 }
 
 fn run(
     rx: Receiver<Message>,
-    name: &str,
+    name: &'static str,
     state: Weak<State>,
     mut write: impl FnMut(&[Event]) -> io::Result<()>,
 ) {
-    const ROWS: usize = 256;
     const INTERVAL: Duration = Duration::from_millis(200);
-    let mut rows = Vec::with_capacity(ROWS);
+    let batch_size = rx.capacity().unwrap().min(256);
+    let mut rows = Vec::with_capacity(batch_size);
     let mut buffered = 0;
     let mut deadline = Instant::now();
     loop {
-        let next = if rows.is_empty() {
+        let next = if rows.is_empty()
+            && state
+                .upgrade()
+                .is_none_or(|s| s.queue.lock().unwrap().sender.is_none())
+        {
+            rx.try_recv().map_err(|_| RecvTimeoutError::Disconnected)
+        } else if rows.is_empty() {
             rx.recv().map_err(RecvTimeoutError::from)
         } else {
             rx.recv_deadline(deadline)
         };
-        let closed = matches!(next, Err(RecvTimeoutError::Disconnected));
+        let closed = matches!(
+            next,
+            Ok(Message::Stop) | Err(RecvTimeoutError::Disconnected)
+        );
         let barrier = match next {
             Ok(Message::Row(row, bytes)) => {
                 buffered += bytes;
@@ -313,18 +341,20 @@ fn run(
                     deadline = Instant::now() + INTERVAL;
                 }
                 rows.push(row);
-                if rows.len() < ROWS && Instant::now() < deadline {
+                if rows.len() < batch_size && Instant::now() < deadline {
                     continue;
                 }
                 None
             }
             Ok(Message::Flush(reply)) => Some(reply),
-            Err(_) => None,
+            Err(_) | Ok(Message::Stop) => None,
         };
         if !rows.is_empty() {
             let result = write(&rows);
             if let Some(state) = state.upgrade() {
-                state.queue.lock().unwrap().buffered_bytes -= buffered;
+                let mut queue = state.queue.lock().unwrap();
+                queue.available += rows.len();
+                queue.buffered_bytes -= buffered;
             }
             if let Err(error) = result {
                 let reason = match error
@@ -334,10 +364,10 @@ fn run(
                     Some(diagnostic) => diagnostic.0.as_str(),
                     None => &error.kind().to_string(),
                 };
-                warn(
+                diagnostic(
                     name,
-                    format_args!("batch write failed ({reason})"),
-                    format_args!(" [batch size: {}]", rows.len()),
+                    "batch write failed",
+                    format_args!("{reason}, batch size: {}", rows.len()),
                 );
             }
             buffered = 0;

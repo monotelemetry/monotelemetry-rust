@@ -48,8 +48,8 @@ fn scope_borrows_display_values_and_restores_the_parent_on_error() {
 
     let events = Recorder::default();
     let app = Emitter::builder().sink(events.clone()).build();
-    let _emitter = app.bind();
-    let _parent = Context::current().with("project_id", "outer").bind();
+    let _emitter = Scope::bind(app);
+    let _parent = Scope::bind(Context::current().with("project_id", "outer"));
     let file = File { id: FileId(42) };
     assert_eq!(save("P7".into(), file).unwrap_err().0, 42);
     event!("request.finished");
@@ -86,7 +86,7 @@ async fn async_scope_inherits_at_first_poll_and_covers_cancellation() {
     let task = tokio::spawn(
         work.in_scope(
             Scope::current()
-                .with(&app)
+                .with(app)
                 .with(Context::current().with("request_id", "R1")),
         ),
     );
@@ -167,11 +167,11 @@ async fn boxed_trait_futures_keep_independent_scopes_across_yields() {
         assert_eq!(pages, 3);
         assert_eq!(Context::current().get("file_id"), None);
     }
-    .bind(&app)
+    .bind(app)
     .await;
 
     let mut events = events.take();
-    events.sort_by(|a, b| a.name.cmp(&b.name));
+    events.sort_by_key(|event| event.name);
     assert_eq!(events.len(), 2);
     assert_eq!(events[0].context.get("project_id"), Some("P1"));
     assert_eq!(events[1].context.get("project_id"), Some("P2"));
@@ -202,7 +202,7 @@ async fn future_factories_bind_the_entry_values_during_creation_and_polling() {
 
     let events = Recorder::default();
     let app = Emitter::builder().sink(events.clone()).build();
-    let parent = Scope::current().with(&app).with(
+    let parent = Scope::current().with(app).with(
         Context::current()
             .with("id", "outer")
             .with("request_id", "R1"),
@@ -216,7 +216,7 @@ async fn future_factories_bind_the_entry_values_during_creation_and_polling() {
     assert_eq!(tokio::spawn(first).await.unwrap(), 43);
     let assigned_events = Recorder::default();
     let worker = Emitter::builder().sink(assigned_events.clone()).build();
-    second.bind(&worker).await;
+    second.bind(worker).await;
     assert_eq!(Context::current().get("id"), None);
     let events = events.take();
     assert_eq!(events.len(), 3);

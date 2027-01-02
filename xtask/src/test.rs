@@ -12,14 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::path::Path;
 use std::process;
 
-use cargo_metadata::MetadataCommand;
 use clap::Parser;
 
 use crate::cargo;
 use crate::run_command;
+use crate::workspace_metadata;
 
 #[derive(Parser)]
 pub struct CommandTest {
@@ -48,12 +47,7 @@ impl CommandTest {
 }
 
 fn publishable_packages() -> Vec<String> {
-    let manifest = Path::new(env!("CARGO_WORKSPACE_DIR")).join("Cargo.toml");
-    let metadata = MetadataCommand::new()
-        .manifest_path(manifest)
-        .no_deps()
-        .exec()
-        .expect("failed to get cargo metadata");
+    let metadata = workspace_metadata();
 
     let mut names = Vec::new();
     for package in metadata.workspace_packages() {
@@ -87,12 +81,7 @@ fn make_all_features_test_cmd(no_capture: bool, exclude: &[String]) -> process::
 }
 
 fn example_names() -> Vec<String> {
-    let manifest = Path::new(env!("CARGO_WORKSPACE_DIR")).join("Cargo.toml");
-    let metadata = MetadataCommand::new()
-        .manifest_path(manifest)
-        .no_deps()
-        .exec()
-        .expect("failed to get cargo metadata");
+    let metadata = workspace_metadata();
 
     let mut names = Vec::new();
     for package in metadata.workspace_packages() {

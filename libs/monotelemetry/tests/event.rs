@@ -59,7 +59,7 @@ async fn repeated_fields_evaluate_in_order_and_only_the_last_value_is_recorded()
             assert_eq!(label, "file");
             assert_eq!(order, [1, 2, 3, 4]);
         }
-        .bind(&app),
+        .bind(app),
     )
     .await
     .unwrap();
@@ -101,7 +101,7 @@ fn repeated_fields_match_body_construction_after_removal() {
     assert_eq!(body.remove("attempt"), Some(2.into()));
     assert_eq!(
         body,
-        Body::from([
+        Body::from_iter([
             ("size", 42.into()),
             ("ok", true.into()),
             ("part", 3.into()),
@@ -239,8 +239,8 @@ fn explicit_emitter_selects_one_event_without_rebinding_the_ambient_scope() {
         }))
         .build();
     {
-        let _emitter = app.bind();
-        let _guard = Context::current().with("request_id", "R1").bind();
+        let _emitter = Scope::bind(app);
+        let _guard = Scope::bind(Context::current().with("request_id", "R1"));
         event!(target, "audit", status = 200);
     }
     let _scope = saved.get().unwrap().enter();
@@ -270,8 +270,8 @@ fn filters_and_queued_outputs_share_the_same_field_model() {
         .build();
     let mut path = String::from("uploads/42");
     {
-        let _emitter = app.bind();
-        let _guard = Context::current().with("tenant", "acme").bind();
+        let _emitter = Scope::bind(app);
+        let _guard = Scope::bind(Context::current().with("tenant", "acme"));
         event!("upload", path = &path, label = path.as_str());
     }
     path.clear();
@@ -340,7 +340,7 @@ fn name_filter_uses_the_event_name_before_evaluating_body_fields() {
         }))
         .build();
     let scope = Scope::current()
-        .with(&app)
+        .with(app.clone())
         .with(Context::current().with("file_id", "F42"));
     let _guard = scope.enter();
     let mut evaluated = false;
@@ -437,11 +437,12 @@ fn redaction_covers_all_fields_without_editing_shared_snapshots() {
         .source("api_token", "secret")
         .sink(output.clone())
         .build();
-    let _emitter = app.bind();
-    let _guard = Context::current()
-        .with("tenant", "acme")
-        .with("token", "auth")
-        .bind();
+    let _emitter = Scope::bind(app);
+    let _guard = Scope::bind(
+        Context::current()
+            .with("tenant", "acme")
+            .with("token", "auth"),
+    );
     event!("upload", user_token = "secret", pages = 3);
     let original = output.take().pop().unwrap();
     let mut row = original.clone();

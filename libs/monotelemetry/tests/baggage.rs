@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use ::baggage::propagation;
+use baggage::Baggage;
 use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::Scope;
@@ -20,10 +20,8 @@ use monotelemetry_test::Recorder;
 use scopes::Key;
 
 fn read(header: &str) -> Context {
-    let request = propagation::receive(&Scope::new(), |name| {
-        (name == "baggage").then_some(header.as_bytes())
-    });
-    Context::from(&request)
+    let bag = Baggage::from_header(header).unwrap();
+    Context::from_scope(&Scope::new().with(bag))
 }
 
 #[test]
@@ -32,7 +30,7 @@ fn global_emitter_does_not_capture_the_installing_threads_context() {
     let app = Emitter::builder().sink(log.clone()).build();
     let request = read("user_id=U7;origin=edge;flag");
     {
-        let _guard = request.clone().bind();
+        let _guard = Scope::bind(request.clone());
         app.install().unwrap();
         assert_eq!(Context::current(), request);
         monotelemetry::event!("inside");
@@ -58,12 +56,12 @@ fn binding_fields_leaves_live_keys_and_emitters_independent() {
 
     let events = Recorder::default();
     let app = Emitter::builder().sink(events.clone()).build();
-    let _app = app.bind();
-    let _tenant = TENANT.value("outer").bind();
-    let inner = TENANT.value("inner").bind();
+    let _app = Scope::bind(app);
+    let _tenant = Scope::bind(TENANT.value("outer"));
+    let inner = Scope::bind(TENANT.value("inner"));
     let other = Emitter::default();
-    let route = other.bind();
-    let fields = Context::current().with("file_id", "F42").bind();
+    let route = Scope::bind(other);
+    let fields = Scope::bind(Context::current().with("file_id", "F42"));
     let saved: scopes::Scope = Scope::current();
     drop(inner);
     drop(route);
@@ -75,5 +73,5 @@ fn binding_fields_leaves_live_keys_and_emitters_independent() {
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].context.get("file_id"), Some("F42"));
     assert_eq!(saved.get(&TENANT), Some(&"inner"));
-    assert_eq!(Context::from(&saved), records[0].context);
+    assert_eq!(Context::from_scope(&saved), records[0].context);
 }

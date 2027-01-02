@@ -20,7 +20,6 @@ use monotelemetry_core::dispatch::Dispatch;
 use monotelemetry_core::dispatch::PendingEvent;
 use monotelemetry_core::event::Source;
 use monotelemetry_core::scope::Binding;
-use monotelemetry_core::scope::ScopeGuard;
 use serde::Serialize;
 
 use crate::Event;
@@ -60,15 +59,25 @@ impl Dispatch for Outputs {
 }
 
 /// Routes events to one or more sinks with a common source. Clones share the same sinks.
-/// Use `work.bind(&emitter)` to route one task or `base.with(&emitter)` to derive a snapshot.
+/// `Emitter::default()` creates an independent emitter with no source fields or sinks.
+/// It neither reads nor installs the process default.
+///
+/// Use `Scope::bind(emitter)` for a synchronous block, `work.bind(emitter)` for a task or
+/// `base.with(emitter)` for a snapshot. Pass `emitter.clone()` to reuse the same output later.
 ///
 /// ```rust
-/// # use monotelemetry::{Emitter, Sink};
-/// fn for_uploads(output: impl Sink) -> Emitter {
-///     Emitter::builder()
-///         .source("service", "uploads")
-///         .sink(output)
-///         .build()
+/// use monotelemetry::Emitter;
+/// use monotelemetry::Scope;
+/// use monotelemetry::sink::TerminalSink;
+///
+/// let uploads = Emitter::builder()
+///     .source("service", "uploads")
+///     .sink(TerminalSink::new().show_source(true))
+///     .build();
+///
+/// {
+///     let _guard = Scope::bind(uploads);
+///     monotelemetry::event!("file.uploaded", size_bytes = 4096);
 /// }
 /// ```
 #[derive(Clone, Default)]
@@ -85,9 +94,9 @@ pub fn prepare(name: &'static str, emitter: Option<Emitter>) -> Option<PendingEv
     }
 }
 
-impl From<&Emitter> for Binding {
-    fn from(emitter: &Emitter) -> Self {
-        dispatch::binding(emitter.outputs.clone())
+impl From<Emitter> for Binding {
+    fn from(emitter: Emitter) -> Self {
+        dispatch::binding(emitter.outputs)
     }
 }
 
@@ -101,22 +110,6 @@ impl Emitter {
     /// ```
     pub fn builder() -> EmitterBuilder {
         EmitterBuilder::default()
-    }
-
-    /// Binds only the emitter until the guard drops. Context changes remain visible, including the
-    /// end of an outer binding. Drop the guard before `.await`.
-    ///
-    /// ```rust
-    /// # use monotelemetry::{Context, Emitter};
-    /// let indexer = Emitter::builder().build();
-    /// let file = Context::current().with("file_id", "F42").bind();
-    /// let _output = indexer.bind();
-    /// assert_eq!(Context::current().get("file_id"), Some("F42"));
-    /// drop(file);
-    /// assert_eq!(Context::current().get("file_id"), None);
-    /// ```
-    pub fn bind(&self) -> ScopeGuard {
-        Binding::from(self).bind()
     }
 
     /// Installs this emitter as the process default. A second installation returns
@@ -150,13 +143,12 @@ impl Emitter {
 /// ```
 #[derive(Default)]
 pub struct EmitterBuilder {
-    source: Source,
-    sinks: Vec<Box<dyn Sink>>,
+    outputs: Outputs,
 }
 
 impl AsRef<Source> for EmitterBuilder {
     fn as_ref(&self) -> &Source {
-        &self.source
+        &self.outputs.source
     }
 }
 
@@ -172,7 +164,7 @@ impl EmitterBuilder {
     /// assert_eq!(builder.as_ref().get("region").unwrap().as_str(), Some("us"));
     /// ```
     pub fn source(mut self, key: impl Into<String>, value: impl Serialize) -> Self {
-        self.source.insert(key.into(), capture(&value));
+        self.outputs.source.insert(key.into(), capture(&value));
         self
     }
 
@@ -185,7 +177,7 @@ impl EmitterBuilder {
     /// }
     /// ```
     pub fn sink(mut self, sink: impl Sink) -> Self {
-        self.sinks.push(Box::new(sink));
+        self.outputs.sinks.push(Box::new(sink));
         self
     }
 
@@ -198,13 +190,11 @@ impl EmitterBuilder {
     /// }
     /// ```
     pub fn build(self) -> Emitter {
-        if self.sinks.is_empty() {
+        if self.outputs.sinks.is_empty() {
             return Emitter::default();
         }
-        let outputs = Arc::new(Outputs {
-            source: self.source,
-            sinks: self.sinks,
-        });
-        Emitter { outputs }
+        Emitter {
+            outputs: Arc::new(self.outputs),
+        }
     }
 }

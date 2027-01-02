@@ -12,14 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::path::Path;
 use std::process;
 
-use cargo_metadata::MetadataCommand;
 use clap::Parser;
 
 use crate::cargo;
 use crate::run_command;
+use crate::workspace_metadata;
 
 #[derive(Parser)]
 pub struct CommandCheck;
@@ -40,12 +39,7 @@ impl CommandCheck {
 }
 
 fn packages_with_features() -> Vec<(String, Vec<String>)> {
-    let manifest = Path::new(env!("CARGO_WORKSPACE_DIR")).join("Cargo.toml");
-    let metadata = MetadataCommand::new()
-        .manifest_path(manifest)
-        .no_deps()
-        .exec()
-        .expect("failed to get cargo metadata");
+    let metadata = workspace_metadata();
 
     let mut packages = Vec::new();
     for package in metadata.workspace_packages() {

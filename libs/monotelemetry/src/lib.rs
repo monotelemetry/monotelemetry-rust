@@ -23,10 +23,11 @@
 //!
 //! ```rust
 //! use monotelemetry::Context;
+//! use monotelemetry::Scope;
 //! use monotelemetry::sink::TerminalSink;
 //!
 //! monotelemetry::init("uploads", TerminalSink::new())?;
-//! let _file = Context::current().with("file_id", "F42").bind();
+//! let _file = Scope::bind(Context::current().with("file_id", "F42"));
 //! monotelemetry::event!("file.uploaded", size_bytes = 4096);
 //! monotelemetry::event!("file.indexed", pages = 3);
 //! # Ok::<(), monotelemetry::emitter::SetGlobalEmitterError>(())
@@ -42,6 +43,7 @@ pub use monotelemetry_core::Context;
 pub use monotelemetry_core::Event;
 pub use monotelemetry_core::Scope;
 pub use monotelemetry_core::ScopedExt;
+pub use monotelemetry_core::dispatch::suppress;
 pub use monotelemetry_macros::event;
 pub use monotelemetry_macros::scope;
 
@@ -77,11 +79,13 @@ pub mod sink;
 mod delivery;
 pub use self::delivery::Sink;
 
+mod diagnostic;
+pub use self::diagnostic::diagnostic;
+
 mod pipeline;
 pub use self::pipeline::Emitter;
 pub use self::pipeline::prepare as __prepare;
 
-mod diagnostic;
 mod input;
 
 /// Installs the process default and sets `source.service`. For additional source

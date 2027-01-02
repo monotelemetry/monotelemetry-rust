@@ -14,7 +14,7 @@
 
 use std::env;
 
-use ::baggage::propagation;
+use baggage::Baggage;
 use jiff::Timestamp;
 use monotelemetry::Context;
 use monotelemetry::Emitter;
@@ -31,7 +31,10 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
         .api_key(env::var("SCOPEDB_API_KEY")?)
         .build()?;
     let table = client.table(env::var("SCOPEDB_TABLE")?);
-    let sink = ScopeDBSink::new(table.clone())?;
+    let sink = ScopeDBSink::builder(table.clone())
+        .auto_create_table(true)
+        .build()
+        .await?;
     let memory = Recorder::default();
     let emitter = |service| {
         Emitter::builder()
@@ -45,7 +48,7 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
     let run_id = Timestamp::now().as_nanosecond().to_string();
     let producer = emitter("comments");
     let indexer = emitter("indexer");
-    let comments = Scope::current().with(&producer).with(
+    let comments = Scope::current().with(producer).with(
         Context::current()
             .with("run_id", &run_id)
             .with("post_id", "P42")
@@ -64,14 +67,11 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
         log::warn!(target: "comments", "moderation pending");
     }
     sink.flush().await;
-    let outgoing = propagation::inject(&comments, |_| None);
-    let incoming = propagation::receive(&Scope::current().with(&indexer), |name| {
-        outgoing
-            .iter()
-            .filter(move |(k, _)| *k == name)
-            .map(|(_, v)| v.as_bytes())
-    });
-    assert_eq!(Context::from(&incoming).get("session_id"), Some("S1"));
+    let outgoing = Baggage::from_scope(&comments).unwrap().to_header()?;
+    let incoming = Scope::current()
+        .with(indexer)
+        .with(Baggage::from_header(outgoing)?);
+    assert_eq!(Context::from_scope(&incoming).get("session_id"), Some("S1"));
     {
         let _scope = incoming.enter();
         let _span = tracing::info_span!("index", shard = 7).entered();
