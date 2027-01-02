@@ -167,7 +167,7 @@ async fn slow_writer_bounds_the_queue_and_drains_after_cancelled_shutdown() {
     timeout(Duration::from_secs(5), batch.shutdown())
         .await
         .unwrap();
-    assert_eq!(received.try_iter().sum::<usize>(), 8192);
+    assert_eq!(received.try_iter().sum::<usize>(), 8191);
 }
 
 #[tokio::test]
@@ -343,7 +343,7 @@ async fn wrapped_outputs_share_a_writer_and_suppress_recursive_events() {
 }
 
 #[tokio::test]
-async fn shutdown_drains_a_full_queue_while_a_flush_is_parked() {
+async fn in_flight_row_uses_the_last_slot_while_a_flush_is_parked() {
     let (sent, received) = mpsc::channel();
     let (resume, gate) = mpsc::channel();
     let batch = Batch::with_queue(
@@ -379,6 +379,6 @@ async fn shutdown_drains_a_full_queue_while_a_flush_is_parked() {
     timeout(Duration::from_secs(5), batch.shutdown())
         .await
         .unwrap();
-    assert_eq!(received.try_recv().unwrap(), "second");
     flush.await;
+    assert!(received.try_recv().is_err());
 }

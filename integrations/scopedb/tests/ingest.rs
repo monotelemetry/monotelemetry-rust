@@ -400,6 +400,29 @@ async fn bounds_pending_bytes_and_finishes_after_a_cancelled_shutdown() {
 }
 
 #[tokio::test]
+async fn a_pending_request_uses_the_last_row_slot_until_it_finishes() {
+    let (table, mut received) = receiver().await;
+    let sink = ScopeDBSink::builder(table)
+        .max_queue_size(1)
+        .build()
+        .await
+        .unwrap();
+    let emitter = Emitter::builder().sink(sink.clone()).build();
+    monotelemetry::event!(emitter, "timeout");
+    let rows = tokio::time::timeout(Duration::from_secs(3), received.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(rows[0]["name"], "timeout");
+    monotelemetry::event!(emitter, "overflow");
+    sink.flush().await;
+    monotelemetry::event!(emitter, "after");
+    sink.shutdown().await;
+    assert_eq!(received.try_recv().unwrap()[0]["name"], "after");
+    assert!(received.try_recv().is_err());
+}
+
+#[tokio::test]
 async fn a_full_stream_keeps_queued_events_and_drops_the_newest() {
     let (table, mut received) = receiver().await;
     let sink = ScopeDBSink::builder(table)

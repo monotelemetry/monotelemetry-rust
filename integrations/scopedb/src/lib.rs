@@ -17,6 +17,8 @@
 #![doc = include_str!("../README.md")]
 
 use std::io;
+use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -54,7 +56,8 @@ use tokio::sync::oneshot;
 /// ```
 #[derive(Clone)]
 pub struct ScopeDBSink {
-    stream: AppendStream,
+    stream: Arc<Mutex<AppendStream>>,
+    max_queue_size: usize,
     stop: tokio::sync::mpsc::Sender<()>,
 }
 
@@ -110,7 +113,8 @@ impl ScopeDBSink {
     /// }
     /// ```
     pub async fn flush(&self) {
-        if self.stream.flush().await.is_err() {
+        let stream = self.stream.lock().unwrap().clone();
+        if stream.flush().await.is_err() {
             diagnostic("ScopeDB", "flush failed", "");
         }
     }
@@ -147,7 +151,7 @@ pub struct ScopeDBSinkBuilder {
 }
 
 impl ScopeDBSinkBuilder {
-    /// Sets the maximum number of queued events. Defaults to 8,192.
+    /// Limits events waiting or being written. Defaults to 8,192.
     ///
     /// ```rust
     /// # use monotelemetry_scopedb::ScopeDBSinkBuilder;
@@ -222,13 +226,15 @@ impl ScopeDBSinkBuilder {
                         Err(error) => return ready(Err(error)),
                     };
                     runtime.block_on(async move {
+                        let max_queue_size = self.max_queue_size;
                         let stream = match self.open().await {
                             Ok(stream) => stream,
                             Err(error) => return ready(Err(error)),
                         };
                         let (stop, mut stopping) = tokio::sync::mpsc::channel(1);
                         ready(Ok(ScopeDBSink {
-                            stream: stream.clone(),
+                            stream: Arc::new(Mutex::new(stream.clone())),
+                            max_queue_size,
                             stop,
                         }));
                         stopping.recv().await;
@@ -252,7 +258,7 @@ impl ScopeDBSinkBuilder {
         self.table
             .append_stream()
             .failure_policy(AppendFailurePolicy::Continue)
-            .max_batch_rows(256)
+            .max_batch_rows(self.max_queue_size.min(256))
             .flush_interval(Duration::from_millis(200))
             .channel_capacity(self.max_queue_size)
             .max_buffered_bytes(self.max_buffered_bytes)
@@ -283,7 +289,14 @@ impl Sink for ScopeDBSink {
                 encode_integers(value);
             }
         }
-        if let Err(error) = self.stream.try_send(&row) {
+        let stream = self.stream.lock().unwrap();
+        let result = if stream.stats().pending_rows >= self.max_queue_size as u64 {
+            Err(AppendTrySendError::BufferFull)
+        } else {
+            stream.try_send(&row)
+        };
+        drop(stream);
+        if let Err(error) = result {
             report_rejection(error);
         }
     }

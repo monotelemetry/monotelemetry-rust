@@ -200,7 +200,7 @@ pub struct PostgresSinkBuilder {
 }
 
 impl PostgresSinkBuilder {
-    /// Sets the maximum number of queued events. Defaults to 8,192.
+    /// Limits events waiting or being written. Defaults to 8,192.
     ///
     /// ```rust
     /// # use monotelemetry_postgres::PostgresSinkBuilder;

@@ -62,7 +62,7 @@ pub struct Batch {
 /// ```
 #[derive(Clone, Copy, Debug)]
 pub struct QueueConfig {
-    /// Maximum number of entries waiting in the queue. Defaults to 8,192.
+    /// Maximum number of events waiting or being written. Defaults to 8,192.
     pub max_queue_size: usize,
     /// Estimated byte budget for buffered events. Defaults to 16 MiB.
     pub max_buffered_bytes: usize,
@@ -102,6 +102,7 @@ pub fn write_error(reason: impl Into<String>) -> io::Error {
 
 struct Queue {
     sender: Option<Sender<Message>>,
+    available: usize,
     buffered_bytes: usize,
 }
 
@@ -175,6 +176,7 @@ impl Batch {
         let state = Arc::new(State {
             queue: Mutex::new(Queue {
                 sender: Some(tx),
+                available: config.max_queue_size,
                 buffered_bytes: 0,
             }),
             max_buffered_bytes: config.max_buffered_bytes,
@@ -276,11 +278,15 @@ impl Sink for Batch {
         let mut queue = self.state.queue.lock().unwrap();
         let message = match &queue.sender {
             None => "dropped an event because the sink is closed",
+            Some(_) if queue.available == 0 => {
+                "dropped an event because the queue is full (row limit)"
+            }
             Some(_) if queue.buffered_bytes > limit - bytes => {
                 "dropped an event because the queue is full (byte limit)"
             }
             Some(sender) => match sender.try_send(Message::Row(event, bytes)) {
                 Ok(()) => {
+                    queue.available -= 1;
                     queue.buffered_bytes += bytes;
                     return;
                 }
@@ -301,9 +307,9 @@ fn run(
     state: Weak<State>,
     mut write: impl FnMut(&[Event]) -> io::Result<()>,
 ) {
-    const ROWS: usize = 256;
     const INTERVAL: Duration = Duration::from_millis(200);
-    let mut rows = Vec::with_capacity(ROWS);
+    let batch_size = rx.capacity().unwrap().min(256);
+    let mut rows = Vec::with_capacity(batch_size);
     let mut buffered = 0;
     let mut deadline = Instant::now();
     loop {
@@ -329,7 +335,7 @@ fn run(
                     deadline = Instant::now() + INTERVAL;
                 }
                 rows.push(row);
-                if rows.len() < ROWS && Instant::now() < deadline {
+                if rows.len() < batch_size && Instant::now() < deadline {
                     continue;
                 }
                 None
@@ -340,7 +346,9 @@ fn run(
         if !rows.is_empty() {
             let result = write(&rows);
             if let Some(state) = state.upgrade() {
-                state.queue.lock().unwrap().buffered_bytes -= buffered;
+                let mut queue = state.queue.lock().unwrap();
+                queue.available += rows.len();
+                queue.buffered_bytes -= buffered;
             }
             if let Err(error) = result {
                 let reason = match error
