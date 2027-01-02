@@ -237,13 +237,16 @@ async fn main() {
     }
     assert!(saw_reqwest);
 
-    records.retain(|record| {
-        record
-            .attributes
-            .iter()
-            .any(|a| a.key == "context.trace_id")
-    });
-    events.retain(|event| event.context.get("trace_id").is_some());
+    let (events, records): (Vec<_>, Vec<_>) = events
+        .into_iter()
+        .zip(records)
+        .filter(|(event, _)| {
+            matches!(
+                event.source.get("component").and_then(|v| v.as_str()),
+                Some(module_path!() | "db::pool")
+            )
+        })
+        .unzip();
     let expected = [
         ("ingest.started", ""),
         ("log", "INFO"),
@@ -268,8 +271,7 @@ async fn main() {
     );
     assert!(records[2].attributes.iter().all(|a| a.key != "error.type"));
     assert_eq!(events[4].body.get("span_name").unwrap(), "refresh");
-    assert_eq!(events[4].context, events[2].context);
-    assert_eq!(events[4].context, events[3].context);
+    assert_eq!(events[4].context.get("trace_id"), None);
     assert!(events[4].body.get("duration_s").unwrap().as_f64().unwrap() >= 0.0);
     assert_eq!(
         attribute(&records[1].attributes, "body.rows"),
@@ -322,15 +324,21 @@ async fn main() {
             &Value::IntValue(line)
         );
         assert_eq!(record.severity_text, severity);
-        assert_eq!(
-            attribute(&record.attributes, "context.trace_id"),
-            &Value::StringValue("4bf92f3577b34da6a3ce929d0e0e4736".into())
-        );
+        if name == "span" {
+            assert!(
+                record
+                    .attributes
+                    .iter()
+                    .all(|a| a.key != "context.trace_id")
+            );
+        } else {
+            assert_eq!(
+                attribute(&record.attributes, "context.trace_id"),
+                &Value::StringValue(parent[3..35].into())
+            );
+            assert_eq!(events[i].context.get("trace_id"), Some(&parent[3..35]));
+        }
         assert!(record.trace_id.is_empty());
-        assert_eq!(
-            events[i].context.get("trace_id"),
-            events[0].context.get("trace_id")
-        );
         assert!(record.span_id.is_empty());
         assert_eq!(events[i].name, name);
         assert_eq!(events[i].source.get("service").unwrap(), "ingest");

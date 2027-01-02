@@ -221,6 +221,7 @@ struct State {
 enum Message {
     Row(Event, usize),
     Flush(Sender<()>),
+    Stop,
 }
 
 impl Batch {
@@ -305,6 +306,10 @@ impl Batch {
         if queue.into_send_async(Message::Flush(reply)).await.is_err()
             || result.recv_async().await.is_err()
         {
+            if self.state.queue.lock().unwrap().sender.is_none() {
+                let _ = self.state.finished.recv_async().await;
+                return;
+            }
             warn(
                 self.state.name,
                 "writer stopped before finishing pending writes",
@@ -323,7 +328,9 @@ impl Batch {
     /// }
     /// ```
     pub async fn shutdown(&self) {
-        self.state.queue.lock().unwrap().sender.take();
+        if let Some(sender) = self.state.queue.lock().unwrap().sender.take() {
+            let _ = sender.try_send(Message::Stop);
+        }
         let _ = self.state.finished.recv_async().await;
     }
 }
@@ -397,12 +404,21 @@ fn run(
     let mut buffered = 0;
     let mut deadline = Instant::now();
     loop {
-        let next = if rows.is_empty() {
+        let next = if rows.is_empty()
+            && state
+                .upgrade()
+                .is_none_or(|s| s.queue.lock().unwrap().sender.is_none())
+        {
+            rx.try_recv().map_err(|_| RecvTimeoutError::Disconnected)
+        } else if rows.is_empty() {
             rx.recv().map_err(RecvTimeoutError::from)
         } else {
             rx.recv_deadline(deadline)
         };
-        let closed = matches!(next, Err(RecvTimeoutError::Disconnected));
+        let closed = matches!(
+            next,
+            Ok(Message::Stop) | Err(RecvTimeoutError::Disconnected)
+        );
         let barrier = match next {
             Ok(Message::Row(row, bytes)) => {
                 buffered += bytes;
@@ -416,7 +432,7 @@ fn run(
                 None
             }
             Ok(Message::Flush(reply)) => Some(reply),
-            Err(_) => None,
+            Err(_) | Ok(Message::Stop) => None,
         };
         if !rows.is_empty() {
             let result = write(&rows);

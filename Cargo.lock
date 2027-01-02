@@ -640,7 +640,7 @@ dependencies = [
 [[package]]
 name = "baggage"
 version = "0.0.4"
-source = "git+https://github.com/monotelemetry/baggage?rev=ac37b4f3b2480975e3e4da409cf9b430d26a30ac#ac37b4f3b2480975e3e4da409cf9b430d26a30ac"
+source = "git+https://github.com/monotelemetry/baggage?rev=11c37b4e0ab20752ca4fa10d6c0f860cf0a38ab4#11c37b4e0ab20752ca4fa10d6c0f860cf0a38ab4"
 dependencies = [
  "scopes",
  "serde",
@@ -2973,7 +2973,7 @@ dependencies = [
 [[package]]
 name = "propagation"
 version = "0.0.1"
-source = "git+https://github.com/monotelemetry/propagation?rev=e3afafe4e6ae27b6531606fa14ac6bf7082584cc#e3afafe4e6ae27b6531606fa14ac6bf7082584cc"
+source = "git+https://github.com/monotelemetry/propagation?rev=305a6d68050ff494cd5aec6ee609f3e6e0352706#305a6d68050ff494cd5aec6ee609f3e6e0352706"
 dependencies = [
  "baggage",
  "scopes",
@@ -2983,7 +2983,7 @@ dependencies = [
 [[package]]
 name = "propagation-actix"
 version = "0.0.1"
-source = "git+https://github.com/monotelemetry/propagation?rev=e3afafe4e6ae27b6531606fa14ac6bf7082584cc#e3afafe4e6ae27b6531606fa14ac6bf7082584cc"
+source = "git+https://github.com/monotelemetry/propagation?rev=305a6d68050ff494cd5aec6ee609f3e6e0352706#305a6d68050ff494cd5aec6ee609f3e6e0352706"
 dependencies = [
  "actix-http",
  "actix-service",
@@ -2997,7 +2997,7 @@ dependencies = [
 [[package]]
 name = "propagation-poem"
 version = "0.0.1"
-source = "git+https://github.com/monotelemetry/propagation?rev=e3afafe4e6ae27b6531606fa14ac6bf7082584cc#e3afafe4e6ae27b6531606fa14ac6bf7082584cc"
+source = "git+https://github.com/monotelemetry/propagation?rev=305a6d68050ff494cd5aec6ee609f3e6e0352706#305a6d68050ff494cd5aec6ee609f3e6e0352706"
 dependencies = [
  "http 1.6.0",
  "http-body",
@@ -3010,7 +3010,7 @@ dependencies = [
 [[package]]
 name = "propagation-reqwest"
 version = "0.0.1"
-source = "git+https://github.com/monotelemetry/propagation?rev=e3afafe4e6ae27b6531606fa14ac6bf7082584cc#e3afafe4e6ae27b6531606fa14ac6bf7082584cc"
+source = "git+https://github.com/monotelemetry/propagation?rev=305a6d68050ff494cd5aec6ee609f3e6e0352706#305a6d68050ff494cd5aec6ee609f3e6e0352706"
 dependencies = [
  "async-trait",
  "http 1.6.0",
@@ -3022,7 +3022,7 @@ dependencies = [
 [[package]]
 name = "propagation-tower"
 version = "0.0.1"
-source = "git+https://github.com/monotelemetry/propagation?rev=e3afafe4e6ae27b6531606fa14ac6bf7082584cc#e3afafe4e6ae27b6531606fa14ac6bf7082584cc"
+source = "git+https://github.com/monotelemetry/propagation?rev=305a6d68050ff494cd5aec6ee609f3e6e0352706#305a6d68050ff494cd5aec6ee609f3e6e0352706"
 dependencies = [
  "http 1.6.0",
  "http-body",

@@ -135,7 +135,7 @@ fn enabled(meta: &Metadata<'_>, emitter: Option<&Emitter>) -> bool {
     prepare(event_name(meta)).is_some()
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Recorded {
     values: BTreeMap<&'static str, Value>,
 }
@@ -259,6 +259,7 @@ fn set_source(source: &mut Source, meta: &Metadata<'_>) {
 }
 
 struct ActiveSpan {
+    layers: usize,
     started: Instant,
     fields: Recorded,
 }
@@ -298,10 +299,12 @@ where
         let Some(span) = ctx.span(id) else {
             return;
         };
-        if span.extensions().get::<ActiveSpan>().is_some() {
+        if let Some(active) = span.extensions_mut().get_mut::<ActiveSpan>() {
+            active.layers += 1;
             return;
         }
         let mut active = ActiveSpan {
+            layers: 1,
             started: Instant::now(),
             fields: Recorded::default(),
         };
@@ -313,14 +316,24 @@ where
         let Some(span) = ctx.span(&id) else {
             return;
         };
-        let Some(active) = span.extensions_mut().remove::<ActiveSpan>() else {
-            return;
+        let (fields, started) = {
+            let mut extensions = span.extensions_mut();
+            let Some(active) = extensions.get_mut::<ActiveSpan>() else {
+                return;
+            };
+            active.layers -= 1;
+            let fields = if active.layers == 0 {
+                std::mem::take(&mut active.fields)
+            } else {
+                active.fields.clone()
+            };
+            (fields, active.started)
         };
         let _emitter = self.emitter.as_ref().map(Emitter::bind);
         let Some(pending) = prepare("span") else {
             return;
         };
-        let body = active.fields.summary(span.metadata(), active.started);
+        let body = fields.summary(span.metadata(), started);
         pending.emit(|source, context| {
             set_source(source, span.metadata());
             if let Some(enrich) = &self.enrich

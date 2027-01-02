@@ -635,3 +635,66 @@ fn replayed_span_uses_only_the_delivered_id_pair() {
     logs.shutdown().unwrap();
     provider.shutdown().unwrap();
 }
+
+#[test]
+fn native_span_ends_before_its_summary_reaches_the_sink() {
+    struct CheckClosed(InMemorySpanExporter);
+
+    impl Sink for CheckClosed {
+        fn emit(&self, event: Event) {
+            let spans = self.0.get_finished_spans().unwrap();
+            assert_eq!(spans.len(), 1);
+            assert_eq!(
+                event.context.get("span_id").unwrap(),
+                spans[0].span_context.span_id().to_string()
+            );
+        }
+    }
+
+    let spans = InMemorySpanExporter::default();
+    let provider = SdkTracerProvider::builder()
+        .with_simple_exporter(spans.clone())
+        .build();
+    let otel = tracing_opentelemetry::layer().with_tracer(provider.tracer("storage"));
+    let subscriber = tracing_subscriber::registry().with(tracing_layer(otel));
+    let records = Recorder::default();
+    let app = Emitter::builder()
+        .sink(CheckClosed(spans))
+        .sink(records.clone())
+        .build();
+    let _guard = app.bind();
+    tracing::subscriber::with_default(subscriber, || drop(tracing::info_span!("unused")));
+    assert_eq!(records.take().len(), 1);
+    provider.shutdown().unwrap();
+}
+
+#[test]
+fn forwarding_to_a_span_context_sink_captures_ids_before_queueing() {
+    struct Forward<S>(S);
+
+    impl<S: Sink> Sink for Forward<S> {
+        fn emit(&self, event: Event) {
+            self.0.emit(event);
+        }
+    }
+
+    let queue = Recorder::default();
+    let app = Emitter::builder()
+        .sink(Forward(SpanContextSink::new(queue.clone())))
+        .build();
+    let provider = SdkTracerProvider::builder().build();
+    let ids = provider.tracer("storage").in_span("read", |cx| {
+        event!(app, "file.read");
+        cx.span().span_context().clone()
+    });
+    let [event]: [Event; 1] = queue.take().try_into().unwrap();
+    assert_eq!(
+        event.context.get("trace_id").unwrap(),
+        ids.trace_id().to_string()
+    );
+    assert_eq!(
+        event.context.get("span_id").unwrap(),
+        ids.span_id().to_string()
+    );
+    provider.shutdown().unwrap();
+}

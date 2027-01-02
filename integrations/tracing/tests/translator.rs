@@ -431,3 +431,25 @@ fn logs_and_span_summaries_use_the_scope_active_at_emission() {
     assert_eq!(span.body.get("kind").unwrap(), "server");
     assert_eq!(span.body.get("attributes").unwrap()["count"], 2);
 }
+
+#[test]
+fn each_layer_receives_the_span_summary_with_its_latest_fields() {
+    let first = Recorder::default();
+    let second = Recorder::default();
+    let subscriber = registry()
+        .with(monotelemetry_tracing::layer_for(
+            Emitter::builder().sink(first.clone()).build(),
+        ))
+        .with(monotelemetry_tracing::layer_for(
+            Emitter::builder().sink(second.clone()).build(),
+        ));
+    with_default(subscriber, || {
+        let span = tracing::info_span!("upload", rows = 0);
+        span.record("rows", 42);
+    });
+    for sink in [first, second] {
+        let events = sink.take();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].body.get("attributes").unwrap()["rows"], 42);
+    }
+}

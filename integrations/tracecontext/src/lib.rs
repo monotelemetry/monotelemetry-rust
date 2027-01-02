@@ -23,7 +23,7 @@ use tracecontext::propagation;
 
 /// Adds the incoming W3C trace ID to this output’s `context.trace_id` when both
 /// `trace_id` and `span_id` are absent from the event context.
-/// Other outputs keep the original event.
+/// Span summaries and other outputs keep the original event.
 ///
 /// ```rust
 /// # use monotelemetry::{Emitter, Sink};
@@ -59,6 +59,15 @@ impl<S: Sink> Sink for TraceIdSink<S> {
     }
 
     fn emit(&self, mut event: Event) {
+        if event.name == "span"
+            && event
+                .body
+                .get("span_name")
+                .is_some_and(|v| v.as_str().is_some())
+            && event.body.get("kind").is_some_and(|v| v.as_str().is_some())
+        {
+            return self.0.emit(event);
+        }
         if !event.context.contains_key("span_id")
             && !event.context.contains_key("trace_id")
             && let Some(trace_id) = propagation::trace_id(&Scope::current())

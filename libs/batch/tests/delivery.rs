@@ -12,9 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::future::Future;
 use std::io;
+use std::pin::pin;
 use std::sync::Arc;
 use std::sync::mpsc;
+use std::task;
+use std::task::Waker;
 use std::time::Duration;
 
 use monotelemetry::Context;
@@ -339,4 +343,45 @@ async fn wrapped_outputs_share_a_writer_and_suppress_recursive_events() {
         received.recv_timeout(Duration::from_secs(5)),
         Err(mpsc::RecvTimeoutError::Disconnected)
     ));
+}
+
+#[tokio::test]
+async fn shutdown_drains_a_full_queue_while_a_flush_is_parked() {
+    let (sent, received) = mpsc::channel();
+    let (resume, gate) = mpsc::channel();
+    let batch = Batch::with_queue(
+        "parked",
+        QueueConfig {
+            max_queue_size: 1,
+            ..Default::default()
+        },
+        move |events| {
+            sent.send(events[0].name.clone()).unwrap();
+            if events[0].name == "first" {
+                gate.recv_timeout(Duration::from_secs(5)).unwrap();
+            }
+            Ok(())
+        },
+    )
+    .unwrap();
+    let app = Emitter::builder().sink(batch.clone()).build();
+    monotelemetry::event!(app, "first");
+    assert_eq!(
+        received.recv_timeout(Duration::from_secs(5)).unwrap(),
+        "first"
+    );
+    monotelemetry::event!(app, "second");
+    let mut flush = pin!(batch.flush());
+    assert!(
+        flush
+            .as_mut()
+            .poll(&mut task::Context::from_waker(Waker::noop()))
+            .is_pending()
+    );
+    resume.send(()).unwrap();
+    timeout(Duration::from_secs(5), batch.shutdown())
+        .await
+        .unwrap();
+    assert_eq!(received.try_recv().unwrap(), "second");
+    flush.await;
 }

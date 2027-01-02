@@ -17,6 +17,7 @@
 #![doc = include_str!("../README.md")]
 
 use std::borrow::Cow;
+use std::sync::OnceLock;
 
 use monotelemetry::Context;
 use monotelemetry::Emitter;
@@ -43,9 +44,13 @@ use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::logs::LoggerProviderBuilder;
 use opentelemetry_sdk::logs::SdkLogger;
 use opentelemetry_sdk::logs::SdkLoggerProvider;
+use tracing::Dispatch;
 use tracing::Subscriber;
+use tracing::dispatcher::WeakDispatch;
+use tracing::span::Id;
 pub use tracing_opentelemetry;
 use tracing_subscriber::Layer;
+use tracing_subscriber::layer;
 use tracing_subscriber::registry::LookupSpan;
 
 /// Combines MonoTelemetry capture with an existing `tracing-opentelemetry` layer.
@@ -99,12 +104,41 @@ fn capture_layer<S>(otel: impl Layer<S>, emitter: Option<Emitter>) -> impl Layer
 where
     S: Subscriber + for<'a> LookupSpan<'a> + 'static,
 {
-    monotelemetry_tracing::layer_with_span_context(emitter, |id, dispatch, fields| {
-        if let Some(context) = tracing_opentelemetry::get_otel_context(id, dispatch) {
-            fill_span_ids(fields, context.span().span_context());
+    let capture =
+        monotelemetry_tracing::layer_with_span_context(emitter, |id, dispatch, fields| {
+            let Some(span) = dispatch.downcast_ref::<S>().and_then(|s| s.span(id)) else {
+                return;
+            };
+            if let Some(ClosingSpan(context)) = span.extensions().get::<ClosingSpan>() {
+                fill_span_ids(fields, context);
+            }
+        });
+    CaptureIds::default().and_then(otel).and_then(capture)
+}
+
+struct ClosingSpan(SpanContext);
+
+#[derive(Default)]
+struct CaptureIds(OnceLock<WeakDispatch>);
+
+impl<S> Layer<S> for CaptureIds
+where
+    S: Subscriber + for<'a> LookupSpan<'a>,
+{
+    fn on_register_dispatch(&self, dispatch: &Dispatch) {
+        self.0.get_or_init(|| dispatch.downgrade());
+    }
+
+    fn on_close(&self, id: Id, ctx: layer::Context<'_, S>) {
+        if let Some(dispatch) = self.0.get().and_then(WeakDispatch::upgrade)
+            && let Some(context) = tracing_opentelemetry::get_otel_context(&id, &dispatch)
+            && let Some(span) = ctx.span(&id)
+        {
+            let _ = span
+                .extensions_mut()
+                .replace(ClosingSpan(context.span().span_context().clone()));
         }
-    })
-    .and_then(otel)
+    }
 }
 
 fn fill_span_ids(fields: &mut Context, span: &SpanContext) {
