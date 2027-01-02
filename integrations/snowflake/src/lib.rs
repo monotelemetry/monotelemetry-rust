@@ -24,8 +24,7 @@ use monotelemetry::Sink;
 use monotelemetry::event::Body;
 use monotelemetry::event::Source;
 use monotelemetry_batch::Batch;
-pub use monotelemetry_batch::QueueConfig;
-pub use monotelemetry_batch::SinkBuilder;
+use monotelemetry_batch::QueueConfig;
 use monotelemetry_batch::write_error;
 use serde::Serialize;
 use serde_json::Value;
@@ -107,34 +106,33 @@ impl SnowflakeSink {
     /// ```
     pub fn new(config: SnowflakeConfig<'_>) -> io::Result<Self> {
         let (api, insert) = Self::prepare(config)?;
-        Self::start(api, insert, QueueConfig::default(), false)
+        let write = Self::writer(api, insert, false)?;
+        Ok(Self {
+            batch: Batch::new("SnowflakeSink", write)?,
+        })
     }
 
     /// Configures queue limits and optional table creation.
     ///
     /// ```rust
-    /// use monotelemetry_snowflake::QueueConfig;
     /// use monotelemetry_snowflake::SnowflakeConfig;
     /// use monotelemetry_snowflake::SnowflakeSink;
     ///
     /// async fn output(config: SnowflakeConfig<'_>) -> std::io::Result<SnowflakeSink> {
-    ///     let limits = QueueConfig {
-    ///         max_queue_size: 1024,
-    ///         ..QueueConfig::default()
-    ///     };
     ///     SnowflakeSink::builder(config)
-    ///         .queue(limits)
+    ///         .max_queue_size(1024)
+    ///         .max_buffered_bytes(16 * 1024 * 1024)
     ///         .auto_create_table(true)
     ///         .build()
     ///         .await
     /// }
     /// ```
-    pub fn builder(config: SnowflakeConfig<'_>) -> SinkBuilder<Self> {
-        let prepared = Self::prepare(config);
-        SinkBuilder::new(move |queue, create| {
-            let (api, insert) = prepared?;
-            Self::start(api, insert, queue, create)
-        })
+    pub fn builder(config: SnowflakeConfig<'_>) -> SnowflakeSinkBuilder {
+        SnowflakeSinkBuilder {
+            prepared: Self::prepare(config),
+            queue: QueueConfig::default(),
+            auto_create_table: false,
+        }
     }
 
     fn prepare(config: SnowflakeConfig<'_>) -> io::Result<(SqlApi, Value)> {
@@ -155,7 +153,11 @@ impl SnowflakeSink {
         Ok((api, insert))
     }
 
-    fn start(api: SqlApi, insert: Value, queue: QueueConfig, create: bool) -> io::Result<Self> {
+    fn writer(
+        api: SqlApi,
+        insert: Value,
+        create: bool,
+    ) -> io::Result<impl FnMut(&[Event]) -> io::Result<()>> {
         if create {
             let ddl = include_str!("../schema.sql").replacen(
                 "CREATE TABLE events",
@@ -167,7 +169,7 @@ impl SnowflakeSink {
             request["bindings"] = json!({"1": insert["bindings"]["1"]});
             api.execute(request)?;
         }
-        let batch = Batch::with_queue("SnowflakeSink", queue, move |events| {
+        Ok(move |events: &[Event]| {
             let mut rows = Vec::with_capacity(events.len());
             for event in events {
                 rows.push(Row {
@@ -191,8 +193,7 @@ impl SnowflakeSink {
                 }
             }
             Ok(())
-        })?;
-        Ok(Self { batch })
+        })
     }
 
     /// Waits for pending writes and keeps the sink open.
@@ -218,6 +219,80 @@ impl SnowflakeSink {
     /// ```
     pub async fn shutdown(&self) {
         self.batch.shutdown().await;
+    }
+}
+
+/// Configures a [`SnowflakeSink`] through [`SnowflakeSink::builder`].
+///
+/// ```rust
+/// use monotelemetry_snowflake::SnowflakeSinkBuilder;
+///
+/// fn small_queue(builder: SnowflakeSinkBuilder) -> SnowflakeSinkBuilder {
+///     builder.max_queue_size(256).max_buffered_bytes(1024 * 1024)
+/// }
+/// ```
+pub struct SnowflakeSinkBuilder {
+    prepared: io::Result<(SqlApi, Value)>,
+    queue: QueueConfig,
+    auto_create_table: bool,
+}
+
+impl SnowflakeSinkBuilder {
+    /// Sets the maximum number of queued events. Defaults to 8,192.
+    ///
+    /// ```rust
+    /// # use monotelemetry_snowflake::SnowflakeSinkBuilder;
+    /// # fn configure(builder: SnowflakeSinkBuilder) {
+    /// let builder = builder.max_queue_size(1024);
+    /// # }
+    /// ```
+    pub fn max_queue_size(mut self, limit: usize) -> Self {
+        self.queue.max_queue_size = limit;
+        self
+    }
+
+    /// Sets the byte budget for buffered events. Defaults to 16 MiB.
+    ///
+    /// ```rust
+    /// # use monotelemetry_snowflake::SnowflakeSinkBuilder;
+    /// # fn configure(builder: SnowflakeSinkBuilder) {
+    /// let builder = builder.max_buffered_bytes(8 * 1024 * 1024);
+    /// # }
+    /// ```
+    pub fn max_buffered_bytes(mut self, limit: usize) -> Self {
+        self.queue.max_buffered_bytes = limit;
+        self
+    }
+
+    /// Creates a missing table during setup and leaves existing tables unchanged. Defaults to
+    /// `false`.
+    ///
+    /// ```rust
+    /// # use monotelemetry_snowflake::SnowflakeSinkBuilder;
+    /// # fn configure(builder: SnowflakeSinkBuilder) {
+    /// let builder = builder.auto_create_table(true);
+    /// # }
+    /// ```
+    pub fn auto_create_table(mut self, enabled: bool) -> Self {
+        self.auto_create_table = enabled;
+        self
+    }
+
+    /// Opens the sink. Zero queue limits and table setup failures return an error.
+    ///
+    /// ```rust
+    /// # use monotelemetry_snowflake::{SnowflakeSink, SnowflakeSinkBuilder};
+    /// # async fn open(builder: SnowflakeSinkBuilder) -> std::io::Result<SnowflakeSink> {
+    /// builder.build().await
+    /// # }
+    /// ```
+    pub async fn build(self) -> io::Result<SnowflakeSink> {
+        let batch = Batch::with_setup("SnowflakeSink", self.queue, move || {
+            let (api, insert) = self.prepared?;
+            SnowflakeSink::writer(api, insert, self.auto_create_table)
+        })
+        .await?;
+        Ok(SnowflakeSink { batch })
     }
 }
 

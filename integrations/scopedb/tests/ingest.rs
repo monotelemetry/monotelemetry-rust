@@ -28,7 +28,6 @@ use axum::routing::post;
 use monotelemetry::Context as EventContext;
 use monotelemetry::Emitter;
 use monotelemetry::sink::MapSink;
-use monotelemetry_scopedb::QueueConfig;
 use monotelemetry_scopedb::ScopeDBSink;
 use monotelemetry_scopedb::scopedb_client::CatalogTable;
 use monotelemetry_scopedb::scopedb_client::Client;
@@ -247,16 +246,14 @@ async fn creates_only_a_missing_table_at_the_previewed_catalog_version() {
             .auto_create_table(true)
             .build()
     };
-    let invalid = ScopeDBSink::builder(client.table("invalid"))
-        .queue(QueueConfig {
-            max_buffered_bytes: usize::MAX,
-            ..QueueConfig::default()
-        })
-        .auto_create_table(true)
-        .build()
-        .await;
-    assert!(invalid.is_err_and(|error| error.kind() == std::io::ErrorKind::InvalidInput));
-    assert!(requests.try_recv().is_err());
+    for builder in [
+        ScopeDBSink::builder(client.table("empty")).max_queue_size(0),
+        ScopeDBSink::builder(client.table("oversized")).max_buffered_bytes(usize::MAX),
+    ] {
+        let invalid = builder.auto_create_table(true).build().await;
+        assert!(invalid.is_err_and(|error| error.kind() == std::io::ErrorKind::InvalidInput));
+        assert!(requests.try_recv().is_err());
+    }
     let sink = open("logs.2026").await.unwrap();
     sink.shutdown().await;
     let (method, uri, _, _) = requests.try_recv().unwrap();
@@ -383,12 +380,8 @@ async fn reports_losses_without_replaying_ambiguous_batches_or_stopping() {
 #[tokio::test]
 async fn bounds_pending_bytes_and_finishes_after_a_cancelled_shutdown() {
     let (table, mut received) = receiver().await;
-    let queue = QueueConfig {
-        max_buffered_bytes: 8 * 1024 * 1024,
-        ..QueueConfig::default()
-    };
     let sink = ScopeDBSink::builder(table)
-        .queue(queue)
+        .max_buffered_bytes(8 * 1024 * 1024)
         .build()
         .await
         .unwrap();
@@ -409,12 +402,8 @@ async fn bounds_pending_bytes_and_finishes_after_a_cancelled_shutdown() {
 #[tokio::test]
 async fn a_full_stream_keeps_queued_events_and_drops_the_newest() {
     let (table, mut received) = receiver().await;
-    let queue = QueueConfig {
-        max_queue_size: 2048,
-        ..QueueConfig::default()
-    };
     let sink = ScopeDBSink::builder(table)
-        .queue(queue)
+        .max_queue_size(2048)
         .build()
         .await
         .unwrap();

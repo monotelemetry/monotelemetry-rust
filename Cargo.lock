@@ -2559,7 +2559,6 @@ dependencies = [
  "jiff",
  "log",
  "monotelemetry",
- "monotelemetry-batch",
  "monotelemetry-log",
  "monotelemetry-test",
  "monotelemetry-tracing",

@@ -142,6 +142,13 @@ async fn leaves_existing_tables_untouched_and_returns_setup_errors() {
             .auto_create_table(true)
             .build()
     };
+    let invalid = DuckDBSink::builder(db.try_clone().unwrap(), "invalid")
+        .max_buffered_bytes(0)
+        .auto_create_table(true)
+        .build()
+        .await;
+    assert!(invalid.is_err_and(|error| error.kind() == io::ErrorKind::InvalidInput));
+    assert!(db.prepare("SELECT * FROM invalid").is_err());
     open("custom").await.unwrap().shutdown().await;
     let row: (i32, String) = db
         .query_row(

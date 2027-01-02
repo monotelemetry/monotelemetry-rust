@@ -19,6 +19,7 @@ use std::sync::Arc;
 use std::sync::mpsc;
 use std::task;
 use std::task::Waker;
+use std::thread;
 use std::time::Duration;
 
 use monotelemetry::Context;
@@ -312,13 +313,21 @@ async fn wrapped_outputs_share_a_writer_and_suppress_recursive_events() {
     })
     .unwrap();
     let audit = Emitter::builder().sink(audit).build();
-    let writer = Batch::new("shared", move |events| {
-        monotelemetry::event!(audit, "writer.flush");
-        for event in events {
-            sent.send(event.name.clone()).unwrap();
-        }
-        Ok(())
+    let caller = thread::current().id();
+    let writer = Batch::with_setup("shared", QueueConfig::default(), move || {
+        let worker = thread::current().id();
+        assert_ne!(worker, caller);
+        monotelemetry::event!(audit, "writer.setup");
+        Ok(move |events: &[Event]| {
+            assert_eq!(thread::current().id(), worker);
+            monotelemetry::event!(audit, "writer.flush");
+            for event in events {
+                sent.send(event.name.clone()).unwrap();
+            }
+            Ok(())
+        })
     })
+    .await
     .unwrap();
     let routes: Vec<Box<dyn Sink>> = vec![
         Box::new(FilterSink::by_name(Wrapped(writer.clone()), |name| {
@@ -339,6 +348,36 @@ async fn wrapped_outputs_share_a_writer_and_suppress_recursive_events() {
     let copy = writer.clone();
     tokio::join!(copy.shutdown(), writer.shutdown());
     assert_eq!(received.try_recv().unwrap(), "file.indexed");
+    assert!(matches!(
+        received.recv_timeout(Duration::from_secs(5)),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    ));
+}
+
+#[test]
+fn cancelling_setup_releases_the_writer() {
+    let (resume, gate) = mpsc::channel();
+    let (sent, received) = mpsc::channel();
+    {
+        let mut setup = pin!(Batch::with_setup(
+            "cancelled",
+            QueueConfig::default(),
+            move || {
+                gate.recv_timeout(Duration::from_secs(5)).unwrap();
+                Ok(move |_: &[Event]| {
+                    sent.send(()).unwrap();
+                    Ok(())
+                })
+            }
+        ));
+        assert!(
+            setup
+                .as_mut()
+                .poll(&mut task::Context::from_waker(Waker::noop()))
+                .is_pending()
+        );
+    }
+    resume.send(()).unwrap();
     assert!(matches!(
         received.recv_timeout(Duration::from_secs(5)),
         Err(mpsc::RecvTimeoutError::Disconnected)

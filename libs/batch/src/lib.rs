@@ -77,108 +77,6 @@ impl Default for QueueConfig {
     }
 }
 
-impl QueueConfig {
-    fn validate(self) -> io::Result<()> {
-        if self.max_queue_size == 0 || self.max_buffered_bytes == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "queue limits must be positive",
-            ));
-        }
-        Ok(())
-    }
-}
-
-/// Queue and table setup shared by database sinks.
-///
-/// ```rust
-/// # use monotelemetry_batch::{Batch, QueueConfig, SinkBuilder};
-/// async fn start(builder: SinkBuilder<Batch>, limits: QueueConfig) -> std::io::Result<Batch> {
-///     builder.queue(limits).auto_create_table(true).build().await
-/// }
-/// ```
-pub struct SinkBuilder<S> {
-    queue: QueueConfig,
-    auto_create_table: bool,
-    open: Box<dyn FnOnce(QueueConfig, bool) -> io::Result<S> + Send>,
-}
-
-impl<S: Sink> SinkBuilder<S> {
-    /// Configures a sink factory with queue limits and a flag for creating a missing table.
-    /// Applications use their database sink's `builder` method.
-    ///
-    /// ```rust
-    /// use monotelemetry_batch::Batch;
-    /// use monotelemetry_batch::SinkBuilder;
-    /// let builder = SinkBuilder::new(|queue, _| Batch::with_queue("Count", queue, |_| Ok(())));
-    /// ```
-    pub fn new(open: impl FnOnce(QueueConfig, bool) -> io::Result<S> + Send + 'static) -> Self {
-        Self {
-            queue: QueueConfig::default(),
-            auto_create_table: false,
-            open: Box::new(open),
-        }
-    }
-
-    /// Sets the queue limits. Both limits must be positive.
-    ///
-    /// ```rust
-    /// # use monotelemetry_batch::{Batch, QueueConfig, SinkBuilder};
-    /// # fn configure(builder: SinkBuilder<Batch>) {
-    /// let builder = builder.queue(QueueConfig {
-    ///     max_queue_size: 1024,
-    ///     ..QueueConfig::default()
-    /// });
-    /// # }
-    /// ```
-    pub fn queue(mut self, queue: QueueConfig) -> Self {
-        self.queue = queue;
-        self
-    }
-
-    /// Creates a missing table during setup when enabled. Defaults to `false`.
-    /// Existing tables are left unchanged. The database and schema must already exist.
-    ///
-    /// ```rust
-    /// # use monotelemetry_batch::{Batch, SinkBuilder};
-    /// # fn configure(builder: SinkBuilder<Batch>) {
-    /// let builder = builder.auto_create_table(true);
-    /// # }
-    /// ```
-    pub fn auto_create_table(mut self, enabled: bool) -> Self {
-        self.auto_create_table = enabled;
-        self
-    }
-
-    /// Opens the sink, returning configuration and table creation errors before accepting events.
-    ///
-    /// ```rust
-    /// # use monotelemetry_batch::{Batch, SinkBuilder};
-    /// # async fn open(builder: SinkBuilder<Batch>) -> std::io::Result<()> {
-    /// let sink = builder.build().await?;
-    /// sink.shutdown().await;
-    /// # Ok(())
-    /// # }
-    /// ```
-    pub async fn build(self) -> io::Result<S> {
-        self.queue.validate()?;
-        if !self.auto_create_table {
-            return (self.open)(self.queue, false);
-        }
-        let (send, receive) = flume::bounded(1);
-        thread::Builder::new()
-            .name("monotelemetry-table-setup".into())
-            .spawn(move || {
-                let result = suppress(|| (self.open)(self.queue, true));
-                let _ = send.send(result);
-            })?;
-        receive
-            .recv_async()
-            .await
-            .map_err(|_| io::Error::other("table setup stopped"))?
-    }
-}
-
 #[derive(Debug)]
 struct Diagnostic(String);
 
@@ -266,7 +164,64 @@ impl Batch {
         config: QueueConfig,
         write: impl FnMut(&[Event]) -> io::Result<()> + Send + 'static,
     ) -> io::Result<Self> {
-        config.validate()?;
+        Self::spawn(name, config, move || Some(write))
+    }
+
+    /// Initializes the writer on its delivery thread, returning setup errors before accepting
+    /// events. Queue limits are validated before setup runs.
+    ///
+    /// ```rust
+    /// use monotelemetry::Event;
+    /// use monotelemetry_batch::Batch;
+    /// use monotelemetry_batch::QueueConfig;
+    ///
+    /// # async fn output() -> std::io::Result<Batch> {
+    /// Batch::with_setup("Console", QueueConfig::default(), || {
+    ///     Ok(|events: &[Event]| {
+    ///         println!("{} events", events.len());
+    ///         Ok(())
+    ///     })
+    /// })
+    /// .await
+    /// # }
+    /// ```
+    pub async fn with_setup<W>(
+        name: &'static str,
+        config: QueueConfig,
+        setup: impl FnOnce() -> io::Result<W> + Send + 'static,
+    ) -> io::Result<Self>
+    where
+        W: FnMut(&[Event]) -> io::Result<()>,
+    {
+        let (ready, started) = flume::bounded(1);
+        let batch = Self::spawn(name, config, move || match setup() {
+            Ok(write) => {
+                ready.send(Ok(())).ok()?;
+                Some(write)
+            }
+            Err(error) => {
+                let _ = ready.send(Err(error));
+                None
+            }
+        })?;
+        started.recv_async().await.map_err(io::Error::other)??;
+        Ok(batch)
+    }
+
+    fn spawn<W>(
+        name: &'static str,
+        config: QueueConfig,
+        start: impl FnOnce() -> Option<W> + Send + 'static,
+    ) -> io::Result<Self>
+    where
+        W: FnMut(&[Event]) -> io::Result<()>,
+    {
+        if config.max_queue_size == 0 || config.max_buffered_bytes == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "queue limits must be positive",
+            ));
+        }
         let (tx, rx) = flume::bounded(config.max_queue_size);
         let (done, finished) = flume::bounded(0);
         let state = Arc::new(State {
@@ -281,7 +236,9 @@ impl Batch {
         let weak = Arc::downgrade(&state);
         thread::Builder::new().name(name.into()).spawn(move || {
             suppress(|| {
-                run(rx, name, weak, write);
+                if let Some(write) = start() {
+                    run(rx, name, weak, write);
+                }
                 drop(done);
             });
         })?;

@@ -23,8 +23,7 @@ use monotelemetry::Event;
 use monotelemetry::Sink;
 use monotelemetry::sink::warn;
 use monotelemetry_batch::Batch;
-pub use monotelemetry_batch::QueueConfig;
-pub use monotelemetry_batch::SinkBuilder;
+use monotelemetry_batch::QueueConfig;
 use monotelemetry_batch::write_error;
 use serde::Deserialize;
 use serde::Serialize;
@@ -86,7 +85,10 @@ impl BigQuerySink {
     /// }
     /// ```
     pub fn new(table: &str) -> io::Result<Self> {
-        Self::start(table, QueueConfig::default(), false)
+        let write = Self::writer(table, false)?;
+        Ok(Self {
+            batch: Batch::new("BigQuerySink", write)?,
+        })
     }
 
     /// Configures queue limits and optional table creation. Table creation requires BigQuery table
@@ -94,26 +96,28 @@ impl BigQuerySink {
     ///
     /// ```rust
     /// use monotelemetry_bigquery::BigQuerySink;
-    /// use monotelemetry_bigquery::QueueConfig;
     ///
     /// async fn output(table: &str) -> std::io::Result<BigQuerySink> {
-    ///     let limits = QueueConfig {
-    ///         max_queue_size: 1024,
-    ///         ..QueueConfig::default()
-    ///     };
     ///     BigQuerySink::builder(table)
-    ///         .queue(limits)
+    ///         .max_queue_size(1024)
+    ///         .max_buffered_bytes(16 * 1024 * 1024)
     ///         .auto_create_table(true)
     ///         .build()
     ///         .await
     /// }
     /// ```
-    pub fn builder(table: &str) -> SinkBuilder<Self> {
-        let table = table.to_owned();
-        SinkBuilder::new(move |queue, create| Self::start(&table, queue, create))
+    pub fn builder(table: &str) -> BigQuerySinkBuilder {
+        BigQuerySinkBuilder {
+            table: table.to_owned(),
+            queue: QueueConfig::default(),
+            auto_create_table: false,
+        }
     }
 
-    fn start(table: &str, queue: QueueConfig, create: bool) -> io::Result<Self> {
+    fn writer(
+        table: &str,
+        create: bool,
+    ) -> io::Result<impl FnMut(&[Event]) -> io::Result<()> + use<>> {
         let mut runtime = None;
         let mut provider = None;
         let authenticate = move |scope: &str| {
@@ -150,20 +154,21 @@ impl BigQuerySink {
         };
         Self::connect(
             table,
-            queue,
             create,
             "https://bigquery.googleapis.com",
             authenticate,
         )
     }
 
-    fn connect(
+    fn connect<A>(
         table: &str,
-        queue: QueueConfig,
         create: bool,
         endpoint: &str,
-        mut authenticate: impl FnMut(&str) -> io::Result<HeaderValue> + Send + 'static,
-    ) -> io::Result<Self> {
+        mut authenticate: A,
+    ) -> io::Result<impl FnMut(&[Event]) -> io::Result<()> + use<A>>
+    where
+        A: FnMut(&str) -> io::Result<HeaderValue> + Send + 'static,
+    {
         let mut parts = table.split('.');
         let (Some(project), Some(dataset), Some(table), None) =
             (parts.next(), parts.next(), parts.next(), parts.next())
@@ -232,7 +237,7 @@ impl BigQuerySink {
         }
         let mut authenticate =
             move || authenticate("https://www.googleapis.com/auth/bigquery.insertdata");
-        let batch = Batch::with_queue("BigQuerySink", queue, move |events| {
+        Ok(move |events: &[Event]| {
             let mut payload = Vec::new();
             for event in events {
                 let row = serde_json::to_vec(&Row {
@@ -268,8 +273,7 @@ impl BigQuerySink {
                 send(&agent, &url, authenticate()?, &mut payload)?;
             }
             Ok(())
-        })?;
-        Ok(Self { batch })
+        })
     }
 
     /// Waits for pending writes and keeps the sink open.
@@ -321,6 +325,79 @@ fn send(agent: &Agent, url: &str, auth: HeaderValue, payload: &mut Vec<u8>) -> i
         return Err(write_error("BigQuery rejected one or more rows"));
     }
     Ok(())
+}
+
+/// Configures a [`BigQuerySink`] through [`BigQuerySink::builder`].
+///
+/// ```rust
+/// use monotelemetry_bigquery::BigQuerySinkBuilder;
+///
+/// fn small_queue(builder: BigQuerySinkBuilder) -> BigQuerySinkBuilder {
+///     builder.max_queue_size(256).max_buffered_bytes(1024 * 1024)
+/// }
+/// ```
+pub struct BigQuerySinkBuilder {
+    table: String,
+    queue: QueueConfig,
+    auto_create_table: bool,
+}
+
+impl BigQuerySinkBuilder {
+    /// Sets the maximum number of queued events. Defaults to 8,192.
+    ///
+    /// ```rust
+    /// # use monotelemetry_bigquery::BigQuerySinkBuilder;
+    /// # fn configure(builder: BigQuerySinkBuilder) {
+    /// let builder = builder.max_queue_size(1024);
+    /// # }
+    /// ```
+    pub fn max_queue_size(mut self, limit: usize) -> Self {
+        self.queue.max_queue_size = limit;
+        self
+    }
+
+    /// Sets the byte budget for buffered events. Defaults to 16 MiB.
+    ///
+    /// ```rust
+    /// # use monotelemetry_bigquery::BigQuerySinkBuilder;
+    /// # fn configure(builder: BigQuerySinkBuilder) {
+    /// let builder = builder.max_buffered_bytes(8 * 1024 * 1024);
+    /// # }
+    /// ```
+    pub fn max_buffered_bytes(mut self, limit: usize) -> Self {
+        self.queue.max_buffered_bytes = limit;
+        self
+    }
+
+    /// Creates a missing table during setup and leaves existing tables unchanged. Defaults to
+    /// `false`.
+    ///
+    /// ```rust
+    /// # use monotelemetry_bigquery::BigQuerySinkBuilder;
+    /// # fn configure(builder: BigQuerySinkBuilder) {
+    /// let builder = builder.auto_create_table(true);
+    /// # }
+    /// ```
+    pub fn auto_create_table(mut self, enabled: bool) -> Self {
+        self.auto_create_table = enabled;
+        self
+    }
+
+    /// Opens the sink. Zero queue limits and table setup failures return an error.
+    ///
+    /// ```rust
+    /// # use monotelemetry_bigquery::{BigQuerySink, BigQuerySinkBuilder};
+    /// # async fn open(builder: BigQuerySinkBuilder) -> std::io::Result<BigQuerySink> {
+    /// builder.build().await
+    /// # }
+    /// ```
+    pub async fn build(self) -> io::Result<BigQuerySink> {
+        let batch = Batch::with_setup("BigQuerySink", self.queue, move || {
+            BigQuerySink::writer(&self.table, self.auto_create_table)
+        })
+        .await?;
+        Ok(BigQuerySink { batch })
+    }
 }
 
 impl Sink for BigQuerySink {

@@ -25,8 +25,7 @@ use duckdb::Connection;
 use monotelemetry::Event;
 use monotelemetry::Sink;
 use monotelemetry_batch::Batch;
-pub use monotelemetry_batch::QueueConfig;
-pub use monotelemetry_batch::SinkBuilder;
+use monotelemetry_batch::QueueConfig;
 use monotelemetry_batch::write_error;
 
 /// Writes events to a DuckDB table in transactions. Clones share one writer. Delivery
@@ -60,39 +59,41 @@ impl DuckDBSink {
     /// }
     /// ```
     pub fn new(connection: Connection, table: &str) -> io::Result<Self> {
-        Self::start(connection, table, QueueConfig::default(), false)
+        let write = Self::writer(connection, table, false)?;
+        Ok(Self {
+            batch: Batch::new("DuckDBSink", write)?,
+        })
     }
 
     /// Configures queue limits and optional table creation.
     ///
     /// ```rust
     /// use monotelemetry_duckdb::DuckDBSink;
-    /// use monotelemetry_duckdb::QueueConfig;
     /// use monotelemetry_duckdb::duckdb::Connection;
     ///
     /// async fn output(connection: Connection) -> std::io::Result<DuckDBSink> {
-    ///     let limits = QueueConfig {
-    ///         max_queue_size: 1024,
-    ///         ..QueueConfig::default()
-    ///     };
     ///     DuckDBSink::builder(connection, "events")
-    ///         .queue(limits)
+    ///         .max_queue_size(1024)
+    ///         .max_buffered_bytes(16 * 1024 * 1024)
     ///         .auto_create_table(true)
     ///         .build()
     ///         .await
     /// }
     /// ```
-    pub fn builder(connection: Connection, table: &str) -> SinkBuilder<Self> {
-        let table = table.to_owned();
-        SinkBuilder::new(move |queue, create| Self::start(connection, &table, queue, create))
+    pub fn builder(connection: Connection, table: &str) -> DuckDBSinkBuilder {
+        DuckDBSinkBuilder {
+            connection,
+            table: table.to_owned(),
+            queue: QueueConfig::default(),
+            auto_create_table: false,
+        }
     }
 
-    fn start(
+    fn writer(
         mut connection: Connection,
         table: &str,
-        queue: QueueConfig,
         create: bool,
-    ) -> io::Result<Self> {
+    ) -> io::Result<impl FnMut(&[Event]) -> io::Result<()> + use<>> {
         let mut parts = Vec::new();
         for part in table.split('.') {
             if parts.len() == 3
@@ -116,7 +117,7 @@ impl DuckDBSink {
                     value -> 'body', value -> 'source', value -> 'context'
              FROM json_each(?)"
         );
-        let batch = Batch::with_queue("DuckDBSink", queue, move |events| {
+        Ok(move |events: &[Event]| {
             let rows = serde_json::to_string(events)?;
             let tx = connection
                 .transaction()
@@ -133,8 +134,7 @@ impl DuckDBSink {
             })?;
             tx.commit()
                 .map_err(|_| write_error("could not commit the transaction"))
-        })?;
-        Ok(Self { batch })
+        })
     }
 
     /// Waits for pending writes and keeps the sink open.
@@ -184,6 +184,80 @@ fn create_table(connection: &mut Connection, table: &str) -> io::Result<()> {
         }
     }
     Err(io::Error::other(error))
+}
+
+/// Configures a [`DuckDBSink`] through [`DuckDBSink::builder`].
+///
+/// ```rust
+/// use monotelemetry_duckdb::DuckDBSinkBuilder;
+///
+/// fn small_queue(builder: DuckDBSinkBuilder) -> DuckDBSinkBuilder {
+///     builder.max_queue_size(256).max_buffered_bytes(1024 * 1024)
+/// }
+/// ```
+pub struct DuckDBSinkBuilder {
+    connection: Connection,
+    table: String,
+    queue: QueueConfig,
+    auto_create_table: bool,
+}
+
+impl DuckDBSinkBuilder {
+    /// Sets the maximum number of queued events. Defaults to 8,192.
+    ///
+    /// ```rust
+    /// # use monotelemetry_duckdb::DuckDBSinkBuilder;
+    /// # fn configure(builder: DuckDBSinkBuilder) {
+    /// let builder = builder.max_queue_size(1024);
+    /// # }
+    /// ```
+    pub fn max_queue_size(mut self, limit: usize) -> Self {
+        self.queue.max_queue_size = limit;
+        self
+    }
+
+    /// Sets the byte budget for buffered events. Defaults to 16 MiB.
+    ///
+    /// ```rust
+    /// # use monotelemetry_duckdb::DuckDBSinkBuilder;
+    /// # fn configure(builder: DuckDBSinkBuilder) {
+    /// let builder = builder.max_buffered_bytes(8 * 1024 * 1024);
+    /// # }
+    /// ```
+    pub fn max_buffered_bytes(mut self, limit: usize) -> Self {
+        self.queue.max_buffered_bytes = limit;
+        self
+    }
+
+    /// Creates a missing table during setup and leaves existing tables unchanged. Defaults to
+    /// `false`.
+    ///
+    /// ```rust
+    /// # use monotelemetry_duckdb::DuckDBSinkBuilder;
+    /// # fn configure(builder: DuckDBSinkBuilder) {
+    /// let builder = builder.auto_create_table(true);
+    /// # }
+    /// ```
+    pub fn auto_create_table(mut self, enabled: bool) -> Self {
+        self.auto_create_table = enabled;
+        self
+    }
+
+    /// Opens the sink. Zero queue limits and table setup failures return an error.
+    ///
+    /// ```rust
+    /// # use monotelemetry_duckdb::{DuckDBSink, DuckDBSinkBuilder};
+    /// # async fn open(builder: DuckDBSinkBuilder) -> std::io::Result<DuckDBSink> {
+    /// builder.build().await
+    /// # }
+    /// ```
+    pub async fn build(self) -> io::Result<DuckDBSink> {
+        let batch = Batch::with_setup("DuckDBSink", self.queue, move || {
+            DuckDBSink::writer(self.connection, &self.table, self.auto_create_table)
+        })
+        .await?;
+        Ok(DuckDBSink { batch })
+    }
 }
 
 impl Sink for DuckDBSink {

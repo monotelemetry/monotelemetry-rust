@@ -25,8 +25,7 @@ use monotelemetry::Sink;
 use monotelemetry::event::Value;
 use monotelemetry::sink::warn;
 use monotelemetry_batch::Batch;
-pub use monotelemetry_batch::QueueConfig;
-pub use monotelemetry_batch::SinkBuilder;
+use monotelemetry_batch::QueueConfig;
 use monotelemetry_batch::write_error;
 pub use sqlx;
 use sqlx::AssertSqlSafe;
@@ -68,7 +67,10 @@ impl PostgresSink {
     /// ```
     pub fn new(pool: PgPool, table: &str) -> io::Result<Self> {
         let runtime = Handle::try_current().map_err(io::Error::other)?;
-        Self::start(runtime, pool, table, QueueConfig::default(), false)
+        let write = Self::writer(runtime, pool, table, false)?;
+        Ok(Self {
+            batch: Batch::new("PostgresSink", write)?,
+        })
     }
 
     /// Configures queue limits and optional table creation. Create the builder inside the pool's
@@ -76,42 +78,33 @@ impl PostgresSink {
     ///
     /// ```rust
     /// use monotelemetry_postgres::PostgresSink;
-    /// use monotelemetry_postgres::QueueConfig;
     /// use monotelemetry_postgres::sqlx::PgPool;
     ///
     /// async fn output(pool: PgPool) -> std::io::Result<PostgresSink> {
-    ///     let limits = QueueConfig {
-    ///         max_queue_size: 1024,
-    ///         ..QueueConfig::default()
-    ///     };
     ///     PostgresSink::builder(pool, "events")
-    ///         .queue(limits)
+    ///         .max_queue_size(1024)
+    ///         .max_buffered_bytes(16 * 1024 * 1024)
     ///         .auto_create_table(true)
     ///         .build()
     ///         .await
     /// }
     /// ```
-    pub fn builder(pool: PgPool, table: &str) -> SinkBuilder<Self> {
-        let table = table.to_owned();
-        let runtime = Handle::try_current();
-        SinkBuilder::new(move |queue, create| {
-            Self::start(
-                runtime.map_err(io::Error::other)?,
-                pool,
-                &table,
-                queue,
-                create,
-            )
-        })
+    pub fn builder(pool: PgPool, table: &str) -> PostgresSinkBuilder {
+        PostgresSinkBuilder {
+            pool,
+            table: table.to_owned(),
+            runtime: Handle::try_current().map_err(io::Error::other),
+            queue: QueueConfig::default(),
+            auto_create_table: false,
+        }
     }
 
-    fn start(
+    fn writer(
         runtime: Handle,
         pool: PgPool,
         table: &str,
-        queue: QueueConfig,
         create: bool,
-    ) -> io::Result<Self> {
+    ) -> io::Result<impl FnMut(&[Event]) -> io::Result<()> + use<>> {
         let target = table_name(table)?;
         if create {
             runtime.block_on(async {
@@ -128,7 +121,7 @@ impl PostgresSink {
                  time timestamptz, name text, body jsonb, source jsonb, context jsonb)"
         )
         .into();
-        let batch = Batch::with_queue("PostgresSink", queue, move |events| {
+        Ok(move |events: &[Event]| {
             const TIMEOUT: Duration = Duration::from_secs(10);
             let result = runtime
                 .block_on(async {
@@ -174,8 +167,7 @@ impl PostgresSink {
                 return Err(write_error("PostgreSQL did not insert the full batch"));
             }
             Ok(())
-        })?;
-        Ok(Self { batch })
+        })
     }
 
     /// Waits for pending writes and keeps the sink open.
@@ -201,6 +193,86 @@ impl PostgresSink {
     /// ```
     pub async fn shutdown(&self) {
         self.batch.shutdown().await;
+    }
+}
+
+/// Configures a [`PostgresSink`] through [`PostgresSink::builder`].
+///
+/// ```rust
+/// use monotelemetry_postgres::PostgresSinkBuilder;
+///
+/// fn small_queue(builder: PostgresSinkBuilder) -> PostgresSinkBuilder {
+///     builder.max_queue_size(256).max_buffered_bytes(1024 * 1024)
+/// }
+/// ```
+pub struct PostgresSinkBuilder {
+    pool: PgPool,
+    table: String,
+    runtime: io::Result<Handle>,
+    queue: QueueConfig,
+    auto_create_table: bool,
+}
+
+impl PostgresSinkBuilder {
+    /// Sets the maximum number of queued events. Defaults to 8,192.
+    ///
+    /// ```rust
+    /// # use monotelemetry_postgres::PostgresSinkBuilder;
+    /// # fn configure(builder: PostgresSinkBuilder) {
+    /// let builder = builder.max_queue_size(1024);
+    /// # }
+    /// ```
+    pub fn max_queue_size(mut self, limit: usize) -> Self {
+        self.queue.max_queue_size = limit;
+        self
+    }
+
+    /// Sets the byte budget for buffered events. Defaults to 16 MiB.
+    ///
+    /// ```rust
+    /// # use monotelemetry_postgres::PostgresSinkBuilder;
+    /// # fn configure(builder: PostgresSinkBuilder) {
+    /// let builder = builder.max_buffered_bytes(8 * 1024 * 1024);
+    /// # }
+    /// ```
+    pub fn max_buffered_bytes(mut self, limit: usize) -> Self {
+        self.queue.max_buffered_bytes = limit;
+        self
+    }
+
+    /// Creates a missing table during setup and leaves existing tables unchanged. Defaults to
+    /// `false`.
+    ///
+    /// ```rust
+    /// # use monotelemetry_postgres::PostgresSinkBuilder;
+    /// # fn configure(builder: PostgresSinkBuilder) {
+    /// let builder = builder.auto_create_table(true);
+    /// # }
+    /// ```
+    pub fn auto_create_table(mut self, enabled: bool) -> Self {
+        self.auto_create_table = enabled;
+        self
+    }
+
+    /// Opens the sink. Zero queue limits and table setup failures return an error.
+    ///
+    /// ```rust
+    /// # use monotelemetry_postgres::{PostgresSink, PostgresSinkBuilder};
+    /// # async fn open(builder: PostgresSinkBuilder) -> std::io::Result<PostgresSink> {
+    /// builder.build().await
+    /// # }
+    /// ```
+    pub async fn build(self) -> io::Result<PostgresSink> {
+        let batch = Batch::with_setup("PostgresSink", self.queue, move || {
+            PostgresSink::writer(
+                self.runtime?,
+                self.pool,
+                &self.table,
+                self.auto_create_table,
+            )
+        })
+        .await?;
+        Ok(PostgresSink { batch })
     }
 }
 

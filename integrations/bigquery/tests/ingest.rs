@@ -16,7 +16,6 @@ use std::io;
 
 use monotelemetry::Emitter;
 use monotelemetry_bigquery::BigQuerySink;
-use monotelemetry_bigquery::QueueConfig;
 
 #[tokio::test]
 async fn rejects_invalid_destinations_before_authentication() {
@@ -30,13 +29,12 @@ async fn rejects_invalid_destinations_before_authentication() {
             matches!(BigQuerySink::new(table), Err(err) if err.kind() == io::ErrorKind::InvalidInput)
         );
     }
-    let queue = QueueConfig {
-        max_queue_size: 0,
-        ..QueueConfig::default()
-    };
-    assert!(
-        matches!(BigQuerySink::builder("demo-project.app.events").queue(queue).auto_create_table(true).build().await, Err(err) if err.kind() == io::ErrorKind::InvalidInput)
-    );
+    let invalid = BigQuerySink::builder("demo-project.app.events")
+        .max_queue_size(0)
+        .auto_create_table(true)
+        .build()
+        .await;
+    assert!(invalid.is_err_and(|error| error.kind() == io::ErrorKind::InvalidInput));
 }
 
 #[tokio::test]

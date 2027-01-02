@@ -25,8 +25,7 @@ use clickhouse::error::Error;
 use monotelemetry::Event;
 use monotelemetry::Sink;
 use monotelemetry_batch::Batch;
-pub use monotelemetry_batch::QueueConfig;
-pub use monotelemetry_batch::SinkBuilder;
+use monotelemetry_batch::QueueConfig;
 use monotelemetry_batch::write_error;
 use tokio::runtime::Builder;
 
@@ -61,34 +60,41 @@ impl ClickHouseSink {
     /// }
     /// ```
     pub fn new(client: Client, table: &str) -> io::Result<Self> {
-        Self::start(client, table, QueueConfig::default(), false)
+        let write = Self::writer(client, table, false)?;
+        Ok(Self {
+            batch: Batch::new("ClickHouseSink", write)?,
+        })
     }
 
     /// Configures queue limits and optional table creation.
     ///
     /// ```rust
     /// use monotelemetry_clickhouse::ClickHouseSink;
-    /// use monotelemetry_clickhouse::QueueConfig;
     /// use monotelemetry_clickhouse::clickhouse::Client;
     ///
     /// async fn output(client: Client) -> std::io::Result<ClickHouseSink> {
-    ///     let limits = QueueConfig {
-    ///         max_queue_size: 1024,
-    ///         ..QueueConfig::default()
-    ///     };
     ///     ClickHouseSink::builder(client, "events")
-    ///         .queue(limits)
+    ///         .max_queue_size(1024)
+    ///         .max_buffered_bytes(16 * 1024 * 1024)
     ///         .auto_create_table(true)
     ///         .build()
     ///         .await
     /// }
     /// ```
-    pub fn builder(client: Client, table: &str) -> SinkBuilder<Self> {
-        let table = table.to_owned();
-        SinkBuilder::new(move |queue, create| Self::start(client, &table, queue, create))
+    pub fn builder(client: Client, table: &str) -> ClickHouseSinkBuilder {
+        ClickHouseSinkBuilder {
+            client,
+            table: table.to_owned(),
+            queue: QueueConfig::default(),
+            auto_create_table: false,
+        }
     }
 
-    fn start(client: Client, table: &str, queue: QueueConfig, create: bool) -> io::Result<Self> {
+    fn writer(
+        client: Client,
+        table: &str,
+        create: bool,
+    ) -> io::Result<impl FnMut(&[Event]) -> io::Result<()> + use<>> {
         if table.is_empty()
             || table.as_bytes()[0].is_ascii_digit()
             || !table
@@ -133,7 +139,7 @@ impl ClickHouseSink {
             })?;
             runtime = Some(rt);
         }
-        let batch = Batch::with_queue("ClickHouseSink", queue, move |events| {
+        Ok(move |events: &[Event]| {
             const TIMEOUT: Duration = Duration::from_secs(5);
             const INSERT: &str = "INSERT INTO {table:Identifier} (time, name, body, source, context) \
                                   FORMAT JSONEachRow";
@@ -153,8 +159,7 @@ impl ClickHouseSink {
                 insert.send(data.into()).await.map_err(insert_error)?;
                 insert.end().await.map_err(insert_error)
             })
-        })?;
-        Ok(Self { batch })
+        })
     }
 
     /// Waits for pending writes and keeps the sink open.
@@ -180,6 +185,80 @@ impl ClickHouseSink {
     /// ```
     pub async fn shutdown(&self) {
         self.batch.shutdown().await;
+    }
+}
+
+/// Configures a [`ClickHouseSink`] through [`ClickHouseSink::builder`].
+///
+/// ```rust
+/// use monotelemetry_clickhouse::ClickHouseSinkBuilder;
+///
+/// fn small_queue(builder: ClickHouseSinkBuilder) -> ClickHouseSinkBuilder {
+///     builder.max_queue_size(256).max_buffered_bytes(1024 * 1024)
+/// }
+/// ```
+pub struct ClickHouseSinkBuilder {
+    client: Client,
+    table: String,
+    queue: QueueConfig,
+    auto_create_table: bool,
+}
+
+impl ClickHouseSinkBuilder {
+    /// Sets the maximum number of queued events. Defaults to 8,192.
+    ///
+    /// ```rust
+    /// # use monotelemetry_clickhouse::ClickHouseSinkBuilder;
+    /// # fn configure(builder: ClickHouseSinkBuilder) {
+    /// let builder = builder.max_queue_size(1024);
+    /// # }
+    /// ```
+    pub fn max_queue_size(mut self, limit: usize) -> Self {
+        self.queue.max_queue_size = limit;
+        self
+    }
+
+    /// Sets the byte budget for buffered events. Defaults to 16 MiB.
+    ///
+    /// ```rust
+    /// # use monotelemetry_clickhouse::ClickHouseSinkBuilder;
+    /// # fn configure(builder: ClickHouseSinkBuilder) {
+    /// let builder = builder.max_buffered_bytes(8 * 1024 * 1024);
+    /// # }
+    /// ```
+    pub fn max_buffered_bytes(mut self, limit: usize) -> Self {
+        self.queue.max_buffered_bytes = limit;
+        self
+    }
+
+    /// Creates a missing table during setup and leaves existing tables unchanged. Defaults to
+    /// `false`.
+    ///
+    /// ```rust
+    /// # use monotelemetry_clickhouse::ClickHouseSinkBuilder;
+    /// # fn configure(builder: ClickHouseSinkBuilder) {
+    /// let builder = builder.auto_create_table(true);
+    /// # }
+    /// ```
+    pub fn auto_create_table(mut self, enabled: bool) -> Self {
+        self.auto_create_table = enabled;
+        self
+    }
+
+    /// Opens the sink. Zero queue limits and table setup failures return an error.
+    ///
+    /// ```rust
+    /// # use monotelemetry_clickhouse::{ClickHouseSink, ClickHouseSinkBuilder};
+    /// # async fn open(builder: ClickHouseSinkBuilder) -> std::io::Result<ClickHouseSink> {
+    /// builder.build().await
+    /// # }
+    /// ```
+    pub async fn build(self) -> io::Result<ClickHouseSink> {
+        let batch = Batch::with_setup("ClickHouseSink", self.queue, move || {
+            ClickHouseSink::writer(self.client, &self.table, self.auto_create_table)
+        })
+        .await?;
+        Ok(ClickHouseSink { batch })
     }
 }
 

@@ -26,8 +26,6 @@ use monotelemetry::Sink;
 use monotelemetry::event::Value;
 use monotelemetry::sink::suppress;
 use monotelemetry::sink::warn;
-pub use monotelemetry_batch::QueueConfig;
-pub use monotelemetry_batch::SinkBuilder;
 pub use scopedb_client;
 use scopedb_client::AppendFailurePolicy;
 use scopedb_client::AppendOutcome;
@@ -38,6 +36,7 @@ use scopedb_client::CatalogOptions;
 use scopedb_client::ErrorKind;
 use scopedb_client::Table;
 use tokio::runtime::Builder;
+use tokio::sync::oneshot;
 
 /// Appends events to a ScopeDB table through a buffered stream. Clones share one writer. Delivery
 /// failures are reported on standard error.
@@ -71,108 +70,35 @@ impl ScopeDBSink {
     /// }
     /// ```
     pub fn new(table: Table) -> io::Result<Self> {
-        Self::start(table, QueueConfig::default(), false)
+        let (ready, started) = mpsc::sync_channel(1);
+        Self::builder(table).start(move |result| {
+            let _ = ready.send(result);
+        })?;
+        started.recv().map_err(io::Error::other)?
     }
 
     /// Configures queue limits and optional table creation.
     ///
     /// ```rust
-    /// use monotelemetry_scopedb::QueueConfig;
     /// use monotelemetry_scopedb::ScopeDBSink;
     /// use monotelemetry_scopedb::scopedb_client::Client;
     ///
     /// async fn output(client: &Client) -> std::io::Result<ScopeDBSink> {
-    ///     let limits = QueueConfig {
-    ///         max_queue_size: 1024,
-    ///         ..QueueConfig::default()
-    ///     };
     ///     ScopeDBSink::builder(client.table("events"))
-    ///         .queue(limits)
+    ///         .max_queue_size(1024)
+    ///         .max_buffered_bytes(16 * 1024 * 1024)
     ///         .auto_create_table(true)
     ///         .build()
     ///         .await
     /// }
     /// ```
-    pub fn builder(table: Table) -> SinkBuilder<Self> {
-        SinkBuilder::new(move |queue, create| Self::start(table, queue, create))
-    }
-
-    fn start(table: Table, queue: QueueConfig, create: bool) -> io::Result<Self> {
-        let max_permits = tokio::sync::Semaphore::MAX_PERMITS;
-        if queue.max_queue_size > max_permits
-            || queue.max_buffered_bytes > max_permits.min(u32::MAX as usize)
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "ScopeDB queue limits exceed the append stream capacity",
-            ));
+    pub fn builder(table: Table) -> ScopeDBSinkBuilder {
+        ScopeDBSinkBuilder {
+            table,
+            max_queue_size: 8192,
+            max_buffered_bytes: 16 * 1024 * 1024,
+            auto_create_table: false,
         }
-        let builder = table
-            .append_stream()
-            .failure_policy(AppendFailurePolicy::Continue)
-            .max_batch_rows(256)
-            .flush_interval(Duration::from_millis(200))
-            .channel_capacity(queue.max_queue_size)
-            .max_buffered_bytes(queue.max_buffered_bytes)
-            .attempt_timeout(Duration::from_secs(5))
-            .on_batch_failure(|failure| {
-                let reason = match failure.outcome {
-                    AppendOutcome::Failed => "rejected the batch",
-                    _ => "could not confirm the batch write",
-                };
-                if let Some(status) = failure.error.http_status() {
-                    warn("ScopeDB", format_args!("{reason} (HTTP {status})"), "");
-                } else {
-                    warn("ScopeDB", reason, "");
-                }
-            });
-        let (ready, started) = mpsc::sync_channel(1);
-        let (stop, mut stopping) = tokio::sync::mpsc::channel(1);
-        thread::Builder::new()
-            .name("monotelemetry-scopedb".into())
-            .spawn(move || {
-                suppress(|| {
-                    let runtime = match Builder::new_current_thread().enable_all().build() {
-                        Ok(runtime) => runtime,
-                        Err(error) => {
-                            let _ = ready.send(Err(error));
-                            return;
-                        }
-                    };
-                    runtime.block_on(async move {
-                        if create {
-                            let setup =
-                                tokio::time::timeout(Duration::from_secs(15), create_table(&table))
-                                    .await;
-                            let result = setup.unwrap_or_else(|_| {
-                                Err(io::Error::new(
-                                    io::ErrorKind::TimedOut,
-                                    "ScopeDB table setup timed out",
-                                ))
-                            });
-                            if let Err(error) = result {
-                                let _ = ready.send(Err(error));
-                                return;
-                            }
-                        }
-                        let stream = match builder.build() {
-                            Ok(stream) => stream,
-                            Err(error) => {
-                                let _ = ready.send(Err(io::Error::other(error)));
-                                return;
-                            }
-                        };
-                        if ready.send(Ok(stream.clone())).is_ok() {
-                            stopping.recv().await;
-                        }
-                        if stream.shutdown().await.is_err() {
-                            warn("ScopeDB", "shutdown failed", "");
-                        }
-                    });
-                })
-            })?;
-        let stream = started.recv().map_err(io::Error::other)??;
-        Ok(Self { stream, stop })
     }
 
     /// Waits for pending writes and keeps the sink open.
@@ -201,6 +127,149 @@ impl ScopeDBSink {
     pub async fn shutdown(&self) {
         let _ = self.stop.try_send(());
         self.stop.closed().await;
+    }
+}
+
+/// Configures a [`ScopeDBSink`] through [`ScopeDBSink::builder`].
+///
+/// ```rust
+/// use monotelemetry_scopedb::ScopeDBSinkBuilder;
+///
+/// fn small_queue(builder: ScopeDBSinkBuilder) -> ScopeDBSinkBuilder {
+///     builder.max_queue_size(256).max_buffered_bytes(1024 * 1024)
+/// }
+/// ```
+pub struct ScopeDBSinkBuilder {
+    table: Table,
+    max_queue_size: usize,
+    max_buffered_bytes: usize,
+    auto_create_table: bool,
+}
+
+impl ScopeDBSinkBuilder {
+    /// Sets the maximum number of queued events. Defaults to 8,192.
+    ///
+    /// ```rust
+    /// # use monotelemetry_scopedb::ScopeDBSinkBuilder;
+    /// # fn configure(builder: ScopeDBSinkBuilder) {
+    /// let builder = builder.max_queue_size(1024);
+    /// # }
+    /// ```
+    pub fn max_queue_size(mut self, limit: usize) -> Self {
+        self.max_queue_size = limit;
+        self
+    }
+
+    /// Sets the byte budget for buffered events. Defaults to 16 MiB.
+    ///
+    /// ```rust
+    /// # use monotelemetry_scopedb::ScopeDBSinkBuilder;
+    /// # fn configure(builder: ScopeDBSinkBuilder) {
+    /// let builder = builder.max_buffered_bytes(8 * 1024 * 1024);
+    /// # }
+    /// ```
+    pub fn max_buffered_bytes(mut self, limit: usize) -> Self {
+        self.max_buffered_bytes = limit;
+        self
+    }
+
+    /// Creates a missing table during setup and leaves existing tables unchanged. Defaults to
+    /// `false`.
+    ///
+    /// ```rust
+    /// # use monotelemetry_scopedb::ScopeDBSinkBuilder;
+    /// # fn configure(builder: ScopeDBSinkBuilder) {
+    /// let builder = builder.auto_create_table(true);
+    /// # }
+    /// ```
+    pub fn auto_create_table(mut self, enabled: bool) -> Self {
+        self.auto_create_table = enabled;
+        self
+    }
+
+    /// Opens the sink. Invalid queue limits and table setup failures return an error.
+    ///
+    /// ```rust
+    /// # use monotelemetry_scopedb::{ScopeDBSink, ScopeDBSinkBuilder};
+    /// # async fn open(builder: ScopeDBSinkBuilder) -> std::io::Result<ScopeDBSink> {
+    /// builder.build().await
+    /// # }
+    /// ```
+    pub async fn build(self) -> io::Result<ScopeDBSink> {
+        let (ready, started) = oneshot::channel();
+        self.start(move |result| {
+            let _ = ready.send(result);
+        })?;
+        started.await.map_err(io::Error::other)?
+    }
+
+    fn start(self, ready: impl FnOnce(io::Result<ScopeDBSink>) + Send + 'static) -> io::Result<()> {
+        let max_permits = tokio::sync::Semaphore::MAX_PERMITS;
+        if !(1..=max_permits).contains(&self.max_queue_size)
+            || !(1..=max_permits.min(u32::MAX as usize)).contains(&self.max_buffered_bytes)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid ScopeDB queue limits",
+            ));
+        }
+        thread::Builder::new()
+            .name("monotelemetry-scopedb".into())
+            .spawn(move || {
+                suppress(|| {
+                    let runtime = match Builder::new_current_thread().enable_all().build() {
+                        Ok(runtime) => runtime,
+                        Err(error) => return ready(Err(error)),
+                    };
+                    runtime.block_on(async move {
+                        let stream = match self.open().await {
+                            Ok(stream) => stream,
+                            Err(error) => return ready(Err(error)),
+                        };
+                        let (stop, mut stopping) = tokio::sync::mpsc::channel(1);
+                        ready(Ok(ScopeDBSink {
+                            stream: stream.clone(),
+                            stop,
+                        }));
+                        stopping.recv().await;
+                        if stream.shutdown().await.is_err() {
+                            warn("ScopeDB", "shutdown failed", "");
+                        }
+                    });
+                })
+            })?;
+        Ok(())
+    }
+
+    async fn open(self) -> io::Result<AppendStream> {
+        if self.auto_create_table {
+            tokio::time::timeout(Duration::from_secs(15), create_table(&self.table))
+                .await
+                .map_err(|_| {
+                    io::Error::new(io::ErrorKind::TimedOut, "ScopeDB table setup timed out")
+                })??;
+        }
+        self.table
+            .append_stream()
+            .failure_policy(AppendFailurePolicy::Continue)
+            .max_batch_rows(256)
+            .flush_interval(Duration::from_millis(200))
+            .channel_capacity(self.max_queue_size)
+            .max_buffered_bytes(self.max_buffered_bytes)
+            .attempt_timeout(Duration::from_secs(5))
+            .on_batch_failure(|failure| {
+                let reason = match failure.outcome {
+                    AppendOutcome::Failed => "rejected the batch",
+                    _ => "could not confirm the batch write",
+                };
+                if let Some(status) = failure.error.http_status() {
+                    warn("ScopeDB", format_args!("{reason} (HTTP {status})"), "");
+                } else {
+                    warn("ScopeDB", reason, "");
+                }
+            })
+            .build()
+            .map_err(io::Error::other)
     }
 }
 
