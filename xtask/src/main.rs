@@ -61,6 +61,14 @@ enum SubCommand {
     Test(CommandTest),
 }
 
+fn workspace_metadata() -> cargo_metadata::Metadata {
+    cargo_metadata::MetadataCommand::new()
+        .manifest_path(Path::new(env!("CARGO_WORKSPACE_DIR")).join("Cargo.toml"))
+        .no_deps()
+        .exec()
+        .expect("failed to get cargo metadata")
+}
+
 fn cargo() -> process::Command {
     find_command("cargo")
 }

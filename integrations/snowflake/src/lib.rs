@@ -147,14 +147,13 @@ impl SnowflakeSink {
             "database": config.database,
             "schema": config.schema,
             "bindings": {
-                "1": { "type": "TEXT", "value": config.table },
-                "2": { "type": "TEXT" }
+                "1": { "type": "TEXT", "value": config.table }
             }
         });
         Ok((api, insert))
     }
 
-    fn start(api: SqlApi, insert: Value, queue: QueueConfig, create: bool) -> io::Result<Self> {
+    fn start(api: SqlApi, mut insert: Value, queue: QueueConfig, create: bool) -> io::Result<Self> {
         if create {
             let ddl = include_str!("../schema.sql").replacen(
                 "CREATE TABLE events",
@@ -163,9 +162,9 @@ impl SnowflakeSink {
             );
             let mut request = insert.clone();
             request["statement"] = ddl.into();
-            request["bindings"] = json!({"1": insert["bindings"]["1"]});
             api.execute(request)?;
         }
+        insert["bindings"]["2"] = json!({"type": "TEXT"});
         let authorization = api.authorization.clone();
         let batch = Batch::with_queue("SnowflakeSink", queue, move |events| {
             let mut rows = Vec::with_capacity(events.len());

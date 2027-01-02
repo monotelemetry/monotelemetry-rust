@@ -18,7 +18,8 @@ use std::io::Write as _;
 use std::sync::Mutex;
 use std::time::Instant;
 
-/// Reports a capture or delivery problem on stderr, rate-limited by component and message.
+/// Reports a capture or delivery problem on stderr. For up to 64 recent component and message
+/// pairs, repeated reports are suppressed for 60 seconds regardless of detail.
 /// Use an empty string for no detail. Omit event data, credentials and raw driver errors.
 ///
 /// ```rust

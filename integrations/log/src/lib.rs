@@ -85,16 +85,15 @@ impl log::Log for Translator {
         let Some(pending) = prepare("log") else {
             return;
         };
-        let (fields, message) = suppress(|| {
-            let mut entries = Entries::default();
+        let mut entries = Entries::default();
+        let message = suppress(|| {
             if record.key_values().visit(&mut entries).is_err() {
                 diagnostic("log", "could not capture all fields", "");
             }
-            let message = (!entries.0.contains_key(&kv::Key::from_str("message")))
-                .then(|| Value::from(record.args().to_string()));
-            (entries.0, message)
+            (!entries.0.contains_key("message")).then(|| Value::from(record.args().to_string()))
         });
-        let mut body: Body = fields
+        let mut body: Body = entries
+            .0
             .into_iter()
             .map(|(key, value)| {
                 let key = match key.to_static_str() {

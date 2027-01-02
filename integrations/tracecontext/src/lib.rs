@@ -19,6 +19,7 @@
 use monotelemetry::Event;
 use monotelemetry::Scope;
 use monotelemetry::Sink;
+use monotelemetry::event::Value;
 use tracecontext::TraceContext;
 
 /// Adds the incoming W3C trace ID to this output’s `context.trace_id` when both
@@ -59,16 +60,11 @@ impl<S: Sink> Sink for TraceIdSink<S> {
     }
 
     fn emit(&self, mut event: Event) {
-        if event.name == "span"
-            && event
-                .body
-                .get("span_name")
-                .is_some_and(|v| v.as_str().is_some())
-            && event.body.get("kind").is_some_and(|v| v.as_str().is_some())
-        {
-            return self.0.emit(event);
-        }
-        if !event.context.contains_key("span_id")
+        let summary = event.name == "span"
+            && matches!(event.body.get("span_name"), Some(Value::String(_)))
+            && matches!(event.body.get("kind"), Some(Value::String(_)));
+        if !summary
+            && !event.context.contains_key("span_id")
             && !event.context.contains_key("trace_id")
             && let Some(trace) = TraceContext::from_scope(&Scope::current())
         {

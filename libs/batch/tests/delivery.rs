@@ -163,6 +163,7 @@ async fn slow_writer_bounds_the_queue_and_drains_after_cancelled_shutdown() {
     let limit = Duration::from_millis(20);
     assert!(timeout(limit, batch.flush()).await.is_err());
     assert!(timeout(limit, batch.shutdown()).await.is_err());
+    assert!(timeout(limit, batch.flush()).await.is_err());
     resume.send(()).unwrap();
     timeout(Duration::from_secs(5), batch.shutdown())
         .await

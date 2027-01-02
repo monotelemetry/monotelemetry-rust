@@ -140,13 +140,12 @@ impl Emitter {
 /// ```
 #[derive(Default)]
 pub struct EmitterBuilder {
-    source: Source,
-    sinks: Vec<Box<dyn Sink>>,
+    outputs: Outputs,
 }
 
 impl AsRef<Source> for EmitterBuilder {
     fn as_ref(&self) -> &Source {
-        &self.source
+        &self.outputs.source
     }
 }
 
@@ -162,7 +161,7 @@ impl EmitterBuilder {
     /// assert_eq!(builder.as_ref().get("region").unwrap().as_str(), Some("us"));
     /// ```
     pub fn source(mut self, key: impl Into<String>, value: impl Serialize) -> Self {
-        self.source.insert(key.into(), capture(&value));
+        self.outputs.source.insert(key.into(), capture(&value));
         self
     }
 
@@ -175,7 +174,7 @@ impl EmitterBuilder {
     /// }
     /// ```
     pub fn sink(mut self, sink: impl Sink) -> Self {
-        self.sinks.push(Box::new(sink));
+        self.outputs.sinks.push(Box::new(sink));
         self
     }
 
@@ -188,13 +187,11 @@ impl EmitterBuilder {
     /// }
     /// ```
     pub fn build(self) -> Emitter {
-        if self.sinks.is_empty() {
+        if self.outputs.sinks.is_empty() {
             return Emitter::default();
         }
-        let outputs = Arc::new(Outputs {
-            source: self.source,
-            sinks: self.sinks,
-        });
-        Emitter { outputs }
+        Emitter {
+            outputs: Arc::new(self.outputs),
+        }
     }
 }

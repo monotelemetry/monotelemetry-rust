@@ -157,12 +157,8 @@ fn fill_span_ids(fields: &mut Context, span: &SpanContext) {
 
 fn is_span_summary(event: &Event) -> bool {
     event.name == "span"
-        && event
-            .body
-            .get("span_name")
-            .and_then(Value::as_str)
-            .is_some()
-        && event.body.get("kind").and_then(Value::as_str).is_some()
+        && matches!(event.body.get("span_name"), Some(Value::String(_)))
+        && matches!(event.body.get("kind"), Some(Value::String(_)))
 }
 
 fn event_trace(
@@ -364,7 +360,7 @@ const RESOURCE_KEYS: &[(&str, &str)] = &[
 
 fn resource_value(key: &str, value: &Value) -> Option<opentelemetry::Value> {
     match key {
-        "process_id" | "process.pid" => {
+        "process.pid" => {
             let pid = if let Some(text) = value.as_str() {
                 if !text.bytes().all(|b| b.is_ascii_digit()) {
                     return None;
@@ -383,17 +379,12 @@ fn resource_value(key: &str, value: &Value) -> Option<opentelemetry::Value> {
 }
 
 fn resource(source: &Source) -> Resource {
-    let mut attributes = Vec::new();
-    for &(key, name) in RESOURCE_KEYS {
-        for field in [name, key] {
-            if let Some(value) = source.get(field)
-                && let Some(value) = resource_value(field, value)
-            {
-                attributes.push(KeyValue::new(name, value));
-                break;
-            }
-        }
-    }
+    let attributes = RESOURCE_KEYS.iter().filter_map(|&(alias, name)| {
+        let value = [name, alias]
+            .into_iter()
+            .find_map(|key| resource_value(name, source.get(key)?))?;
+        Some(KeyValue::new(name, value))
+    });
     Resource::builder_empty()
         .with_attributes(attributes)
         .build()
@@ -454,7 +445,7 @@ impl Sink for OpenTelemetrySink {
                 && let Some(&(_, name)) = RESOURCE_KEYS
                     .iter()
                     .find(|&&(alias, name)| key == alias || key == name)
-                && let Some(mapped) = resource_value(key, value)
+                && let Some(mapped) = resource_value(name, value)
                 && resource.get(&Key::new(name)).as_ref() == Some(&mapped)
             {
                 continue;

@@ -89,7 +89,8 @@ impl fmt::Display for Diagnostic {
 impl std::error::Error for Diagnostic {}
 
 /// Creates a write failure whose reason can appear verbatim on standard error. Supply a safe
-/// description without event data, credentials or driver messages.
+/// description without event data, credentials or driver messages. Write failures with the
+/// same batch name share the [diagnostic] rate limit, even when their reasons differ.
 ///
 /// ```rust
 /// use monotelemetry_batch::write_error;
@@ -206,25 +207,24 @@ impl Batch {
     /// }
     /// ```
     pub async fn flush(&self) {
-        let queue = self.state.queue.lock().unwrap().sender.clone();
-        let Some(queue) = queue else {
-            let _ = self.state.finished.recv_async().await;
-            return;
-        };
-        let (reply, result) = flume::bounded(1);
-        if queue.into_send_async(Message::Flush(reply)).await.is_err()
-            || result.recv_async().await.is_err()
-        {
-            if self.state.queue.lock().unwrap().sender.is_none() {
-                let _ = self.state.finished.recv_async().await;
+        let sender = self.state.queue.lock().unwrap().sender.clone();
+        if let Some(sender) = sender {
+            let (reply, result) = flume::bounded(1);
+            if sender.into_send_async(Message::Flush(reply)).await.is_ok()
+                && result.recv_async().await.is_ok()
+            {
                 return;
             }
-            diagnostic(
-                self.state.name,
-                "writer stopped before finishing pending writes",
-                "",
-            );
+            if self.state.queue.lock().unwrap().sender.is_some() {
+                diagnostic(
+                    self.state.name,
+                    "writer stopped before finishing pending writes",
+                    "",
+                );
+                return;
+            }
         }
+        let _ = self.state.finished.recv_async().await;
     }
 
     /// Finishes pending writes and stops the worker for all clones. Finish producers first.

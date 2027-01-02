@@ -17,6 +17,7 @@
 #![doc = include_str!("../README.md")]
 
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::fmt;
 use std::time::Instant;
 
@@ -81,14 +82,18 @@ where
     TranslationLayer::new(Some(emitter)).filtered()
 }
 
-/// Adds fields to the completion event from the closing span.
+/// Adds context fields to the completion event from the closing span.
+/// With `None`, the emitter is selected from the scope active at close.
 /// The callback runs only for accepted spans and leaves the active scope unchanged.
 ///
 /// ```rust
 /// use tracing_subscriber::layer::SubscriberExt;
 ///
-/// let capture = monotelemetry_tracing::layer_with_close_hook(None, |span, fields| {
-///     fields.insert("component", span.metadata().target());
+/// struct JobId(String);
+/// let capture = monotelemetry_tracing::layer_with_close_hook(None, |span, context| {
+///     if let Some(id) = span.extensions().get::<JobId>() {
+///         context.insert("job_id", id.0.clone());
+///     }
 /// });
 /// let subscriber = tracing_subscriber::registry().with(capture);
 /// ```
@@ -142,16 +147,9 @@ impl Recorded {
             &["internal", "client", "server", "producer", "consumer"],
         );
         let status = self.take_tag("otel.status_code", &["unset", "ok", "error"]);
-        let name = if self
-            .values
-            .get("otel.name")
-            .and_then(Value::as_str)
-            .is_some()
-        {
-            self.values.remove("otel.name").unwrap()
-        } else {
-            Value::String(Text::from_static(meta.name()))
-        };
+        let name = self
+            .take_text("otel.name")
+            .unwrap_or_else(|| Value::String(Text::from_static(meta.name())));
         let mut body = Body::from_iter([
             ("span_name", name),
             (
@@ -164,17 +162,18 @@ impl Recorded {
                 Value::String(Text::from_static(status.unwrap_or("unset"))),
             ),
         ]);
-        if self
-            .values
-            .get("otel.status_message")
-            .and_then(Value::as_str)
-            .is_some()
-            && let Some(message) = self.values.remove("otel.status_message")
-        {
+        if let Some(message) = self.take_text("otel.status_message") {
             body.insert("status_message", message);
         }
         body.insert("attributes", self.values.into_iter().collect());
         body
+    }
+
+    fn take_text(&mut self, key: &'static str) -> Option<Value> {
+        match self.values.entry(key) {
+            Entry::Occupied(entry) if entry.get().as_str().is_some() => Some(entry.remove()),
+            _ => None,
+        }
     }
 
     fn take_tag(&mut self, key: &str, values: &[&'static str]) -> Option<&'static str> {

@@ -47,6 +47,14 @@ use tracing_subscriber::Layer as _;
 use tracing_subscriber::filter::filter_fn;
 use tracing_subscriber::layer::SubscriberExt as _;
 
+fn log_provider() -> (InMemoryLogExporter, SdkLoggerProvider) {
+    let exporter = InMemoryLogExporter::default();
+    let logs = SdkLoggerProvider::builder()
+        .with_simple_exporter(exporter.clone())
+        .build();
+    (exporter, logs)
+}
+
 #[test]
 fn only_wrapped_sinks_follow_the_current_unsampled_span() {
     let records = Recorder::default();
@@ -130,10 +138,7 @@ fn only_wrapped_sinks_follow_the_current_unsampled_span() {
 fn tracing_summaries_never_inherit_the_span_active_at_close() {
     let subscriber = tracing_subscriber::registry().with(monotelemetry_tracing::layer());
     let _subscriber = tracing::subscriber::set_default(subscriber);
-    let exporter = InMemoryLogExporter::default();
-    let logs = SdkLoggerProvider::builder()
-        .with_simple_exporter(exporter.clone())
-        .build();
+    let (exporter, logs) = log_provider();
     let records = Recorder::default();
     let app = Emitter::builder()
         .sink(SpanContextSink::new(records.clone()))
@@ -198,10 +203,7 @@ fn replay_uses_the_delivered_fields_after_capture() {
     assert_eq!(captured.body.get("message").unwrap(), "explicit");
     assert_eq!(captured.body.len(), 3);
     assert!(!captured.source.contains_key("instrumentation"));
-    let exporter = InMemoryLogExporter::default();
-    let logs = SdkLoggerProvider::builder()
-        .with_simple_exporter(exporter.clone())
-        .build();
+    let (exporter, logs) = log_provider();
     let sink = OpenTelemetrySink::new(logs.clone());
     captured.body.insert("message", "later".into());
     sink.emit(captured.clone());
@@ -241,10 +243,7 @@ fn tracing_preserves_nested_span_correlation() {
         .build();
     let otel = tracing_opentelemetry::layer().with_tracer(provider.tracer("storage"));
     let subscriber = tracing_subscriber::registry().with(tracing_layer(otel));
-    let exporter = InMemoryLogExporter::default();
-    let logs = SdkLoggerProvider::builder()
-        .with_simple_exporter(exporter.clone())
-        .build();
+    let (exporter, logs) = log_provider();
     let plain = Recorder::default();
     let linked = Recorder::default();
     let app = Emitter::builder()
@@ -317,10 +316,7 @@ fn tracing_preserves_nested_span_correlation() {
 #[test]
 fn separate_layers_leave_summary_ids_unset_in_either_order() {
     let provider = SdkTracerProvider::builder().build();
-    let exporter = InMemoryLogExporter::default();
-    let logs = SdkLoggerProvider::builder()
-        .with_simple_exporter(exporter.clone())
-        .build();
+    let (exporter, logs) = log_provider();
     let records = Recorder::default();
     let app = Emitter::builder()
         .sink(SpanContextSink::new(records.clone()))
@@ -434,10 +430,7 @@ fn filtered_spans_have_no_ids_while_unsampled_spans_keep_their_own_ids() {
         .with_tracer(provider.tracer("storage"))
         .with_filter(filter_fn(|meta| meta.name() != "excluded"));
     let subscriber = tracing_subscriber::registry().with(tracing_layer(otel));
-    let exporter = InMemoryLogExporter::default();
-    let logs = SdkLoggerProvider::builder()
-        .with_simple_exporter(exporter.clone())
-        .build();
+    let (exporter, logs) = log_provider();
     let app = Emitter::builder()
         .sink(OpenTelemetrySink::new(logs.clone()))
         .build();
@@ -603,10 +596,7 @@ fn replayed_span_uses_only_the_delivered_id_pair() {
         Context::current().span().span_context().clone()
     });
     let [mut summary]: [Event; 1] = records.take().try_into().unwrap();
-    let exporter = InMemoryLogExporter::default();
-    let logs = SdkLoggerProvider::builder()
-        .with_simple_exporter(exporter.clone())
-        .build();
+    let (exporter, logs) = log_provider();
     let sink = SpanContextSink::new(OpenTelemetrySink::new(logs.clone()));
     tracer.in_span("unrelated", |cx| {
         sink.emit(summary.clone());

@@ -93,20 +93,17 @@ impl DuckDBSink {
         queue: QueueConfig,
         create: bool,
     ) -> io::Result<Self> {
-        let mut parts = Vec::new();
-        for part in table.split('.') {
-            if parts.len() == 3
+        if table.split('.').enumerate().any(|(i, part)| {
+            i >= 3
                 || part.is_empty()
                 || !part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-            {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "invalid DuckDB table name",
-                ));
-            }
-            parts.push(format!("\"{part}\""));
+        }) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid DuckDB table name",
+            ));
         }
-        let table = parts.join(".");
+        let table = format!("\"{}\"", table.replace('.', "\".\""));
         if create {
             create_table(&mut connection, &table)?;
         }

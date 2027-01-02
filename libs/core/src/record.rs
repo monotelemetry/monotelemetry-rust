@@ -383,20 +383,8 @@ impl Source {
     /// ```
     pub fn retain(&mut self, mut keep: impl FnMut(&str, &mut Value) -> bool) {
         Arc::make_mut(&mut self.fields).retain(|key, value| keep(key, value));
-        if self
-            .component
-            .as_mut()
-            .is_some_and(|v| !keep("component", v))
-        {
-            self.component = None;
-        }
-        if self
-            .location
-            .as_mut()
-            .is_some_and(|v| !keep("code_location", v))
-        {
-            self.location = None;
-        }
+        let _ = self.component.take_if(|v| !keep("component", v));
+        let _ = self.location.take_if(|v| !keep("code_location", v));
     }
 
     /// Replaces a configured or automatic value and returns the old value. The new field counts as

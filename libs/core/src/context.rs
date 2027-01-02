@@ -24,6 +24,8 @@ use serde::Serialize;
 /// services through installed middleware. Use `Scope::bind(context)` for a synchronous block,
 /// `work.bind(context)` for a task or `base.with(context)` for a snapshot. Each replaces only
 /// the shared fields, keeping the emitter and other bindings intact.
+/// Equality compares keys and values, ignoring order and Baggage properties.
+/// Reading a directly bound Baggage preserves all its keys, including empty ones.
 ///
 /// ```rust
 /// # use monotelemetry_core::Context;
@@ -219,9 +221,11 @@ where
     V: Into<Cow<'static, str>>,
 {
     fn from_iter<T: IntoIterator<Item = (K, V)>>(pairs: T) -> Self {
-        let mut fields = Baggage::from_iter(pairs);
-        fields.remove("");
-        Self(fields)
+        let fields = pairs
+            .into_iter()
+            .map(|(key, value)| (key.into(), value.into()))
+            .filter(|(key, _)| !key.is_empty());
+        Self(Baggage::from_iter(fields))
     }
 }
 

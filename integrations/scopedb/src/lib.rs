@@ -56,7 +56,11 @@ use tokio::sync::oneshot;
 /// ```
 #[derive(Clone)]
 pub struct ScopeDBSink {
-    stream: Arc<Mutex<AppendStream>>,
+    state: Arc<State>,
+}
+
+struct State {
+    stream: Mutex<AppendStream>,
     max_queue_size: usize,
     stop: tokio::sync::mpsc::Sender<()>,
 }
@@ -113,7 +117,7 @@ impl ScopeDBSink {
     /// }
     /// ```
     pub async fn flush(&self) {
-        let stream = self.stream.lock().unwrap().clone();
+        let stream = self.state.stream.lock().unwrap().clone();
         if stream.flush().await.is_err() {
             diagnostic("ScopeDB", "flush failed", "");
         }
@@ -129,8 +133,8 @@ impl ScopeDBSink {
     /// }
     /// ```
     pub async fn shutdown(&self) {
-        let _ = self.stop.try_send(());
-        self.stop.closed().await;
+        let _ = self.state.stop.try_send(());
+        self.state.stop.closed().await;
     }
 }
 
@@ -233,9 +237,11 @@ impl ScopeDBSinkBuilder {
                         };
                         let (stop, mut stopping) = tokio::sync::mpsc::channel(1);
                         ready(Ok(ScopeDBSink {
-                            stream: Arc::new(Mutex::new(stream.clone())),
-                            max_queue_size,
-                            stop,
+                            state: Arc::new(State {
+                                stream: Mutex::new(stream.clone()),
+                                max_queue_size,
+                                stop,
+                            }),
                         }));
                         stopping.recv().await;
                         if stream.shutdown().await.is_err() {
@@ -289,15 +295,20 @@ impl Sink for ScopeDBSink {
                 encode_integers(value);
             }
         }
-        let stream = self.stream.lock().unwrap();
-        let result = if stream.stats().pending_rows >= self.max_queue_size as u64 {
+        let stream = self.state.stream.lock().unwrap();
+        let result = if stream.stats().pending_rows >= self.state.max_queue_size as u64 {
             Err(AppendTrySendError::BufferFull)
         } else {
             stream.try_send(&row)
         };
         drop(stream);
         if let Err(error) = result {
-            report_rejection(error);
+            let reason = match error {
+                AppendTrySendError::BufferFull => "dropped an event because the queue is full",
+                AppendTrySendError::Closed => "dropped an event because the stream is closed",
+                _ => "dropped an invalid or oversized event",
+            };
+            diagnostic("ScopeDB", reason, "");
         }
     }
 }
@@ -374,15 +385,13 @@ fn table_name(table: &Table) -> io::Result<String> {
             Some('r') => '\r',
             Some('n') => '\n',
             Some('x') => {
-                let hi = chars
-                    .next()
-                    .and_then(|c| c.to_digit(16))
-                    .ok_or_else(invalid)?;
-                let lo = chars
-                    .next()
-                    .and_then(|c| c.to_digit(16))
-                    .ok_or_else(invalid)?;
-                char::from_u32(hi * 16 + lo).ok_or_else(invalid)?
+                let mut digit = || {
+                    chars
+                        .next()
+                        .and_then(|c| c.to_digit(16))
+                        .ok_or_else(invalid)
+                };
+                char::from((digit()? * 16 + digit()?) as u8)
             }
             _ => return Err(invalid()),
         });
@@ -395,15 +404,6 @@ fn catalog_error(error: scopedb_client::Error) -> io::Error {
         "ScopeDB table setup failed ({})",
         error.kind().as_str()
     ))
-}
-
-fn report_rejection(error: AppendTrySendError) {
-    let reason = match error {
-        AppendTrySendError::BufferFull => "dropped an event because the queue is full",
-        AppendTrySendError::Closed => "dropped an event because the stream is closed",
-        _ => "dropped an invalid or oversized event",
-    };
-    diagnostic("ScopeDB", reason, "");
 }
 
 fn needs_encoding(value: &Value) -> bool {

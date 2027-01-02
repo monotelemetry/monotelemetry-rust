@@ -234,20 +234,26 @@ impl BigQuerySink {
             move || authenticate("https://www.googleapis.com/auth/bigquery.insertdata");
         let batch = Batch::with_queue("BigQuerySink", queue, move |events| {
             let mut payload = Vec::new();
+            const REUSE_LIMIT: usize = 64 * 1024;
+            let mut row = Vec::with_capacity(128);
             for event in events {
-                let row = serde_json::to_vec(&Row {
-                    json: Fields {
-                        time: format!(
-                            "{:.6}",
-                            jiff::Timestamp::from_nanosecond(i128::from(event.time))
-                                .expect("i64 nanoseconds fit in a timestamp")
-                        ),
-                        name: event.name,
-                        body: serde_json::to_string(&event.body)?,
-                        source: serde_json::to_string(&event.source)?,
-                        context: serde_json::to_string(&event.context)?,
-                    },
-                })?;
+                if row.capacity() > REUSE_LIMIT {
+                    row = Vec::with_capacity(128);
+                } else {
+                    row.clear();
+                }
+                let json = Fields {
+                    time: format!(
+                        "{:.6}",
+                        jiff::Timestamp::from_nanosecond(i128::from(event.time))
+                            .expect("i64 nanoseconds fit in a timestamp")
+                    ),
+                    name: event.name,
+                    body: serde_json::to_string(&event.body)?,
+                    source: serde_json::to_string(&event.source)?,
+                    context: serde_json::to_string(&event.context)?,
+                };
+                serde_json::to_writer(&mut row, &Row { json })?;
                 const LIMIT: usize = 9_500_000;
                 if row.len() + 11 > LIMIT {
                     diagnostic("BigQuerySink", "dropped an oversized event (row limit)", "");
@@ -264,6 +270,7 @@ impl BigQuerySink {
                 }
                 payload.extend_from_slice(&row);
             }
+            drop(row);
             if !payload.is_empty() {
                 send(&agent, &url, authenticate()?, &mut payload)?;
             }

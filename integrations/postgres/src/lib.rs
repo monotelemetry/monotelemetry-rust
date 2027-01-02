@@ -69,8 +69,8 @@ impl PostgresSink {
     /// }
     /// ```
     pub fn new(pool: PgPool, table: &str) -> io::Result<Self> {
-        let runtime = Handle::try_current().map_err(io::Error::other)?;
-        Self::start(runtime, pool, &table_name(table)?, QueueConfig::default())
+        let (runtime, target) = prepare(table)?;
+        Self::start(runtime, pool, &target, QueueConfig::default())
     }
 
     /// Configures queue limits and optional table creation. Create the builder inside the pool's
@@ -92,8 +92,7 @@ impl PostgresSink {
     pub fn builder(pool: PgPool, table: &str) -> PostgresSinkBuilder {
         PostgresSinkBuilder {
             pool,
-            target: table_name(table),
-            runtime: Handle::try_current().map_err(io::Error::other),
+            prepared: prepare(table),
             queue: QueueConfig::default(),
             auto_create_table: false,
         }
@@ -193,8 +192,7 @@ impl PostgresSink {
 /// ```
 pub struct PostgresSinkBuilder {
     pool: PgPool,
-    target: io::Result<String>,
-    runtime: io::Result<Handle>,
+    prepared: io::Result<(Handle, String)>,
     queue: QueueConfig,
     auto_create_table: bool,
 }
@@ -255,8 +253,7 @@ impl PostgresSinkBuilder {
                 "queue limits must be positive",
             ));
         }
-        let runtime = self.runtime?;
-        let target = self.target?;
+        let (runtime, target) = self.prepared?;
         if self.auto_create_table {
             let mut setup = pin!(async {
                 timeout(Duration::from_secs(10), create_table(&self.pool, &target)).await
@@ -336,6 +333,11 @@ async fn create_table(pool: &PgPool, target: &str) -> io::Result<()> {
         },
         Err(_) => Err(io::Error::other("PostgreSQL table creation failed")),
     }
+}
+
+fn prepare(table: &str) -> io::Result<(Handle, String)> {
+    let runtime = Handle::try_current().map_err(io::Error::other)?;
+    Ok((runtime, table_name(table)?))
 }
 
 fn table_name(table: &str) -> io::Result<String> {
