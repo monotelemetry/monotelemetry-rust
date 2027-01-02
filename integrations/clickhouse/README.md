@@ -2,7 +2,7 @@
 
 Write batches of events to a ClickHouse table in the client’s selected database.
 
-[Create the events table](https://monotelemetry.io/docs/clickhouse#create-the-table) before running this example. Set `CLICKHOUSE_URL` to the HTTP endpoint. The example uses the default user and database. Configure authentication and the database on the client when needed.
+Set `CLICKHOUSE_URL` to the HTTP endpoint. The example uses the default user and database. Configure the client with a user that can create tables and insert rows. The sink creates `events` if it’s missing.
 
 ```sh
 cargo add monotelemetry monotelemetry-clickhouse
@@ -15,7 +15,10 @@ use monotelemetry_clickhouse::{clickhouse::Client, ClickHouseSink};
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let client = Client::default().with_url(std::env::var("CLICKHOUSE_URL")?);
-    let sink = ClickHouseSink::new(client, "events")?;
+    let sink = ClickHouseSink::builder(client, "events")
+        .auto_create_table(true)
+        .build()
+        .await?;
     monotelemetry::init("uploads", sink.clone())?;
     {
         let _file = monotelemetry::Context::current()

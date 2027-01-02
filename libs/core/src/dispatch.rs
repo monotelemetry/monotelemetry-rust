@@ -100,7 +100,7 @@ pub trait Dispatch: Send + Sync + 'static {
     /// ```rust
     /// # use monotelemetry_core::{Event, dispatch::Dispatch};
     /// fn forward(d: &dyn Dispatch, event: Event) {
-    ///     if d.enabled(&event.name) {
+    ///     if d.enabled(event.name) {
     ///         d.emit(event);
     ///     }
     /// }
@@ -239,7 +239,7 @@ impl PendingEvent {
                     i64::try_from(-(before.duration().as_nanos() as i128)).unwrap_or(i64::MIN)
                 }
             },
-            name: self.name.into(),
+            name: self.name,
             body: body(&mut source, &mut context),
             context,
             source,

@@ -42,6 +42,7 @@ pub use monotelemetry_core::Context;
 pub use monotelemetry_core::Event;
 pub use monotelemetry_core::Scope;
 pub use monotelemetry_core::ScopedExt;
+pub use monotelemetry_core::dispatch::suppress;
 pub use monotelemetry_macros::event;
 pub use monotelemetry_macros::scope;
 
@@ -77,11 +78,13 @@ pub mod sink;
 mod delivery;
 pub use self::delivery::Sink;
 
+mod diagnostic;
+pub use self::diagnostic::diagnostic;
+
 mod pipeline;
 pub use self::pipeline::Emitter;
 pub use self::pipeline::prepare as __prepare;
 
-mod diagnostic;
 mod input;
 
 /// Installs the process default and sets `source.service`. For additional source

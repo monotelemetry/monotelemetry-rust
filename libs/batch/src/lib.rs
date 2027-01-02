@@ -31,9 +31,9 @@ use flume::Sender;
 use flume::TrySendError;
 use monotelemetry::Event;
 use monotelemetry::Sink;
+use monotelemetry::diagnostic;
 use monotelemetry::event::Value;
-use monotelemetry::sink::suppress;
-use monotelemetry::sink::warn;
+use monotelemetry::suppress;
 
 /// A bounded background writer. Clones share the queue and its lifecycle.
 ///
@@ -213,7 +213,7 @@ impl Batch {
                 let _ = self.state.finished.recv_async().await;
                 return;
             }
-            warn(
+            diagnostic(
                 self.state.name,
                 "writer stopped before finishing pending writes",
                 "",
@@ -266,7 +266,7 @@ impl Sink for Batch {
         let bytes = estimated_size(&event);
         let limit = self.state.max_buffered_bytes;
         if bytes > limit {
-            warn(
+            diagnostic(
                 self.state.name,
                 "dropped an oversized event (byte limit)",
                 "",
@@ -291,7 +291,7 @@ impl Sink for Batch {
             },
         };
         drop(queue);
-        warn(self.state.name, message, "");
+        diagnostic(self.state.name, message, "");
     }
 }
 
@@ -350,7 +350,7 @@ fn run(
                     Some(diagnostic) => diagnostic.0.as_str(),
                     None => &error.kind().to_string(),
                 };
-                warn(
+                diagnostic(
                     name,
                     format_args!("batch write failed ({reason})"),
                     format_args!(" [batch size: {}]", rows.len()),

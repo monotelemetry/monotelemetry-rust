@@ -2,7 +2,7 @@
 
 Write events in batches through a SQLx PostgreSQL pool.
 
-[Create the events table](https://monotelemetry.io/docs/postgresql#create-the-table) before running this example. Use Rust 1.94 or later and set `DATABASE_URL` to a PostgreSQL connection URL. Create the sink inside a Tokio runtime and keep the runtime and pool alive through shutdown.
+Use Rust 1.94 or later. Set `DATABASE_URL` to a PostgreSQL connection URL for a role that can create tables and insert rows. Keep the Tokio runtime and pool alive through shutdown. The sink creates `events` if it’s missing.
 
 ```sh
 cargo add monotelemetry
@@ -16,7 +16,10 @@ use monotelemetry_postgres::{sqlx::PgPool, PostgresSink};
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let pool = PgPool::connect(&std::env::var("DATABASE_URL")?).await?;
-    let sink = PostgresSink::new(pool.clone(), "events")?;
+    let sink = PostgresSink::builder(pool.clone(), "events")
+        .auto_create_table(true)
+        .build()
+        .await?;
     monotelemetry::init("uploads", sink.clone())?;
     {
         let _file = monotelemetry::Context::current()

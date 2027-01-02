@@ -2,7 +2,7 @@
 
 Stream event batches to BigQuery.
 
-[Create the events table](https://monotelemetry.io/docs/bigquery#create-the-table) before running this example. Set `BIGQUERY_TABLE` to `project.dataset.events` and configure Google Application Default Credentials for streaming inserts.
+Set `BIGQUERY_TABLE` to `project.dataset.events` in an existing dataset. Configure Google Application Default Credentials for table creation and streaming inserts. The sink creates `events` if it’s missing.
 
 ```sh
 cargo add monotelemetry monotelemetry-bigquery
@@ -15,7 +15,10 @@ use monotelemetry_bigquery::BigQuerySink;
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let table = std::env::var("BIGQUERY_TABLE")?;
-    let sink = BigQuerySink::new(&table)?;
+    let sink = BigQuerySink::builder(&table)
+        .auto_create_table(true)
+        .build()
+        .await?;
     monotelemetry::init("uploads", sink.clone())?;
     {
         let _file = monotelemetry::Context::current()

@@ -23,11 +23,11 @@ use std::sync::Mutex;
 use std::sync::PoisonError;
 
 use jiff::Timestamp;
-pub use monotelemetry_core::dispatch::suppress;
 
 use crate::Event;
 use crate::Sink;
-pub use crate::diagnostic::warn;
+use crate::diagnostic;
+use crate::suppress;
 
 thread_local! {
     static SCRATCH: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
@@ -80,7 +80,7 @@ impl<S: Sink, F: Fn(&str) -> bool + Send + Sync + 'static> Sink for FilterSink<S
     }
 
     fn emit(&self, event: Event) {
-        if (self.accepts)(&event.name) {
+        if (self.accepts)(event.name) {
             self.sink.emit(event);
         }
     }
@@ -151,7 +151,7 @@ impl<S: Sink, F: Fn(Event) -> Event + Send + Sync + 'static> MapSink<S, F> {
     /// let files = FilterSink::by_name(TerminalSink::new(), |name| name == "file.uploaded");
     /// let sink = MapSink::new(files, |mut event| {
     ///     if event.name == "upload.completed" {
-    ///         event.name = "file.uploaded".into();
+    ///         event.name = "file.uploaded";
     ///     }
     ///     event
     /// });
@@ -166,7 +166,7 @@ impl<S: Sink, F: Fn(Event) -> Event + Send + Sync + 'static> MapSink<S, F> {
 impl<S: Sink, F: Fn(Event) -> Event + Send + Sync + 'static> Sink for MapSink<S, F> {
     fn emit(&self, event: Event) {
         let event = (self.map)(event);
-        if self.sink.enabled(&event.name) {
+        if self.sink.enabled(event.name) {
             self.sink.emit(event);
         }
     }
@@ -226,7 +226,7 @@ impl<W: io::Write + Send + 'static> JsonSink<W> {
         suppress(|| {
             let mut writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
             if let Err(error) = writer.flush() {
-                warn(
+                diagnostic(
                     "JsonSink",
                     "flush failed",
                     format_args!(" ({})", error.kind()),
@@ -240,7 +240,7 @@ impl<W: io::Write + Send + 'static> Sink for JsonSink<W> {
     fn emit(&self, event: Event) {
         with_buffer(|line| {
             if serde_json::to_writer(&mut *line, &event).is_err() {
-                warn(
+                diagnostic(
                     "JsonSink",
                     "dropped an event because JSON encoding failed",
                     "",
@@ -251,7 +251,7 @@ impl<W: io::Write + Send + 'static> Sink for JsonSink<W> {
             suppress(|| {
                 let mut writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
                 if let Err(error) = writer.write_all(line) {
-                    warn(
+                    diagnostic(
                         "JsonSink",
                         "write failed",
                         format_args!(" ({})", error.kind()),
@@ -326,7 +326,7 @@ impl TerminalSink {
         };
         let time = Timestamp::from_nanosecond(i128::from(event.time)).unwrap();
         let _ = write!(line, "{dim}{time:.3}{reset} {accent}");
-        write_label(line, &event.name);
+        write_label(line, event.name);
         line.extend_from_slice(reset.as_bytes());
 
         let source = self

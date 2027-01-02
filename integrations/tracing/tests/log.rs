@@ -261,10 +261,7 @@ fn capture_can_route_same_named_events_without_changing_the_callers_scope() {
     assert_eq!(direct[0].name, "file.indexed");
     let captured = captured.take();
     assert_eq!(
-        captured
-            .iter()
-            .map(|row| row.name.as_ref())
-            .collect::<Vec<_>>(),
+        captured.iter().map(|row| row.name).collect::<Vec<_>>(),
         ["log", "file.indexed", "span"]
     );
     for row in captured {

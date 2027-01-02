@@ -2,7 +2,7 @@
 
 Append events to a ScopeDB table through a buffered stream.
 
-[Create the events table](https://monotelemetry.io/docs/scopedb#create-the-table) before running this example. Set `SCOPEDB_ENDPOINT` and `SCOPEDB_API_KEY` for your ScopeDB instance.
+Set `SCOPEDB_ENDPOINT` and `SCOPEDB_API_KEY` for your workspace. The key needs permission to read the catalog, create tables and append rows. The sink creates `events` if it’s missing.
 
 ```sh
 cargo add monotelemetry monotelemetry-scopedb
@@ -17,7 +17,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let client = Client::builder(std::env::var("SCOPEDB_ENDPOINT")?)
         .api_key(std::env::var("SCOPEDB_API_KEY")?)
         .build()?;
-    let sink = ScopeDBSink::new(client.table("events"))?;
+    let sink = ScopeDBSink::builder(client.table("events"))
+        .auto_create_table(true)
+        .build()
+        .await?;
     monotelemetry::init("uploads", sink.clone())?;
     {
         let _file = monotelemetry::Context::current()

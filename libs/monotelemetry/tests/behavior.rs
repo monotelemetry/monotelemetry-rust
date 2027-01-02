@@ -33,7 +33,7 @@ use monotelemetry::sink::FilterSink;
 use monotelemetry::sink::JsonSink;
 use monotelemetry::sink::MapSink;
 use monotelemetry::sink::TerminalSink;
-use monotelemetry::sink::suppress;
+use monotelemetry::suppress;
 use monotelemetry_core::dispatch;
 use monotelemetry_test::Recorder;
 use serde::Serialize;
@@ -257,7 +257,7 @@ fn both_filters_apply_to_direct_emissions() {
     ] {
         let event = Event {
             time: 0,
-            name: name.into(),
+            name,
             source: Default::default(),
             context: context.clone(),
             body: Default::default(),
@@ -1364,7 +1364,7 @@ fn a_map_can_rewrite_all_fields_without_affecting_siblings() {
     ];
     let mapped = MapSink::new(outputs, |mut event| {
         event.time = 0;
-        event.name = "public".into();
+        event.name = "public";
         event.body.remove("secret");
         event.source.insert("service", "external".into());
         event.context.remove("user_id");

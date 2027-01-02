@@ -28,7 +28,7 @@ use monotelemetry::event::Source;
 use monotelemetry::event::Text;
 use monotelemetry::event::Value;
 use monotelemetry::event::capture;
-use monotelemetry::sink::suppress;
+use monotelemetry::suppress;
 use monotelemetry_core::dispatch::prepare;
 use tracing_core::Dispatch;
 use tracing_core::Metadata;

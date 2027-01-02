@@ -802,7 +802,7 @@ fn mapping_preserves_literal_names_for_opentelemetry() {
         .build();
     let sink = MapSink::new(OpenTelemetrySink::new(provider), |mut event| {
         if event.name == "internal" {
-            event.name = "public".into();
+            event.name = "public";
         }
         event
     });

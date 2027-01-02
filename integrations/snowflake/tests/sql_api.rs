@@ -80,7 +80,7 @@ fn config(endpoint: &str) -> SnowflakeConfig<'_> {
 fn event() -> Event {
     Event {
         time: -1,
-        name: "comment.posted".into(),
+        name: "comment.posted",
         source: Default::default(),
         context: Context::default(),
         body: Default::default(),
@@ -138,7 +138,7 @@ async fn binds_the_table_and_typed_events_in_one_insert() {
     let time: Timestamp = "2026-01-02T03:04:05.123456789+08:00".parse().unwrap();
     sink.emit(Event {
         time: time.as_nanosecond().try_into().unwrap(),
-        name: "comment.'posted?".into(),
+        name: "comment.'posted?",
         source: [
             ("service", "comments".into()),
             ("service_version", "v2".into()),
@@ -346,4 +346,40 @@ fn rejects_invalid_origins_and_bearer_tokens() {
         assert_eq!(error.kind(), ErrorKind::InvalidInput);
         assert!(!format!("{error:?}").contains(TOKEN));
     }
+}
+
+#[tokio::test]
+async fn rotates_credentials_across_clones_without_exposing_or_replaying_them() {
+    let (endpoint, mut requests) = server([
+        OK.into_response(),
+        StatusCode::UNAUTHORIZED.into_response(),
+        OK.into_response(),
+    ])
+    .await;
+    let sink = SnowflakeSink::new(config(&endpoint)).unwrap();
+    let other = sink.clone();
+    sink.emit(event());
+    sink.flush().await;
+    assert_eq!(
+        requests.try_recv().unwrap().2["authorization"],
+        format!("Bearer {TOKEN}")
+    );
+    other.set_token("replacement").unwrap();
+    let error = sink.set_token("invalid secret").unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::InvalidInput);
+    assert!(!error.to_string().contains("secret"));
+    sink.emit(event());
+    sink.flush().await;
+    assert_eq!(
+        requests.try_recv().unwrap().2["authorization"],
+        "Bearer replacement"
+    );
+    sink.set_token("renewed").unwrap();
+    other.emit(event());
+    other.shutdown().await;
+    assert_eq!(
+        requests.try_recv().unwrap().2["authorization"],
+        "Bearer renewed"
+    );
+    assert!(requests.try_recv().is_err());
 }

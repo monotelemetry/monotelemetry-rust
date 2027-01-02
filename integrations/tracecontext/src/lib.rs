@@ -19,7 +19,7 @@
 use monotelemetry::Event;
 use monotelemetry::Scope;
 use monotelemetry::Sink;
-use tracecontext::propagation;
+use tracecontext::TraceContext;
 
 /// Adds the incoming W3C trace ID to this output’s `context.trace_id` when both
 /// `trace_id` and `span_id` are absent from the event context.
@@ -70,9 +70,11 @@ impl<S: Sink> Sink for TraceIdSink<S> {
         }
         if !event.context.contains_key("span_id")
             && !event.context.contains_key("trace_id")
-            && let Some(trace_id) = propagation::trace_id(&Scope::current())
+            && let Some(trace) = TraceContext::from_scope(&Scope::current())
         {
-            event.context.insert("trace_id", trace_id.to_owned());
+            event
+                .context
+                .insert("trace_id", trace.trace_id().to_owned());
         }
         self.0.emit(event);
     }

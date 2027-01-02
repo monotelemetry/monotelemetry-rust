@@ -39,4 +39,4 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Run `DUCKDB_DOWNLOAD_LIB=1 cargo run` to download the matching native library and check that both events share the same IDs. For a persistent database, see the [DuckDB guide](https://monotelemetry.io/docs/duckdb).
+Run `cargo run` to check that both events share the same IDs. The default build downloads the matching native library. For new files, set `storage_compatibility_version` to `v1.5.0` or later to store `VARIANT` values. For a persistent database, see the [DuckDB guide](https://monotelemetry.io/docs/duckdb).

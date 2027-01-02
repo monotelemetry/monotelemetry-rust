@@ -23,9 +23,9 @@ use std::time::Duration;
 
 use monotelemetry::Event;
 use monotelemetry::Sink;
+use monotelemetry::diagnostic;
 use monotelemetry::event::Value;
-use monotelemetry::sink::suppress;
-use monotelemetry::sink::warn;
+use monotelemetry::suppress;
 pub use scopedb_client;
 use scopedb_client::AppendFailurePolicy;
 use scopedb_client::AppendOutcome;
@@ -111,7 +111,7 @@ impl ScopeDBSink {
     /// ```
     pub async fn flush(&self) {
         if self.stream.flush().await.is_err() {
-            warn("ScopeDB", "flush failed", "");
+            diagnostic("ScopeDB", "flush failed", "");
         }
     }
 
@@ -233,7 +233,7 @@ impl ScopeDBSinkBuilder {
                         }));
                         stopping.recv().await;
                         if stream.shutdown().await.is_err() {
-                            warn("ScopeDB", "shutdown failed", "");
+                            diagnostic("ScopeDB", "shutdown failed", "");
                         }
                     });
                 })
@@ -263,9 +263,9 @@ impl ScopeDBSinkBuilder {
                     _ => "could not confirm the batch write",
                 };
                 if let Some(status) = failure.error.http_status() {
-                    warn("ScopeDB", format_args!("{reason} (HTTP {status})"), "");
+                    diagnostic("ScopeDB", format_args!("{reason} (HTTP {status})"), "");
                 } else {
-                    warn("ScopeDB", reason, "");
+                    diagnostic("ScopeDB", reason, "");
                 }
             })
             .build()
@@ -390,7 +390,7 @@ fn report_rejection(error: AppendTrySendError) {
         AppendTrySendError::Closed => "dropped an event because the stream is closed",
         _ => "dropped an invalid or oversized event",
     };
-    warn("ScopeDB", reason, "");
+    diagnostic("ScopeDB", reason, "");
 }
 
 fn needs_encoding(value: &Value) -> bool {

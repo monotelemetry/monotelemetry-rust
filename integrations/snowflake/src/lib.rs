@@ -24,7 +24,7 @@ use monotelemetry::Event;
 use monotelemetry::Sink;
 use monotelemetry::event::Body;
 use monotelemetry::event::Source;
-use monotelemetry::sink::suppress;
+use monotelemetry::suppress;
 use monotelemetry_batch::Batch;
 use monotelemetry_batch::QueueConfig;
 use monotelemetry_batch::write_error;
@@ -32,6 +32,7 @@ use serde::Serialize;
 use serde_json::Value;
 use serde_json::json;
 
+use crate::sql_api::Authorization;
 use crate::sql_api::SqlApi;
 
 mod sql_api;
@@ -84,6 +85,7 @@ pub struct SnowflakeConfig<'a> {
 #[derive(Clone)]
 pub struct SnowflakeSink {
     batch: Batch,
+    authorization: Authorization,
 }
 
 #[derive(Serialize)]
@@ -164,12 +166,13 @@ impl SnowflakeSink {
             request["bindings"] = json!({"1": insert["bindings"]["1"]});
             api.execute(request)?;
         }
+        let authorization = api.authorization.clone();
         let batch = Batch::with_queue("SnowflakeSink", queue, move |events| {
             let mut rows = Vec::with_capacity(events.len());
             for event in events {
                 rows.push(Row {
                     time: event.time,
-                    name: &event.name,
+                    name: event.name,
                     body: &event.body,
                     source: &event.source,
                     context: &event.context,
@@ -189,7 +192,25 @@ impl SnowflakeSink {
             }
             Ok(())
         })?;
-        Ok(Self { batch })
+        Ok(Self {
+            batch,
+            authorization,
+        })
+    }
+
+    /// Replaces the bearer token for subsequent requests from all clones. The application
+    /// obtains the new token. Requests already sent are never replayed.
+    /// An empty token, whitespace or non-ASCII input returns an error and leaves the old token in
+    /// place.
+    ///
+    /// ```rust
+    /// # use monotelemetry_snowflake::SnowflakeSink;
+    /// fn refresh(sink: &SnowflakeSink, token: &str) -> std::io::Result<()> {
+    ///     sink.set_token(token)
+    /// }
+    /// ```
+    pub fn set_token(&self, token: &str) -> io::Result<()> {
+        self.authorization.replace(token)
     }
 
     /// Waits for pending writes and keeps the sink open.

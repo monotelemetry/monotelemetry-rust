@@ -18,15 +18,15 @@ use std::io::Write as _;
 use std::sync::Mutex;
 use std::time::Instant;
 
-/// Reports a delivery problem on stderr at most once per minute per sink and message.
-/// Keep variable details out of the message and omit event data and credentials.
+/// Reports a capture or delivery problem on stderr at most once per minute per component and
+/// message. Keep variable details out of the message and omit event data and credentials.
 ///
 /// ```rust
-/// monotelemetry::sink::warn("Archive", "write failed", " (8 records)");
+/// monotelemetry::diagnostic("Archive", "write failed", " (8 records)");
 /// ```
-pub fn warn(sink: &str, message: impl Display, detail: impl Display) {
+pub fn diagnostic(component: &str, message: impl Display, detail: impl Display) {
     static RECENT: Mutex<Vec<(String, Instant)>> = Mutex::new(Vec::new());
-    let line = format!("MonoTelemetry: {sink} {message}");
+    let line = format!("MonoTelemetry: {component} {message}");
     let Ok(mut recent) = RECENT.lock() else {
         return;
     };

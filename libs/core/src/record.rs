@@ -490,7 +490,7 @@ impl Serialize for Source {
 /// # use monotelemetry_core::{Context, Event, event::Body, event::Source};
 /// let event = Event {
 ///     time: 0,
-///     name: "file.uploaded".into(),
+///     name: "file.uploaded",
 ///     body: Body::default(),
 ///     source: Source::default(),
 ///     context: Context::default().with("file_id", "F42"),
@@ -503,7 +503,7 @@ pub struct Event {
     #[serde(serialize_with = "serialize_time")]
     pub time: i64,
     /// The kind of occurrence, shared by events of the same kind.
-    pub name: Cow<'static, str>,
+    pub name: &'static str,
     /// Details specific to this occurrence.
     pub body: Body,
     /// Where the event was emitted.

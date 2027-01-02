@@ -236,6 +236,6 @@ impl From<Context> for Binding {
 
 impl From<&Scope> for Context {
     fn from(scope: &Scope) -> Self {
-        Self(Baggage::from(scope))
+        Self(Baggage::from_scope(scope).clone())
     }
 }

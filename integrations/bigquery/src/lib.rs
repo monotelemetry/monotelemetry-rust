@@ -22,8 +22,8 @@ use std::time::Duration;
 
 use monotelemetry::Event;
 use monotelemetry::Sink;
-use monotelemetry::sink::suppress;
-use monotelemetry::sink::warn;
+use monotelemetry::diagnostic;
+use monotelemetry::suppress;
 use monotelemetry_batch::Batch;
 use monotelemetry_batch::QueueConfig;
 use monotelemetry_batch::write_error;
@@ -242,7 +242,7 @@ impl BigQuerySink {
                             jiff::Timestamp::from_nanosecond(i128::from(event.time))
                                 .expect("i64 nanoseconds fit in a timestamp")
                         ),
-                        name: &event.name,
+                        name: event.name,
                         body: serde_json::to_string(&event.body)?,
                         source: serde_json::to_string(&event.source)?,
                         context: serde_json::to_string(&event.context)?,
@@ -250,7 +250,7 @@ impl BigQuerySink {
                 })?;
                 const LIMIT: usize = 9_500_000;
                 if row.len() + 11 > LIMIT {
-                    warn("BigQuerySink", "dropped an oversized event (row limit)", "");
+                    diagnostic("BigQuerySink", "dropped an oversized event (row limit)", "");
                     continue;
                 }
                 if payload.len() + row.len() + 3 > LIMIT {

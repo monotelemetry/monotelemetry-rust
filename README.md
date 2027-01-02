@@ -91,7 +91,7 @@ Run `cargo run` again. Both events should carry the same project and file IDs, e
 
 The sink passed to `init` determines where events go. `TerminalSink` writes a summary to standard error. Use `monotelemetry::sink::JsonSink::default()` for [JSON Lines](https://monotelemetry.io/docs/sdk/rust#json-lines) on standard output.
 
-To store events, choose a database sink below and create its table first.
+To store events, choose a [database sink](https://monotelemetry.io/docs/sdk/rust#database-sinks). To create a missing table at startup, set `.auto_create_table(true)` on its builder before `.build().await?`.
 
 Keep a clone of each buffered sink. For a database sink, call `monotelemetry::init("uploads", sink.clone())?` and finish active tasks before calling `sink.shutdown().await`. Use `sink.flush().await` to wait for pending writes while continuing to record. A buffered `JsonSink` uses synchronous `sink.flush()`. Delivery failures are reported on standard error.
 

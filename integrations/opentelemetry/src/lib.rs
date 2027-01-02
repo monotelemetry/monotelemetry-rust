@@ -16,7 +16,6 @@
 #![forbid(unsafe_code)]
 #![doc = include_str!("../README.md")]
 
-use std::borrow::Cow;
 use std::sync::OnceLock;
 
 use monotelemetry::Context;
@@ -266,6 +265,11 @@ impl<S: Sink> Sink for SpanContextSink<S> {
 /// the active span. Partial or invalid IDs stay as attributes without a trace link.
 /// The caller owns the provider and shuts it down after the last event.
 ///
+/// The event name populates `EventName` and serves as the default log body.
+/// When the body contains `level` or `message`, a nonempty `source.component` string
+/// becomes the log target for direct events and captured logs alike. Setting
+/// [`Self::with_scope`] keeps the component as an attribute.
+///
 /// ```rust
 /// use monotelemetry_opentelemetry::OpenTelemetrySink;
 /// use monotelemetry_opentelemetry::opentelemetry_sdk::logs::SdkLoggerProvider;
@@ -419,9 +423,7 @@ impl Sink for OpenTelemetrySink {
         } else {
             std::time::UNIX_EPOCH + elapsed
         });
-        if let Cow::Borrowed(name) = event.name {
-            record.set_event_name(name);
-        }
+        record.set_event_name(event.name);
 
         let mut message = None;
         for (key, value) in event.body.iter() {
@@ -444,9 +446,6 @@ impl Sink for OpenTelemetrySink {
             } else {
                 record.add_attribute(format!("body.{key}"), any_value(value));
             }
-        }
-        if let Cow::Owned(name) = &event.name {
-            record.add_attribute("event.name", name.clone());
         }
         if let Some(message) = message {
             record.set_body(message.to_owned().into());

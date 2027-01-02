@@ -24,9 +24,9 @@ use std::time::Duration;
 
 use monotelemetry::Event;
 use monotelemetry::Sink;
+use monotelemetry::diagnostic;
 use monotelemetry::event::Value;
-use monotelemetry::sink::suppress;
-use monotelemetry::sink::warn;
+use monotelemetry::suppress;
 use monotelemetry_batch::Batch;
 use monotelemetry_batch::QueueConfig;
 use monotelemetry_batch::write_error;
@@ -287,7 +287,7 @@ impl Sink for PostgresSink {
                 .chain(event.source.iter())
                 .any(|(key, value)| key.contains('\0') || has_nul(value))
         {
-            warn(
+            diagnostic(
                 "PostgresSink",
                 "dropped an invalid event (NUL in JSON string)",
                 "",

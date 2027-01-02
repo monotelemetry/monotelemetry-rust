@@ -25,7 +25,7 @@ use clickhouse::Client;
 use clickhouse::error::Error;
 use monotelemetry::Event;
 use monotelemetry::Sink;
-use monotelemetry::sink::suppress;
+use monotelemetry::suppress;
 use monotelemetry_batch::Batch;
 use monotelemetry_batch::QueueConfig;
 use monotelemetry_batch::write_error;

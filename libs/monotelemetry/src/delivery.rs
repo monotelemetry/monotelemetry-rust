@@ -58,7 +58,7 @@ pub trait Sink: Send + Sync + 'static {
     /// ```rust
     /// # use monotelemetry::{Sink, Event};
     /// fn forward(output: &impl Sink, event: Event) {
-    ///     if output.enabled(&event.name) {
+    ///     if output.enabled(event.name) {
     ///         output.emit(event);
     ///     }
     /// }
@@ -91,7 +91,7 @@ impl Sink for Vec<Box<dyn Sink>> {
     fn emit(&self, event: Event) {
         let mut last = None;
         for sink in self {
-            if !sink.enabled(&event.name) {
+            if !sink.enabled(event.name) {
                 continue;
             }
             if let Some(previous) = last.replace(sink) {

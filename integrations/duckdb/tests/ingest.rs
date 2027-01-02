@@ -54,7 +54,7 @@ async fn preserves_typed_events_and_supports_field_queries() {
     });
     let event = Event {
         time: 1773307800123456789,
-        name: "comment.posted".into(),
+        name: "comment.posted",
         source: [
             ("service", "comments".into()),
             ("service_version", "1.0".into()),

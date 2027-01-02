@@ -21,11 +21,11 @@ use std::collections::BTreeMap;
 
 use log::kv;
 use monotelemetry::Emitter;
+use monotelemetry::diagnostic;
 use monotelemetry::event::Body;
 use monotelemetry::event::Value;
 use monotelemetry::event::capture;
-use monotelemetry::sink::suppress;
-use monotelemetry::sink::warn;
+use monotelemetry::suppress;
 use monotelemetry_core::dispatch::prepare;
 
 /// Routes log records through the active MonoTelemetry emitter.
@@ -86,7 +86,7 @@ impl log::Log for Translator {
         let (fields, message) = suppress(|| {
             let mut entries = Entries::default();
             if record.key_values().visit(&mut entries).is_err() {
-                warn("log", "could not capture all fields", "");
+                diagnostic("log", "could not capture all fields", "");
             }
             let message = (!entries.0.contains_key(&kv::Key::from_str("message")))
                 .then(|| Value::from(record.args().to_string()));

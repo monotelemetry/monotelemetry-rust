@@ -20,7 +20,7 @@ use std::time::SystemTime;
 use monotelemetry::Context;
 use monotelemetry::Emitter;
 use monotelemetry::sink::FilterSink;
-use monotelemetry::sink::suppress;
+use monotelemetry::suppress;
 use monotelemetry_test::Recorder;
 use tracing::Subscriber;
 use tracing::subscriber::with_default;
@@ -179,7 +179,7 @@ fn explicit_names_and_raw_targets_are_independent() {
     });
     let events = memory.take();
     assert_eq!(
-        events.iter().map(|e| e.name.as_ref()).collect::<Vec<_>>(),
+        events.iter().map(|e| e.name).collect::<Vec<_>>(),
         [
             "log",
             "acquire",

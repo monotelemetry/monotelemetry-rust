@@ -18,7 +18,7 @@ use monotelemetry::Scope;
 use monotelemetry::ScopedExt;
 use monotelemetry::emitter::SetGlobalEmitterError;
 use monotelemetry::sink::FilterSink;
-use monotelemetry::sink::suppress;
+use monotelemetry::suppress;
 use monotelemetry_test::Recorder;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
