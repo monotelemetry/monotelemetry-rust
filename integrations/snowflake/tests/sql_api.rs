@@ -149,7 +149,7 @@ async fn binds_the_table_and_typed_events_in_one_insert() {
         context: Context::default()
             .with("user_id", "U7")
             .with("post_id", "P42"),
-        body: Body::from([("mentions", 3.into()), ("nested", capture(&nested))]),
+        body: Body::from_iter([("mentions", 3.into()), ("nested", capture(&nested))]),
     });
     sink.clone().emit(event());
     sink.flush().await;

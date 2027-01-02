@@ -166,7 +166,7 @@ impl Body {
     ///
     /// ```rust
     /// # use monotelemetry_core::event::Body;
-    /// let mut body = Body::from([("pages", 3.into()), ("token", "secret".into())]);
+    /// let mut body = Body::from_iter([("pages", 3.into()), ("token", "secret".into())]);
     /// body.retain(|key, _| key != "token");
     /// assert_eq!(body.len(), 1);
     /// ```
@@ -243,12 +243,6 @@ impl PartialEq for Body {
 impl Serialize for Body {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_map(self.iter())
-    }
-}
-
-impl<const N: usize> From<[(&'static str, Value); N]> for Body {
-    fn from(fields: [(&'static str, Value); N]) -> Self {
-        fields.into_iter().collect()
     }
 }
 

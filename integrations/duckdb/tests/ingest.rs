@@ -66,7 +66,7 @@ async fn preserves_typed_events_and_supports_field_queries() {
         context: Context::default()
             .with("user_id", "U1")
             .with("post_id", "P42"),
-        body: Body::from([("mentions", 2.into()), ("stats", capture(&stats))]),
+        body: Body::from_iter([("mentions", 2.into()), ("stats", capture(&stats))]),
     };
     sink.emit(event.clone());
     sink.flush().await;

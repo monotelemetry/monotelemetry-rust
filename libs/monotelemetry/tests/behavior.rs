@@ -437,7 +437,7 @@ fn source_json_and_context_are_independent() {
     let request = Scope::current()
         .with(emitter)
         .with(Context::current().with("request_id", "abc"));
-    let local = request.with(Context::from(&request).with(key.as_str(), "eu"));
+    let local = request.with(Context::from_scope(&request).with(key.as_str(), "eu"));
     drop(key);
     let _scope = local.enter();
     let line = line!() + 1;
@@ -460,7 +460,7 @@ fn source_json_and_context_are_independent() {
     );
     assert_eq!(serde_json::to_value(event.source).unwrap(), source);
     assert_eq!(event.context, context);
-    assert_eq!(Context::from(&request).get("cloud_region"), None);
+    assert_eq!(Context::from_scope(&request).get("cloud_region"), None);
     assert_eq!(
         event.context.iter().collect::<Vec<_>>(),
         [("request_id", "abc"), ("cloud_region", "eu")]
@@ -610,7 +610,7 @@ async fn changing_the_emitter_preserves_the_current_request_and_restores_the_rou
     assert_eq!(query.context.get("shard"), Some("3"));
     let response = api.take().pop().unwrap();
     assert_eq!(response.source.get("service").unwrap(), "api");
-    assert_eq!(response.context, Context::from(&request));
+    assert_eq!(response.context, Context::from_scope(&request));
     assert!(Context::current().is_empty());
 }
 
@@ -657,7 +657,7 @@ fn explicit_emitter_routes_one_event_and_preserves_the_current_context() {
     assert!(events[0].context.is_empty());
     let upload = &events[1];
     assert_eq!(upload.name, "file.uploaded");
-    assert_eq!(upload.context, Context::from(&request));
+    assert_eq!(upload.context, Context::from_scope(&request));
     assert_eq!(upload.source.get("service").unwrap(), "audit");
     assert_eq!(upload.source.get("component").unwrap(), module_path!());
     assert_eq!(
@@ -686,7 +686,7 @@ fn snapshot_preserves_fields_when_adding_the_first_emitter() {
             .with(worker)
             .with(Context::current().with("task_id", "T2"))
     };
-    assert_eq!(Context::from(&parent).get("task_id"), Some("T1"));
+    assert_eq!(Context::from_scope(&parent).get("task_id"), Some("T1"));
     assert!(Context::current().is_empty());
     {
         let _scope = child.enter();
@@ -1214,7 +1214,7 @@ fn nested_and_duplicate_fields_have_one_json_representation() {
 
 #[test]
 fn collected_fields_keep_the_last_value_in_source_order() {
-    let mut body = Body::from([("id", 1.into()), ("id", 2.into()), ("ok", true.into())]);
+    let mut body = Body::from_iter([("id", 1.into()), ("id", 2.into()), ("ok", true.into())]);
     assert_eq!(
         serde_json::to_string(&body).unwrap(),
         r#"{"id":2,"ok":true}"#

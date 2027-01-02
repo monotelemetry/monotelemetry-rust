@@ -53,7 +53,9 @@ async fn reqwest_propagates_to_selected_poem_routes() {
             .collect();
         format!(
             "{}:{}:{}",
-            Context::from(&scope).get("file_id").unwrap_or_default(),
+            Context::from_scope(&scope)
+                .get("file_id")
+                .unwrap_or_default(),
             headers.remove("traceparent").unwrap_or_default(),
             headers.remove("tracestate").unwrap_or_default()
         )
@@ -67,7 +69,7 @@ async fn reqwest_propagates_to_selected_poem_routes() {
     });
     let public = make(|_| async {
         let scope = Scope::current();
-        assert!(Context::from(&scope).is_empty());
+        assert!(Context::from_scope(&scope).is_empty());
         assert!(Protocols::default().inject(&scope, |_| None).is_empty());
         "ok"
     });

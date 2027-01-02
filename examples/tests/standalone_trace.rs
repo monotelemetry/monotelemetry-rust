@@ -26,7 +26,7 @@ fn read(header: &str) -> Context {
     let request = Protocols::default().receive(&Scope::new(), |name| {
         (name == "baggage").then_some(header.as_bytes())
     });
-    Context::from(&request)
+    Context::from_scope(&request)
 }
 
 fn write(context: Context) -> String {
@@ -95,10 +95,10 @@ async fn replacing_context_in_a_snapshot_preserves_its_trace_emitter_and_externa
             _ => None,
         },
     );
-    let fields = Context::from(&base).with("file_id", "F42");
+    let fields = Context::from_scope(&base).with("file_id", "F42");
     let task = base.with(fields);
-    assert_eq!(Context::from(&base).get("file_id"), None);
-    assert!(Context::from(&base.with(Context::default())).is_empty());
+    assert_eq!(Context::from_scope(&base).get("file_id"), None);
+    assert!(Context::from_scope(&base.with(Context::default())).is_empty());
     tokio::spawn(
         async move {
             tokio::task::yield_now().await;

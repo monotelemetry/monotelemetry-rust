@@ -100,7 +100,7 @@ async fn client_injects_before_the_buffer_dispatches_to_a_worker() {
         .service(echo);
     let call = || client.clone().oneshot(Request::new(()));
     let base = Scope::current();
-    let fields = Context::from(&base).with("user_id", "U7");
+    let fields = Context::from_scope(&base).with("user_id", "U7");
     let comment = |id: &str| base.with(fields.clone().with("comment_id", id));
     let (a, b) = tokio::join!(
         call().in_scope(comment("C9")),

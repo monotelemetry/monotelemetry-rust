@@ -12,7 +12,7 @@ use monotelemetry_core::{Context, Scope, dispatch, event::Body};
 pub fn uploaded(file_id: &str, size_bytes: u64) {
     let _file = Scope::bind(Context::current().with("file_id", file_id));
     if let Some(event) = dispatch::prepare("file.uploaded") {
-        event.emit(|_, _| Body::from([("size_bytes", size_bytes.into())]));
+        event.emit(|_, _| Body::from_iter([("size_bytes", size_bytes.into())]));
     }
 }
 ```

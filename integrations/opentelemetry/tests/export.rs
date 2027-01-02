@@ -290,7 +290,7 @@ fn callsite_fields_in_source_context_and_body_remain_independent() {
     let records = capture(|scope| {
         let _scope = scope
             .with(
-                Context::from(scope)
+                Context::from_scope(scope)
                     .with("source", "upstream")
                     .with("component", "outside")
                     .with("code.line.number", "shadowed"),
@@ -385,7 +385,7 @@ fn typed_fields_and_trace_context_reach_the_exporter_without_duplicate_keys() {
     let records = capture(|ctx| {
         let _scope = ctx
             .with(
-                Context::from(ctx)
+                Context::from_scope(ctx)
                     .with("tenant", "outside")
                     .with("trace_id", "11".repeat(16))
                     .with("span_id", "22".repeat(8))
@@ -477,13 +477,13 @@ fn recorded_ids_take_precedence_without_mixing_spans() {
         }
         {
             let _scope = ctx
-                .with(Context::from(ctx).with("trace_id", active.trace_id()))
+                .with(Context::from_scope(ctx).with("trace_id", active.trace_id()))
                 .enter();
             monotelemetry::event!("matching", span_id = "aaaaaaaaaaaaaaaa");
         }
         {
             let _scope = ctx
-                .with(Context::from(ctx).with("trace_id", "11".repeat(16)))
+                .with(Context::from_scope(ctx).with("trace_id", "11".repeat(16)))
                 .enter();
             monotelemetry::event!("different");
         }
@@ -688,7 +688,7 @@ fn direct_emission_uses_the_native_name_and_preserves_invalid_ids_and_large_inte
             context.insert("trace_id", "00".repeat(16));
             context.insert("span_id", "22".repeat(8));
             context.insert("trace_flags", "01");
-            Body::from([("total", u64::MAX.into()), ("missing", Value::Null)])
+            Body::from_iter([("total", u64::MAX.into()), ("missing", Value::Null)])
         });
         monotelemetry::event!("db.pool");
     });
@@ -714,7 +714,7 @@ fn name_and_callsite_attributes_are_exported_verbatim() {
         let _scope = ctx.enter();
         dispatch::prepare("db.pool").unwrap().emit(|_, context| {
             context.insert("monotelemetry.event.name", "context");
-            Body::from([
+            Body::from_iter([
                 ("event.name", "query".into()),
                 ("callsite", event::capture(&callsite)),
             ])
@@ -789,7 +789,7 @@ fn an_application_event_named_span_event_keeps_its_own_body() {
         let _scope = ctx.enter();
         dispatch::prepare("span.event")
             .unwrap()
-            .emit(|_, _| Body::from([("event_name", "user".into())]));
+            .emit(|_, _| Body::from_iter([("event_name", "user".into())]));
     });
     let record = &records[0];
     assert_eq!(record.event_name(), Some("span.event"));
@@ -932,7 +932,7 @@ fn nested_values_and_large_integers_preserve_their_export_types() {
     let records = capture(|ctx| {
         let _scope = ctx.enter();
         dispatch::prepare("measure").unwrap().emit(|_, _| {
-            Body::from([
+            Body::from_iter([
                 ("exact", ((1u64 << 53) + 1).into()),
                 ("max", i64::MAX.into()),
                 ("min", i64::MIN.into()),

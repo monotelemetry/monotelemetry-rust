@@ -71,7 +71,7 @@ async fn round_trip() -> Result<(), Box<dyn std::error::Error>> {
     let incoming = Scope::current()
         .with(indexer)
         .with(Baggage::from_header(outgoing)?);
-    assert_eq!(Context::from(&incoming).get("session_id"), Some("S1"));
+    assert_eq!(Context::from_scope(&incoming).get("session_id"), Some("S1"));
     {
         let _scope = incoming.enter();
         let _span = tracing::info_span!("index", shard = 7).entered();

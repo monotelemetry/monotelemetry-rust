@@ -18,7 +18,7 @@ use monotelemetry_core::Scope;
 
 fn read(header: &str) -> Context {
     let bag = Baggage::from_header(header).unwrap();
-    Context::from(&Scope::new().with(bag))
+    Context::from_scope(&Scope::new().with(bag))
 }
 
 fn write(context: Context) -> String {
@@ -30,12 +30,12 @@ fn write(context: Context) -> String {
 fn reading_context_defaults_to_empty_without_binding_baggage() {
     let _root = Scope::new().enter();
     assert!(Context::current().is_empty());
-    assert!(Context::from(&Scope::current()).is_empty());
+    assert!(Context::from_scope(&Scope::current()).is_empty());
     assert_eq!(Baggage::current(), None);
 
     let _bound = Scope::bind(Context::default());
     assert!(Context::current().is_empty());
-    assert!(Context::from(&Scope::current()).is_empty());
+    assert!(Context::from_scope(&Scope::current()).is_empty());
     assert_eq!(Baggage::current(), Some(Baggage::new()));
 }
 

@@ -152,7 +152,7 @@ pub fn suppress<R>(f: impl FnOnce() -> R) -> R {
 /// ```rust
 /// # use monotelemetry_core::{dispatch, event::Body};
 /// if let Some(log) = dispatch::prepare("log") {
-///     log.emit(|_, _| Body::from([("message", "done".into())]));
+///     log.emit(|_, _| Body::from_iter([("message", "done".into())]));
 /// }
 /// ```
 #[inline]
@@ -218,7 +218,7 @@ impl PendingEvent {
     /// ```rust
     /// # use monotelemetry_core::{event::Body, dispatch::PendingEvent};
     /// fn capture(event: PendingEvent, message: &str) {
-    ///     event.emit(|_, _| Body::from([("message", message.into())]));
+    ///     event.emit(|_, _| Body::from_iter([("message", message.into())]));
     /// }
     /// ```
     #[inline]
@@ -231,7 +231,7 @@ impl PendingEvent {
             return;
         };
         let mut source = dispatch.source().clone();
-        let mut context = Context::from(&self.scope);
+        let mut context = Context::from_scope(&self.scope);
         let event = Event {
             time: match SystemTime::now().duration_since(SystemTime::UNIX_EPOCH) {
                 Ok(elapsed) => i64::try_from(elapsed.as_nanos()).unwrap_or(i64::MAX),

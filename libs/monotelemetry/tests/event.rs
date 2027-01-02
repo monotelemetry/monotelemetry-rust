@@ -101,7 +101,7 @@ fn repeated_fields_match_body_construction_after_removal() {
     assert_eq!(body.remove("attempt"), Some(2.into()));
     assert_eq!(
         body,
-        Body::from([
+        Body::from_iter([
             ("size", 42.into()),
             ("ok", true.into()),
             ("part", 3.into()),

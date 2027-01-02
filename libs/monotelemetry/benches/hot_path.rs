@@ -116,7 +116,7 @@ fn main() {
         });
 
         bench("context_with_field", 100_000, || {
-            let _ = black_box(Context::from(&query).with("fragment_id", black_box("42")));
+            let _ = black_box(Context::from_scope(&query).with("fragment_id", black_box("42")));
         });
     }
 

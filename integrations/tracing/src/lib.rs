@@ -152,7 +152,7 @@ impl Recorded {
         } else {
             Value::String(Text::from_static(meta.name()))
         };
-        let mut body = Body::from([
+        let mut body = Body::from_iter([
             ("span_name", name),
             (
                 "kind",

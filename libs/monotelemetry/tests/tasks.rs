@@ -39,14 +39,14 @@ fn entered_scopes_restore_the_live_parent_after_early_exit() {
     let root = Scope::current().with(Emitter::builder().sink(events.clone()).build());
     let _guard = root.enter();
     let outer = root
-        .with(Context::from(&root).with("comment_id", "C1"))
+        .with(Context::from_scope(&root).with("comment_id", "C1"))
         .enter();
     let inner = root
-        .with(Context::from(&root).with("comment_id", "C2"))
+        .with(Context::from_scope(&root).with("comment_id", "C2"))
         .enter();
     drop(outer);
     assert_eq!(
-        save(&root.with(Context::from(&root).with("comment_id", "C3"))),
+        save(&root.with(Context::from_scope(&root).with("comment_id", "C3"))),
         Err("invalid")
     );
     monotelemetry::event!("comment.posted");
@@ -190,7 +190,7 @@ async fn streams_restore_the_consumer_scope_on_pending_items_and_drop() {
     let scope = Scope::current().with(Emitter::builder().sink(events.clone()).build());
     let mut chunks = {
         let _scope = scope
-            .with(Context::from(&scope).with("request_id", "R1"))
+            .with(Context::from_scope(&scope).with("request_id", "R1"))
             .enter();
         Chunks(false).in_current_scope()
     };
@@ -200,7 +200,7 @@ async fn streams_restore_the_consumer_scope_on_pending_items_and_drop() {
         drop(chunks);
         assert_eq!(Context::current().get("request_id"), Some("R2"));
     }
-    .in_scope(scope.with(Context::from(&scope).with("request_id", "R2")))
+    .in_scope(scope.with(Context::from_scope(&scope).with("request_id", "R2")))
     .await;
     let events = events.take();
     assert_eq!(events.len(), 3);

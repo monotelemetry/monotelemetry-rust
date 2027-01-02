@@ -21,7 +21,7 @@ use scopes::Key;
 
 fn read(header: &str) -> Context {
     let bag = Baggage::from_header(header).unwrap();
-    Context::from(&Scope::new().with(bag))
+    Context::from_scope(&Scope::new().with(bag))
 }
 
 #[test]
@@ -73,5 +73,5 @@ fn binding_fields_leaves_live_keys_and_emitters_independent() {
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].context.get("file_id"), Some("F42"));
     assert_eq!(saved.get(&TENANT), Some(&"inner"));
-    assert_eq!(Context::from(&saved), records[0].context);
+    assert_eq!(Context::from_scope(&saved), records[0].context);
 }

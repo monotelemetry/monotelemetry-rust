@@ -52,6 +52,19 @@ impl Context {
         Self(Baggage::current().unwrap_or_default())
     }
 
+    /// Copies the fields and Baggage properties in `scope`, or returns an empty context if unbound.
+    ///
+    /// ```rust
+    /// # use monotelemetry_core::{Context, Scope};
+    /// let request = Scope::new().with(Context::from_iter([("project_id", "P7")]));
+    /// let file = Context::from_scope(&request).with("file_id", "F42");
+    /// assert_eq!(file.get("project_id"), Some("P7"));
+    /// assert_eq!(Context::from_scope(&request).get("file_id"), None);
+    /// ```
+    pub fn from_scope(scope: &Scope) -> Self {
+        Self(Baggage::from_scope(scope).cloned().unwrap_or_default())
+    }
+
     /// Adds or replaces a field using its `Display` representation. Empty keys are ignored.
     /// Replacing a field clears its Baggage properties.
     ///
@@ -215,11 +228,5 @@ where
 impl From<Context> for Binding {
     fn from(context: Context) -> Self {
         context.0.into()
-    }
-}
-
-impl From<&Scope> for Context {
-    fn from(scope: &Scope) -> Self {
-        Self(Baggage::from_scope(scope).cloned().unwrap_or_default())
     }
 }

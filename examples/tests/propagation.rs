@@ -89,9 +89,9 @@ async fn oversized_baggage_leaves_local_fields_and_trace_propagation_independent
     let remaining = "x=1,".repeat(62) + "k=v";
     let first = b"start=ok";
     let full = receive(local.clone(), &[first, remaining.as_bytes()]).await;
-    assert_eq!(Context::from(&full).get("k"), Some("v"));
+    assert_eq!(Context::from_scope(&full).get("k"), Some("v"));
     let oversized = receive(local.clone(), &[first, remaining.as_bytes(), b"x=x"]).await;
-    assert_eq!(Context::from(&oversized), Context::from(&local));
+    assert_eq!(Context::from_scope(&oversized), Context::from_scope(&local));
     {
         let _guard = oversized.enter();
         let existing = "a=1,".repeat(baggage::MAX_MEMBERS) + "b=2";
@@ -106,11 +106,11 @@ async fn oversized_baggage_leaves_local_fields_and_trace_propagation_independent
     }
     let tail = format!("x={}", "a".repeat(baggage::MAX_BYTES - first.len() - 3));
     let full = receive(local.clone(), &[first, tail.as_bytes()]).await;
-    assert_eq!(Context::from(&full).get("start"), Some("ok"));
+    assert_eq!(Context::from_scope(&full).get("start"), Some("ok"));
     let oversized = receive(local.clone(), &[first, format!("{tail}x").as_bytes()]).await;
-    assert_eq!(Context::from(&oversized), Context::from(&local));
+    assert_eq!(Context::from_scope(&oversized), Context::from_scope(&local));
     let malformed = receive(local, &[b"bad=\xff,ok=yes"]).await;
-    assert_eq!(Context::from(&malformed).get("ok"), Some("yes"));
+    assert_eq!(Context::from_scope(&malformed).get("ok"), Some("yes"));
 }
 
 #[tokio::test]
@@ -248,7 +248,7 @@ async fn captured_and_ambient_routes_are_independent() {
     let saved = receive(Scope::current().with(a), &[b"project_id=P7"]).await;
     let _another = Scope::bind(Context::current().with("project_id", "other"));
     assert_eq!(
-        Context::from(&Scope::current().with(b.clone())).get("project_id"),
+        Context::from_scope(&Scope::current().with(b.clone())).get("project_id"),
         Some("other")
     );
     let routed = {
@@ -256,7 +256,7 @@ async fn captured_and_ambient_routes_are_independent() {
         let child = Scope::current()
             .with(b.clone())
             .with(Context::current().with("file_id", "F42"));
-        assert_eq!(Context::from(&child).get("project_id"), Some("P7"));
+        assert_eq!(Context::from_scope(&child).get("project_id"), Some("P7"));
         {
             let _b = Scope::bind(b.clone());
             monotelemetry::event!("bound");
